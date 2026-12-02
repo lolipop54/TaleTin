@@ -1,5 +1,11 @@
 <h1 align="center">TaleTin</h1>
-<p align="center"><img src="assets/pics/myic_launcher.png" width="240" alt="TaleTin"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pics/myic_launcher_dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/pics/myic_launcher.png">
+    <img src="assets/pics/myic_launcher.png" width="240" alt="TaleTin">
+  </picture>
+</p>
 
 <p align="center">把故事装进口袋，把时间留给阅读。</p>
 
