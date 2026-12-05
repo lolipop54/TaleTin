@@ -11,12 +11,12 @@ extension _PageTurnPaper on _PageTurnAreaState {
         footer == null || (next && target == null)
         ? body
         : footer.onPaper(body, size, page: next ? target : footer.current);
-    if (_offset.abs() > 0.1 &&
+    if ((_offset.abs() > 0.1 || _inkRadius > 0.1) &&
         (_fold != null || (widget.prepareFold == null && _neighbour != null))) {
       _responseTrace.changedFrame(widget.traceLabel);
     }
     if (widget.effect == PageTurnEffect.none) return sheet(widget.currentPage);
-    // 三种动画统一交接完整正文：动画中复用当前图，落页时接收目标图。
+    // 动画统一交接完整正文：动画中复用当前图，落页时接收目标图。
     // 各分支只负责几何画法，不能各自决定是否重新加载正文图片。
     final current = RepaintBoundary(
       child: PreparedPageTransfer(
@@ -24,6 +24,107 @@ extension _PageTurnPaper on _PageTurnAreaState {
         child: widget.currentPage,
       ),
     );
+    if (widget.effect == PageTurnEffect.inkWash) {
+      final center = _inkCenter;
+      final neighbor = _neighbour;
+      final bounds = frames?.paperBounds(size) ?? (Offset.zero & size);
+      final leaf = bounds.size;
+      // 页码、正文和背景图仍按整页排版，只裁绘制范围，以免开书边后内容向左缩。
+      Widget onLeaf(Widget child) => leaf == size
+          ? child
+          : ClipRect(clipper: _SheetClip(bounds), child: child);
+      final reveal =
+          center != null &&
+          neighbor != null &&
+          (frames != null || widget.prepareFold == null) &&
+          (!MediaQuery.disableAnimationsOf(context) ||
+              _inkRadius >=
+                  InkWashReveal.fullRadius(leaf, center - bounds.topLeft));
+      final paper = reveal ? frames?.inkWashPaper : null;
+      final showEdges = paper != null && leaf != size;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Opacity(
+            opacity: paper == null || showEdges ? 1 : 0,
+            alwaysIncludeSemantics: true,
+            // 不透明的翻页图已经覆盖顶层纸面，外侧沿用静止页叠。
+            // 保留原绘制层，起手时免去将整页裁成两条窄边的额外操作。
+            child: sheet(current),
+          ),
+          if (paper != null)
+            IgnorePointer(
+              child: onLeaf(
+                CustomPaint(
+                  willChange: true,
+                  painter: InkWashPaperPainter(
+                    paper,
+                    center!,
+                    _inkRadius,
+                    leafWidth: leaf.width,
+                    leafLeft: bounds.left,
+                  ),
+                ),
+              ),
+            ),
+          if (paper != null && footer != null && target != null) ...[
+            // 页码仍可独立更新。圆内外分别以目标页和当前页的页码覆盖同一页脚位置。
+            ExcludeSemantics(
+              child: onLeaf(
+                InkWashReveal(
+                  center: center!,
+                  radius: _inkRadius,
+                  invert: true,
+                  child: footer.footerFor(footer.current!, width),
+                ),
+              ),
+            ),
+            ExcludeSemantics(
+              child: onLeaf(
+                InkWashReveal(
+                  center: center,
+                  radius: _inkRadius,
+                  child: footer.footerFor(target, width),
+                ),
+              ),
+            ),
+          ],
+          if (reveal && paper == null)
+            IgnorePointer(
+              child: ExcludeSemantics(
+                child: onLeaf(
+                  InkWashReveal(
+                    center: center,
+                    radius: _inkRadius,
+                    child: RepaintBoundary(
+                      child: sheet(
+                        frames == null
+                            ? neighbor
+                            : CustomPaint(
+                                painter: _InkWashTargetPainter(frames),
+                              ),
+                        next: true,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (reveal && paper == null)
+            Positioned.fromRect(
+              rect: bounds,
+              child: IgnorePointer(
+                child: InkWashScorch(
+                  center,
+                  _inkRadius,
+                  frames?.paper ?? Theme.of(context).colorScheme.surface,
+                  leafLeft: bounds.left,
+                ),
+              ),
+            ),
+        ],
+      );
+    }
     // 原书平移复用已经确认的原尺寸截图。两页一起移动，不能套用底页不动的覆盖画法。
     // 没准备好时仍显示旧页；拖动期间不再逐次等待 WebView 执行位移。
     if (widget.slideImages &&
@@ -179,7 +280,7 @@ extension _PageTurnPaper on _PageTurnAreaState {
     Widget Function(Widget, {bool next}) sheet,
   ) sync* {
     final cover = widget.effect == PageTurnEffect.cover;
-    final leafWidth = frames.leafSize(size).width;
+    final leaf = frames.paperBounds(size);
     final left = frames.coverLeft(size, _offset, backward);
     for (final next in cover ? [!backward, backward] : [true, false]) {
       final top = next == backward;
@@ -199,26 +300,28 @@ extension _PageTurnPaper on _PageTurnAreaState {
         ),
         next: next,
       );
-      yield Transform.translate(
+      final moving = Transform.translate(
         offset: Offset(x, 0),
         child: cover && top
             ? ClipRect(
-                clipper: _SheetClip(
-                  Rect.fromLTWH(0, 0, leafWidth, size.height),
-                ),
+                 clipper: _SheetClip(leaf),
                 child: body,
               )
             : body,
       );
+      yield cover && top
+          ? ClipRect(clipper: _SheetClip(leaf), child: moving)
+          : moving;
+      final shadowLeft = left + leaf.right;
       if (cover &&
           !top &&
-          left + leafWidth > 0 &&
-          left + leafWidth < leafWidth) {
+          shadowLeft > leaf.left &&
+          shadowLeft < leaf.right) {
         yield Positioned(
-          left: left + leafWidth,
+          left: shadowLeft,
           top: 0,
           bottom: 0,
-          width: 10,
+          width: (leaf.right - shadowLeft).clamp(0, 10).toDouble(),
           child: const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -230,6 +333,18 @@ extension _PageTurnPaper on _PageTurnAreaState {
       }
     }
   }
+}
+
+class _InkWashTargetPainter extends CustomPainter {
+  const _InkWashTargetPainter(this.frames);
+  final FoldFrames frames;
+
+  @override
+  void paint(Canvas canvas, Size size) => frames.paintInkWashTarget(canvas);
+
+  @override
+  bool shouldRepaint(_InkWashTargetPainter oldDelegate) =>
+      oldDelegate.frames != frames;
 }
 
 class _SheetClip extends CustomClipper<Rect> {

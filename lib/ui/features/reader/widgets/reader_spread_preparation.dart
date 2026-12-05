@@ -1,6 +1,42 @@
 part of '../views/reader_view.dart';
 
 extension _SpreadPreparation on _ReaderSpreadAreaState {
+  bool get _preparesAdjacentSpread {
+    final effect = widget.settings.settings.pageTurnEffect;
+    return effect == PageTurnEffect.curl || effect == PageTurnEffect.inkWash;
+  }
+
+  FoldFrames _prepareInkSpread(_SpreadPair current, _SpreadPair target) {
+    final paper = widget.settings.theme.background;
+    final raster = FoldFrames.canRasterInkWash(
+      _size,
+      MediaQuery.devicePixelRatioOf(context),
+      paper,
+    );
+    // 缓存按整组取图。高分屏超过纹理预算时只记录目标图文，按逻辑坐标直接画。
+    return FoldFrames.inkWash(
+      paper: paper,
+      bookEdges: widget.settings.settings.bookEdges,
+      spreadPaper: true,
+      footerTarget: target.right ?? target.left,
+      texture: raster
+          ? InkWashPaper(
+              _image(current, _materials, current: true),
+              _image(target, _targetMaterials, current: false),
+              paper,
+            )
+          : null,
+      drawing: raster
+          ? null
+          : _recordPair(
+              target,
+              _targetMaterials,
+              current: false,
+              pixelRatio: 1,
+            ),
+    );
+  }
+
   // 用户松手、方向和落页都已确定。利用收尾时间找下一对原文页；
   // 图片解码和整页栅格仍由落页后的准备流程负责。
   void _prepareAhead(PageTurnDirection direction) {
@@ -46,7 +82,11 @@ extension _SpreadPreparation on _ReaderSpreadAreaState {
   }
 
   Future<bool> _targetFor(bool forward) {
-    if (_targetForward == forward && _targetJob != null) return _targetJob!;
+    if (_targetForward == forward && _targetJob != null &&
+        (_moving || _targetMaterials.every((page) => page.picturesCurrent(page.page)))) {
+      return _targetJob!;
+    }
+    // 提前排好的双页可能恰好有插图下载完。开始动画前先接住本地像素。
     _clearTarget();
     _targetForward = forward;
     final token = _targetGeneration;
@@ -70,7 +110,7 @@ extension _SpreadPreparation on _ReaderSpreadAreaState {
     final left = _canvas(pair.left, 0, current: current, spread: pair);
     final other = _canvas(right, 1, current: current, spread: pair);
     for (final page in [left, other]) {
-      if (page.selectionRects.isNotEmpty ||
+      if (pictureSlots(page).isNotEmpty || page.selectionRects.isNotEmpty ||
           page.selectionHandles.isNotEmpty ||
           page.highlights.isNotEmpty ||
           page.thoughtMarkers.isNotEmpty ||
@@ -130,8 +170,7 @@ extension _SpreadPreparation on _ReaderSpreadAreaState {
   void _scheduleSpreadPreparation() {
     _idlePreparation?.cancel();
     final pair = _pair;
-    if (pair == null ||
-        widget.settings.settings.pageTurnEffect != PageTurnEffect.curl) {
+    if (pair == null || !_preparesAdjacentSpread) {
       return;
     }
     // 当前双页已交给绘制。下一轮事件就可以开始读邻页，无须再固定等一帧。
@@ -169,6 +208,7 @@ extension _SpreadPreparation on _ReaderSpreadAreaState {
       }
     });
   }
+
   Future<ScanPreparation> _prepareScan(_SpreadPair pair) async {
     final generation = _generation;
     final origin = _focusOf(pair)!;
@@ -199,12 +239,7 @@ extension _SpreadPreparation on _ReaderSpreadAreaState {
             ? null
             : () async {
                 if (!current()) return;
-                _request = (
-                  next.left.layout.page(next.left.pageIndex),
-                  next.left.layout.options.layoutSignature,
-                  null,
-                );
-                await _reader.commitSpreadPage(origin, next.left);
+                await _commitPreparedPair(origin, next.left);
                 if (!current()) return;
                 _presentPair(next, materials);
                 adopted = true;
@@ -221,5 +256,4 @@ extension _SpreadPreparation on _ReaderSpreadAreaState {
       rethrow;
     }
   }
-
 }

@@ -14,12 +14,14 @@ class GtDialogAction extends StatelessWidget {
     required this.onPressed,
     this.role = GtDialogActionRole.neutral,
     this.filled = false,
+    this.style,
   });
 
   final String label;
   final VoidCallback? onPressed;
   final GtDialogActionRole role;
   final bool filled;
+  final ButtonStyle? style;
 
   @override
   Widget build(BuildContext context) {
@@ -29,18 +31,18 @@ class GtDialogAction extends StatelessWidget {
       GtDialogActionRole.danger => colors.danger,
       GtDialogActionRole.neutral => colors.textPrimary,
     };
-    final style = TextButton.styleFrom(
+    final buttonStyle = TextButton.styleFrom(
       foregroundColor: filled ? colors.onPrimary : color,
       backgroundColor: filled ? color : null,
       disabledForegroundColor: colors.textMuted,
       disabledBackgroundColor: filled ? colors.subtle : null,
-    );
+    ).merge(style);
     return filled
         ? GtButton.filled(
             onPressed: onPressed,
-            style: style,
+            style: buttonStyle,
             child: Text(label),
           )
-        : GtButton(onPressed: onPressed, style: style, child: Text(label));
+        : GtButton(onPressed: onPressed, style: buttonStyle, child: Text(label));
   }
 }

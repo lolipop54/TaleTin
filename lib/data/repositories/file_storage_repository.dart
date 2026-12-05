@@ -13,6 +13,7 @@ class FileStorageRepository implements StorageRepository {
     required this.cacheRoot,
     required this.originals,
     required this.protectedBooks,
+    required this.clearPictureCache,
     this.readInstalledStorage,
     this.windowsExecutablePath,
     this.clearChapterCache,
@@ -25,6 +26,7 @@ class FileStorageRepository implements StorageRepository {
   final String? windowsExecutablePath;
   final Future<void> Function()? clearChapterCache;
   final Future<void> Function()? clearLayoutCache;
+  final Future<void> Function() clearPictureCache;
   @override
   Future<StorageUsage> load() async {
     final support = supportRoot, cache = cacheRoot;
@@ -38,6 +40,7 @@ class FileStorageRepository implements StorageRepository {
 
   @override
   Future<void> clearCache() async {
+    await clearPictureCache();
     await clearChapterCache?.call();
     await clearLayoutCache?.call();
     await originals.preparations.clear();
@@ -103,7 +106,8 @@ Future<StorageUsage> _scan(
               parts.first.endsWith('.ttf')
           ? '字体资源'
           : '缓存（含使用中）';
-      if (parts.first == 'search' ||
+      if (parts.first == 'remote-pictures' ||
+          parts.first == 'search' ||
           parts.first == 'cleanup' ||
           parts.first == 'chapters' ||
           parts.first == 'layout_checkpoints' ||

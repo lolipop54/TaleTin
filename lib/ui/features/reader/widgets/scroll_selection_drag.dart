@@ -32,7 +32,7 @@ mixin _ScrollSelectionDrag on ConsumerState<ScrollSelectionLayer> {
       },
       onPanEnd: (_) => unawaited(_commitDrag()), onPanCancel: _finishDrag,
       child: CustomPaint(painter: SelectionHandlePainter(
-        color: readingLinkColor(widget.theme),
+        color: widget.theme.controlsColors.actionPrimary,
         lineHeight: _dragPoint != null && _dragAtEnd == end ? _dragHeight : lineHeight))));
 
   Future<void> _moveEndpoint() {
@@ -111,7 +111,7 @@ class _ScrollMarkPainter extends CustomPainter {
       final value = geometry[index++];
       paintRects(value, pageHighlightColorOf(mark.color));
       if (mark.hasBody && value.end != null && value.rects.isNotEmpty) {
-        paintThoughtMarker(canvas, thoughtMarkerRect(value.rects.last, size.width), readingLinkColor(theme));
+        paintThoughtMarker(canvas, thoughtMarkerRect(value.rects.last, size.width), theme.controlsColors.actionPrimary);
       }
     }
     if (hasSpeech && index < geometry.length) paintRects(geometry[index], theme.speechHighlight);

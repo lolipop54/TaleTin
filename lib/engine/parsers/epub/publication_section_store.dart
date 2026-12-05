@@ -161,9 +161,11 @@ class PublicationSectionStore {
     : directory = p.join(root, folder, chapterId),
       chapterId = chapterId;
 
-  static const folder = 'publication-sections-v5';
+  static const folder = 'publication-sections-v7';
   static const derivedFolders = [
     folder,
+    'publication-sections-v6',
+    'publication-sections-v5',
     'publication-sections-v4',
     'publication-sections-v3',
     'publication-sections-v2',

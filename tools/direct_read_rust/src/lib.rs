@@ -8,6 +8,7 @@ mod html;
 mod html_anchors;
 mod inflate;
 mod mathml;
+mod mdict;
 mod line_breaks;
 mod mobi_html;
 mod mobi_html_batch;

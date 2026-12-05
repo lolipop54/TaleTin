@@ -70,11 +70,7 @@ class WindowsMainNavigation extends StatelessWidget {
                 ),
               ),
             ),
-            for (final (index, label) in const [
-              (0, '书架'),
-              (1, '统计'),
-              (2, '设置'),
-            ])
+            for (final index in const [0, 1, 2])
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: GtButton.raw(
@@ -104,7 +100,7 @@ class WindowsMainNavigation extends StatelessWidget {
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                label,
+                                MainNavigationBar.labelForBranch(index),
                                 style: GtText.caption(colors.textPrimary),
                               ),
                             ],
@@ -120,7 +116,7 @@ class WindowsMainNavigation extends StatelessWidget {
                               ),
                               const SizedBox(width: 12),
                               Text(
-                                label,
+                                MainNavigationBar.labelForBranch(index),
                                 style: GtText.body(
                                   branchIndex == index
                                       ? colors.actionPrimary

@@ -42,6 +42,7 @@ void preparePublicationReadingSections(
     archive.resetTotalBudget();
     final raw = archive.readBytes(path);
     final parsed = XhtmlBlockBuilder(
+      allowRemoteImages: cover != null,
       legacyMobi: archive.legacyMobi,
       basePath: path,
       buildTextMap: false,

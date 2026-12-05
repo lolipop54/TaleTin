@@ -22,6 +22,10 @@ import java.security.MessageDigest
 
 /** 仅枚举共享存储；文件内容仍交给原来的分块导入通道。 */
 class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
+    private val browsableExtensions = setOf(
+        "txt", "epub", "mobi", "azw3", "pdf", "ttf", "otf", "ttc", "mdx", "mdd",
+        "css", "woff", "woff2", "png", "gif", "jpg", "jpeg", "svg", "webp", "bmp",
+    )
     private val worker = Executors.newSingleThreadExecutor()
     private var permissionResult: MethodChannel.Result? = null
     private var storageRoots: List<File>? = null
@@ -49,7 +53,7 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
                                     val extensions = call.argument<List<String>>("extensions")?.toSet()
                                         ?: setOf("txt", "epub", "mobi", "azw3", "pdf")
                                     require(extensions.isNotEmpty() && extensions.all {
-                                        it in setOf("txt", "epub", "mobi", "azw3", "pdf", "ttf", "otf", "ttc") })
+                                        it in browsableExtensions })
                                     val dir = checkedFile(call.argument<String>("path")!!)
                                     val children = dir.listFiles()
                                         ?: error("无法读取这个文件夹，请检查权限或重新选择")
@@ -230,7 +234,7 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
     /** 系统索引可能缺项或滞后；这里只生成独立标记，绝不把索引数量当成真实文件总数。 */
     private fun indexStamp(extensions: List<String>): String? {
         require(extensions.isNotEmpty() && extensions.all {
-            it in setOf("txt", "epub", "mobi", "azw3", "pdf", "ttf", "otf", "ttc") })
+            it in browsableExtensions })
         return try {
             val columns = arrayOf("_id", "_data", "_size", "date_modified", "_display_name")
             val selection = extensions.joinToString(" OR ") { "LOWER(_display_name) LIKE ?" }

@@ -31,7 +31,7 @@ class ListeningOptionHeader extends StatelessWidget
         builder: (context, _) => GtButton.icon(
           tooltip: desktop ? '返回' : '收起',
           showTooltipOnWindows: false,
-          onPressed: controller.busy ? null : controller.close,
+          onPressed: controller.busy ? null : controller.back,
           icon: GtIcon(
             desktop ? GtIcons.arrowBack : GtIcons.chevronDown,
             color: context.gtColors.textPrimary,

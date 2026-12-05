@@ -7,6 +7,10 @@
 /// 图片先准备好，再和文字、选区一起绘制；页面准备期间保留旧画面。
 library;
 
+import 'dart:io';
+
+import '../../../../data/services/book_remote_pictures.dart';
+
 import 'reader_link_ink.dart';
 
 import 'package:flutter/material.dart';
@@ -29,6 +33,7 @@ import 'reader_divider_paint.dart';
 import 'prepared_page_view.dart';
 import 'table_painter.dart' show paintTableFrames;
 import 'prepared_page.dart';
+import '../../../core/theme/paper_bar_colors.dart';
 import 'page_information.dart';
 import 'selection_handles.dart';
 import 'thought_marker.dart';
@@ -42,6 +47,7 @@ class PageCanvas extends StatelessWidget {
     required this.pageIndex,
     required this.theme,
     required this.resolveResource,
+    this.pictures,
     this.selectionRects = const [],
     this.selectionHandles = const [],
     this.handleColor = Colors.blue,
@@ -51,13 +57,15 @@ class PageCanvas extends StatelessWidget {
     this.information,
     this.textCache,
     this.paperSize,
+    this.barCache,
+    this.barViewport,
     this.onReady,
     this.onPrepared,
   });
 
+  final BookRemotePictures Function()? pictures;
+  File? cachedPicture(String key) => pictures?.call().cachedFile(key);
   final ChapterLayout layout;
-  bool get hasBleedingArtwork =>
-      layout.page(pageIndex)?.hasPaperArtwork ?? false;
   final int pageIndex;
   final ReadingTheme theme;
   final PageInformation? information;
@@ -65,6 +73,8 @@ class PageCanvas extends StatelessWidget {
   BookShadowPainter get paintShadows =>
       textCache?.paintShadows ?? paintBookShadows;
   final Size? paperSize;
+  final PaperBarCache? barCache;
+  final Size? barViewport;
 
   /// 公式 SVG 的 currentColor 在资源准备时解析，换主题后需要重新准备。
   Color? get formulaColor =>

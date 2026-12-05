@@ -108,11 +108,21 @@ abstract final class MeasuredBlockCodec {
                     if (ruby.color != null || ruby.below)
                       ruby.color?.toARGB32(),
                     if (ruby.below) true,
-                  ],
+                  ]
+                else if (s.addLetterSpacing)
+                  null,
+                if (s.addLetterSpacing) true,
               ],
           ],
-          if (l.stacked || l.floatInterval != null) l.stacked,
-          if (l.floatInterval case final span?) ...[span.left, span.right],
+          if (l.stacked ||
+              l.floatInterval != null ||
+              l.punctuationTargetWidth != null)
+            l.stacked,
+          if (l.floatInterval != null || l.punctuationTargetWidth != null) ...[
+            l.floatInterval?.left,
+            l.floatInterval?.right,
+          ],
+          ?l.punctuationTargetWidth,
         ],
     ],
     'inlineImages': [
@@ -349,12 +359,13 @@ abstract final class MeasuredBlockCodec {
           end: end,
           height: number(row[2]),
           width: number(row[3]),
+          punctuationTargetWidth: row.length > 12 ? number(row[12]) : null,
           hyphenated: row[4] as bool,
           hardBreak: row.length > 5 && row[5] == true,
           left: row.length > 6 ? number(row[6]) : 0,
           textTop: row.length > 7 ? number(row[7]) : 0,
           stacked: row.length > 9 && row[9] == true,
-          floatInterval: row.length > 11
+          floatInterval: row.length > 11 && row[10] != null
               ? (left: number(row[10]), right: number(row[11]))
               : null,
           segments: row.length > 8
@@ -363,7 +374,7 @@ abstract final class MeasuredBlockCodec {
                     () {
                       final segment = rawSegment as List;
                       final ruby = segment.length > 7
-                          ? segment[7] as List
+                          ? segment[7] as List?
                           : null;
                       return MeasuredSegment(
                         start: (segment[0] as num).toInt(),
@@ -372,6 +383,8 @@ abstract final class MeasuredBlockCodec {
                         width: number(segment[3]),
                         top: segment.length > 5 ? number(segment[5]) : 0,
                         baseline: segment.length > 6 ? number(segment[6]) : 0,
+                        addLetterSpacing:
+                            segment.length > 8 && segment[8] == true,
                         ruby: ruby == null
                             ? null
                             : RubyLabel(

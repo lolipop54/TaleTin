@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
@@ -23,6 +24,10 @@ class Win32Window {
     unsigned int height;
     Size(unsigned int width, unsigned int height)
         : width(width), height(height) {}
+  };
+  struct Placement {
+    Size normal;
+    std::optional<Size> maximized;
   };
 
   Win32Window();
@@ -56,6 +61,9 @@ class Win32Window {
   RECT GetClientArea();
 
  protected:
+  bool RestorePlacement(const Size& size, bool maximized);
+  std::optional<Placement> ReadPlacement() const;
+
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
   // inheriting classes can handle.
@@ -91,6 +99,15 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  bool show_maximized_ = false;
+  bool startup_cloaked_ = false;
+  // WM_SIZE keeps the maximized bounds available while the window is minimized.
+  std::optional<Size> last_maximized_size_;
+  struct ClampedStartupSize {
+    Size preferred;
+    Size actual;
+  };
+  std::optional<ClampedStartupSize> clamped_startup_size_;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

@@ -11,8 +11,11 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::parser::{Rule, StyleSource, Stylesheet, parse_sources_in};
-use super::selector::{ElementRef, matches_selector_list};
+use super::selector::{ElementRef, LinkPseudoClass, matching_specificity};
 use super::style::Computed;
+
+#[path = "link_ink.rs"]
+mod link_ink;
 use super::value::Decoration;
 
 use super::inheritance::*;
@@ -161,28 +164,34 @@ impl Engine {
         self.active.sheet.is_empty()
     }
 
-    /// 计算一个元素的作者样式。`parent` 是父元素的计算结果；返回时带上本元素的
-    /// 自定义属性表，供子元素继承。
-    pub fn compute(
+    fn compute_style(
         &mut self,
         element: &ElementRef,
         parent: Option<&Computed>,
         parent_vars: &HashMap<String, String>,
+        link_state: Option<(usize, LinkPseudoClass)>,
     ) -> (Computed, HashMap<String, String>) {
-        self.diagnostics.matched_elements += 1;
+        self.diagnostics.matched_elements += usize::from(link_state.is_none());
         let mut declarations: Vec<(String, Candidate)> = Vec::new();
         let mut custom: HashMap<String, Vec<Candidate>> = HashMap::new();
         let mut extras = HashMap::new();
-        let mut trace = self.trace_element.as_deref().and_then(|target| {
-            ["data-gt-id", "id"]
-                .into_iter()
-                .any(|name| crate::dom::attr(element.handle(), name).as_deref() == Some(target))
-                .then(|| serde_json::json!({"element": target, "winners": {}, "invalid": []}))
-        });
+        let mut trace = self
+            .trace_element
+            .as_deref()
+            .filter(|_| link_state.is_none())
+            .and_then(|target| {
+                ["data-gt-id", "id"]
+                    .into_iter()
+                    .any(|name| crate::dom::attr(element.handle(), name).as_deref() == Some(target))
+                    .then(|| serde_json::json!({"element": target, "winners": {}, "invalid": []}))
+            });
 
         // 1. 标签默认：只取旧转换器真正处理过的语义标签，块级间距/字号仍由阅读器
         //    和 Dart 排版层负责，避免同一条规则被两处相乘。
         let tag = crate::dom::tag(element.handle());
+        let node = element.handle();
+        let is_link = tag == "a" && crate::dom::attr(node, "href").is_some();
+        let heading = matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
         let legacy_default = match tag {
             "nobr" => Some(("white-space", "nowrap")),
             "tt" => Some(("font-family", "monospace")),
@@ -200,6 +209,8 @@ impl Engine {
         for (name, value) in tag_defaults(tag)
             .chain(legacy_default)
             .chain(fieldset.iter().copied())
+            // 标题的默认粗细由阅读器设置推导，书内 strong 等局部仍参与层叠。
+            .filter(|(name, _)| !heading || *name != "font-weight")
         {
             push_declaration(
                 &mut declarations,
@@ -237,7 +248,6 @@ impl Engine {
             );
         }
 
-        let node = element.handle();
         if tag == "table" {
             super::presentation_table::collect(node, &mut self.table_hints);
         }
@@ -276,11 +286,17 @@ impl Engine {
             hints.push(("margin-left", "auto".into()));
             hints.push(("margin-right", "auto".into()));
         }
-        if tag == "a"
-            && crate::dom::attr(node, "href").is_some()
-            && let Some(c) = &self.link_color
-        {
-            hints.push(("color", c.clone()));
+        if is_link {
+            let state = match link_state {
+                Some((_, LinkPseudoClass::Visited)) => self.link_states[0].as_ref(),
+                Some((_, LinkPseudoClass::Active)) => self.link_states[1].as_ref(),
+                _ => None,
+            };
+            if let Some(super::value::Color::Argb(color)) = state {
+                hints.push(("color", format!("#{:08x}", color.rotate_left(8))));
+            } else if let Some(color) = &self.link_color {
+                hints.push(("color", color.clone()));
+            }
         }
         hints.extend(super::presentation::hints(
             node,
@@ -313,10 +329,8 @@ impl Engine {
             for group in self.candidates.chunk_by(|a, b| a.0 == b.0) {
                 let rule = &rules[group[0].0];
                 let branches = rule.selectors.slice();
-                let best = super::selector::matching_specificity(
-                    group.iter().map(|b| &branches[b.1]),
-                    element,
-                );
+                let best =
+                    matching_specificity(group.iter().map(|b| &branches[b.1]), element, link_state);
                 if let Some(specificity) = best {
                     self.diagnostics.matched_rules += 1;
                     if let Some(hits) = &mut self.diagnostics.hits {
@@ -334,7 +348,9 @@ impl Engine {
         } else {
             for rule in rules {
                 self.diagnostics.attempted_selectors += rule.selectors.slice().len();
-                let Some(specificity) = matches_selector_list(&rule.selectors, element) else {
+                let Some(specificity) =
+                    matching_specificity(rule.selectors.slice().iter(), element, link_state)
+                else {
                     continue;
                 };
                 self.diagnostics.matched_rules += 1;
@@ -435,24 +451,16 @@ impl Engine {
         let mut computed = Computed::default();
         // 先继承，再应用胜出的声明。initial 必须能清掉继承值，不能当作“没写”。
         inherit_missing(&mut computed, parent, parent_size);
-        // 普通/访问/按下共用同一层叠位置。子元素的作者字色可单独覆盖。
-        let colored = specified
-            .get("color")
-            .and_then(|c| winner(c))
-            .is_some_and(|c| {
-                c.author && (c.inline || c.order > 0 || tag != "a") && c.value != "inherit"
-            });
-        if !colored {
-            let (visited, active) = if tag == "a" && crate::dom::attr(node, "href").is_some() {
-                (self.link_states[0].clone(), self.link_states[1].clone())
-            } else {
-                (
-                    parent.and_then(|p| p.visited_ink.clone()),
-                    parent.and_then(|p| p.active_ink.clone()),
-                )
-            };
-            computed.visited_ink = visited;
-            computed.active_ink = active;
+        computed.link_node = if is_link {
+            Some(node.id)
+        } else {
+            parent.and_then(|p| p.link_node)
+        };
+        let color_rule = specified.get("color").and_then(|c| winner(c));
+        if is_link && color_rule.is_none() {
+            // 链接有自己的默认字色，普通正文的继承色不能盖过它。显式 inherit
+            // 仍由下方层叠恢复父元素的颜色。
+            computed.color = None;
         }
         computed.language = crate::dom::attr(node, "xml:lang")
             .or_else(|| crate::dom::attr(node, "lang"))
@@ -573,6 +581,14 @@ impl Engine {
             }
         }
         resolve_current_color(&mut computed, parent);
+        if computed.link_node.is_some() && computed.color.is_none() {
+            computed.reader_text_ink = if is_link {
+                color_rule.is_some()
+            } else {
+                color_rule.is_some_and(|rule| rule.value == "initial")
+                    || parent.is_some_and(|p| p.reader_text_ink)
+            };
+        }
         if let Some(decoration) = computed.decoration.as_ref() {
             if decoration.lines.is_empty()
                 && decoration.color.is_none()

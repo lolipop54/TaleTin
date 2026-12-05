@@ -81,6 +81,18 @@ class BackupSnapshotService {
           missing.add(book.id);
         }
       }
+      final dictionaries = File(
+        p.join(root.path, 'library', 'dictionaries', 'sources.json'),
+      );
+      final dictionaryIds = await dictionaries.exists()
+          ? {
+              for (final row
+                  in (jsonDecode(await dictionaries.readAsString())['imports']
+                          as List? ??
+                      []))
+                row['id'],
+            }
+          : const <String>{};
       for (final name in ['library', 'fonts']) {
         final directory = Directory(p.join(root.path, name));
         if (!await directory.exists()) continue;
@@ -94,6 +106,16 @@ class BackupSnapshotService {
           }
           if (entity is File) {
             final parts = p.split(p.relative(entity.path, from: root.path));
+            if (parts.length >= 3 &&
+                parts[0] == 'library' &&
+                parts[1] == 'dictionaries') {
+              if (parts.length == 3 && parts[2] != 'sources.json') continue;
+              if (parts.length >= 4 &&
+                  (!dictionaryIds.contains(parts[2]) ||
+                      (parts.length == 4 && parts[3] == 'keys.index'))) {
+                continue;
+              }
+            }
             if (parts.length >= 6 &&
                 parts[0] == 'library' &&
                 parts[2] == 'content' &&

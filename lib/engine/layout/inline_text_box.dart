@@ -24,6 +24,7 @@ class _InlineTextBox {
       width: s.width,
       baseline: s.baseline,
       letterSpacing: s.letterSpacing,
+      addLetterSpacing: s.addLetterSpacing,
       ruby: s.ruby,
     ),
   );

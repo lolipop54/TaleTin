@@ -10,7 +10,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../di/achievement_providers.dart';
 import '../di/app_providers.dart';
 import '../di/app_font_providers.dart';
-import '../di/completion_providers.dart';
 import '../di/reading_controls_providers.dart';
 import '../../ui/features/achievements/view_models/statistics_providers.dart';
 import '../../ui/features/achievements/widgets/achievement_wall.dart';
@@ -34,7 +33,7 @@ import '../../ui/features/reader/views/reader_view.dart';
 import '../../ui/features/settings/views/settings_view.dart';
 
 /// 路由约定（设计文档 3.1）：
-/// - 主导航「成就 / 书架 / 设置」用 StatefulShellRoute 保持各分支状态；
+/// - 主导航「统计 / 书架 / 设置」用 StatefulShellRoute 保持各分支状态；
 /// - 阅读页是独立全屏路由，不套主导航外壳；
 /// - 路由参数只携带 ID，演示阶段书名暂用占位参数。
 
@@ -94,7 +93,7 @@ GoRouter createAppRouter() => GoRouter(
   ],
 );
 
-/// 底部主导航外壳：成就 / 书架 / 设置，启动默认进入书架。
+/// 底部主导航外壳：统计 / 书架 / 设置，启动默认进入书架。
 class MainShell extends ConsumerStatefulWidget {
   const MainShell({super.key, required this.navigationShell});
 
@@ -170,7 +169,6 @@ class _MainShellState extends ConsumerState<MainShell> {
     final preparation = <Future<Object?>>[
       if (index == 1) ...[
         ref.read(statisticsPageProvider.future),
-        ref.read(bookCompletionsProvider.future),
         ref.read(achievementPageProvider.future),
         _art!,
       ],
@@ -226,7 +224,6 @@ class _MainShellState extends ConsumerState<MainShell> {
     // 保持首页数据就绪，切换时复用；后台更新仍来自原数据库/服务。
     ref.listen(bookGroupsProvider, (_, _) {});
     ref.listen(statisticsPageProvider, (_, _) {});
-    ref.listen(bookCompletionsProvider, (_, _) {});
     ref.listen(achievementPageProvider, (_, _) {});
     ref.listen(globalLayoutModeProvider, (_, _) {});
     ref.listen(globalPageTurnProvider, (_, _) {});

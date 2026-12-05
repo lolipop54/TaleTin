@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import '../../../../core/diagnostics/reader_work_trace.dart';
 import 'prepared_page.dart';
+import 'remote_picture_page.dart';
 import 'turn_trace.dart';
 
 /// 空闲时完成原尺寸页图栅格化；平板上也能同时留下当前页和一张邻页。
@@ -22,7 +23,7 @@ class PageRasterCache {
   Object? _key(PreparedPage prepared, ui.Size size, double ratio) {
     final page = prepared.page;
     final slice = page.layout.page(page.pageIndex);
-    if (slice == null || page.selectionRects.isNotEmpty ||
+    if (slice == null || pictureSlots(page).isNotEmpty || page.selectionRects.isNotEmpty ||
         page.selectionHandles.isNotEmpty ||
         page.speechRects.isNotEmpty ||
         page.highlights.isNotEmpty ||

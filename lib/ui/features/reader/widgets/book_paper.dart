@@ -18,11 +18,56 @@ const double bookEdgeLayerInset = 1.2;
 const double bookEdgeSeamWidth = .8;
 const double bookEdgeHighlightWidth = .35;
 
+/// 顶层纸面和覆盖翻页使用同一条边线。左右外侧的页叠独立绘制。
+Rect readingPaperBounds(Size size, {required bool edges, bool spread = false}) =>
+    Rect.fromLTRB(
+      edges && spread ? bookEdgeWidth : 0,
+      0,
+      size.width - (edges ? bookEdgeWidth : 0),
+      size.height,
+    );
+
+Rect spreadLeafBounds(Size half, int side, {required bool edges}) =>
+    side == 0 && edges
+    ? Rect.fromLTRB(bookEdgeWidth, 0, half.width, half.height)
+    : readingPaperBounds(half, edges: edges);
+
+double spreadArtworkShift(Size half, int side, {required bool edges}) =>
+    spreadLeafBounds(half, side, edges: edges).center.dx - half.width / 2;
+
 Color _bookEdgeFace(Color paper, int layer) =>
     Color.lerp(paper, Colors.black, .025 + layer * .04)!;
 
 Color _bookEdgeTint(int layer) =>
     Colors.black.withValues(alpha: .025 + layer * .016);
+
+final _edgeCuts = <bool, ({Size size, Path path})>{};
+
+Path _edgeCut(Size size, bool left, double boundary) {
+  final old = _edgeCuts[left];
+  if (old?.size == size) return old!.path;
+  final path = Path();
+  for (var i = 0; i < bookEdgeLayers; i++) {
+    final x = left ? boundary - (i + 1) * bookEdgeLayerWidth
+        : boundary + i * bookEdgeLayerWidth;
+    final y = i * bookEdgeLayerInset;
+    path.addRect(Rect.fromLTRB(x, y, x + bookEdgeLayerWidth, size.height - y));
+  }
+  _edgeCuts[left] = (size: size, path: path);
+  return path;
+}
+
+/// 同纸面坐标，只提交所需的 12dp 源图；滚动时也无需再提交整张底图。
+void paintReadingEdge(Canvas canvas, Rect paper, bool left, Color base, ui.Image? image) {
+  final width = math.min(bookEdgeWidth, paper.width);
+  final strip = Rect.fromLTWH(left ? paper.left : paper.right - width, paper.top,
+      width, paper.height);
+  canvas.drawRect(strip, Paint()..color = base);
+  if (image == null || strip.isEmpty) return;
+  final pixels = width * image.width / paper.width;
+  canvas.drawImageRect(image, Rect.fromLTWH(left ? 0 : image.width - pixels, 0,
+      pixels, image.height.toDouble()), strip, Paint()..filterQuality = FilterQuality.low);
+}
 
 /// WebView平移页的装饰随该页移动；颜色来自当前主题，没有固定浅色贴图。
 String bookPaperSvg(Color paper, {bool hasBackgroundImage = false}) {
@@ -64,13 +109,27 @@ void paintBookPaper(
   bool spread = false,
   ui.Image? backgroundImage,
   bool preserveBackground = false,
+  bool paintPaper = true,
+  void Function(Canvas canvas, bool left)? edgePaper,
 }) {
   if (size.isEmpty) return;
   final dark = Color.lerp(paper, Colors.black, .58)!;
   final light = Color.lerp(paper, Colors.white, .22)!;
-  // 没有背景图时用深色垫出页与页之间的缝；有背景图时保留纸面图片，
-  // 只在书边区补一次图片，页叠的半透明明暗不会把书边盖成纯色方块。
-  if (!preserveBackground && backgroundImage != null && edges) {
+  // 简化排版的背景独立画在纸面内，页叠的暗缝仅补在外侧。
+  // 原书兼容画法依旧允许背景图透过页叠。
+  if (!paintPaper) {
+    final bounds = readingPaperBounds(size, edges: edges, spread: spread);
+    final gap = Paint()..color = dark;
+    if (bounds.left > 0) {
+      canvas.drawRect(Rect.fromLTRB(0, 0, bounds.left, size.height), gap);
+    }
+    if (bounds.right < size.width) {
+      canvas.drawRect(
+        Rect.fromLTRB(bounds.right, 0, size.width, size.height),
+        gap,
+      );
+    }
+  } else if (!preserveBackground && backgroundImage != null && edges) {
     final path = Path()
       ..addRect(
         Rect.fromLTWH(
@@ -92,6 +151,17 @@ void paintBookPaper(
   }
   void stack(bool left) {
     canvas.save();
+    if (edgePaper != null) {
+      // 一侧六层合成一个裁切范围，只重放一次纸面背景。镜像把最靠边的
+      // 纹理接到第一层，后续各层依次取稍向内的窄条，不复制整页或正文。
+      final boundary = left ? bookEdgeWidth : size.width - bookEdgeWidth;
+      canvas.save();
+      canvas.clipPath(_edgeCut(size, left, boundary), doAntiAlias: false);
+      canvas.translate(2 * boundary, 0);
+      canvas.scale(-1, 1);
+      edgePaper(canvas, left);
+      canvas.restore();
+    }
     if (left) {
       canvas.translate(size.width, 0);
       canvas.scale(-1, 1);
@@ -108,7 +178,11 @@ void paintBookPaper(
       );
       canvas.save();
       canvas.clipRect(rect);
-      if (preserveBackground) {
+      if (edgePaper != null) {
+        canvas.drawRect(rect, Paint()..color = _bookEdgeTint(i));
+      } else if (!paintPaper) {
+        canvas.drawRect(rect, Paint()..color = _bookEdgeFace(paper, i));
+      } else if (preserveBackground) {
         canvas.drawRect(rect, Paint()..color = _bookEdgeTint(i));
       } else if (backgroundImage == null) {
         canvas.drawRect(rect, Paint()..color = _bookEdgeFace(paper, i));
@@ -153,8 +227,9 @@ void paintBookPaper(
     stack(false);
     if (spread) stack(true);
   }
-  final left = edges && spread ? bookEdgeWidth : 0.0;
-  final right = size.width - (edges ? bookEdgeWidth : 0);
+  final bounds = readingPaperBounds(size, edges: edges, spread: spread);
+  final left = bounds.left;
+  final right = bounds.right;
   final mid = size.width / 2;
   // 曲线仅作用在装订处，正文纸面的外角保持平直。
   Path leaf(double l, double r, bool spineRight) {
@@ -181,12 +256,14 @@ void paintBookPaper(
 
   void sheet(double l, double r, bool spineRight) {
     final path = leaf(l, r, spineRight);
-    if (!preserveBackground) canvas.drawPath(path, Paint()..color = paper);
+    if (paintPaper && !preserveBackground) {
+      canvas.drawPath(path, Paint()..color = paper);
+    }
     final w = math.min(bookSpineWidth, (r - l) / 6);
     final rect = Rect.fromLTWH(spineRight ? r - w : l, 0, w, size.height);
     canvas.save();
     canvas.clipPath(path);
-    if (!preserveBackground && backgroundImage != null) {
+    if (paintPaper && !preserveBackground && backgroundImage != null) {
       paintReadingBackground(canvas, size, paper, backgroundImage);
     }
     canvas.drawRect(
@@ -214,38 +291,6 @@ void paintBookPaper(
   }
 }
 
-/// 双页可能跨章。各半页独立决定是否让已绘制的书内纸面透过书边和中缝。
-void paintSpreadEdges(
-  Canvas canvas,
-  Size size,
-  Color paper,
-  ui.Image? texture, {
-  required bool leftChapterPaper,
-  required bool rightChapterPaper,
-}) {
-  void paint(bool preserve) => BookPaperPainter(
-    paper,
-    backgroundImage: texture,
-    spread: true,
-    decorationOnly: true,
-    preserveBackground: preserve,
-  ).paint(canvas, size);
-  if (leftChapterPaper == rightChapterPaper) {
-    paint(leftChapterPaper);
-    return;
-  }
-  final half = size.width / 2;
-  for (final (x, preserve) in [
-    (0.0, leftChapterPaper),
-    (half, rightChapterPaper),
-  ]) {
-    canvas.save();
-    canvas.clipRect(Rect.fromLTWH(x, 0, half, size.height));
-    paint(preserve);
-    canvas.restore();
-  }
-}
-
 class BookPaperPainter extends CustomPainter {
   const BookPaperPainter(
     this.paper, {
@@ -254,11 +299,13 @@ class BookPaperPainter extends CustomPainter {
     this.decorationOnly = false,
     this.backgroundImage,
     this.preserveBackground = false,
+    this.paintPaper = true,
   });
   final Color paper;
   final ui.Image? backgroundImage;
   final bool edges, spread, decorationOnly;
   final bool preserveBackground;
+  final bool paintPaper;
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
@@ -300,12 +347,14 @@ class BookPaperPainter extends CustomPainter {
       spread: spread,
       backgroundImage: backgroundImage,
       preserveBackground: preserveBackground,
+      paintPaper: paintPaper,
     );
     canvas.restore();
   }
 
   @override
   bool shouldRepaint(BookPaperPainter old) =>
+      old.paintPaper != paintPaper ||
       old.paper != paper ||
       old.backgroundImage != backgroundImage ||
       old.preserveBackground != preserveBackground ||

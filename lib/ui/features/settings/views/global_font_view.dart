@@ -25,22 +25,8 @@ import '../../reader/widgets/listening_option_header.dart';
 import '../../reader/widgets/reader_sheet.dart';
 import '../../reader/widgets/reader_option_autosave.dart';
 
-// 两个文字按钮相邻，文字间距为左右内边距之和；调小此值即可进一步收紧。
-const _headerActionHorizontalPadding = 6.0;
-// 返回区默认宽56dp，24dp图标居中，两侧各16dp；右侧文字沿用同一边距。
-const _headerContentEdgeInset = 16.0;
 // 删除与排序各占一格，图标居中；调小格宽即可缩小两图标间距。
 const _fontActionWidth = 40.0;
-const _headerActionStyle = ButtonStyle(
-  minimumSize: WidgetStatePropertyAll(Size(0, 48)),
-  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-  padding: WidgetStatePropertyAll(
-    EdgeInsets.symmetric(
-      horizontal: _headerActionHorizontalPadding,
-      vertical: 8,
-    ),
-  ),
-);
 const _fontActionStyle = ButtonStyle(
   minimumSize: WidgetStatePropertyAll(Size(_fontActionWidth, 48)),
   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -153,21 +139,18 @@ class _GlobalFontViewState extends ConsumerState<GlobalFontView> {
         onReorder: (oldIndex, newIndex) => _reorder(ids, oldIndex, newIndex),
         actions: [
           GtButton(
-            style: _headerActionStyle,
+            style: GtButton.headerActionStyle,
             onPressed: _busy
                 ? null
                 : () => setState(() => _editing = !_editing),
             child: Text(_editing ? '完成' : '编辑'),
           ),
           GtButton(
-            style: _headerActionStyle,
+            style: GtButton.headerActionStyle,
             onPressed: _busy ? null : _openImport,
             child: const Text('导入'),
           ),
-          // 按钮已有6dp右内边距，只补足剩余10dp，不拉大编辑与导入的间隔。
-          const SizedBox(
-            width: _headerContentEdgeInset - _headerActionHorizontalPadding,
-          ),
+          const SizedBox(width: GtButton.headerActionEndGap),
         ],
         leading: SettingsRow(
           label: '仅阅读页应用',

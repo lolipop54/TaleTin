@@ -43,6 +43,7 @@ class _ShelfHeaderState extends ConsumerState<ShelfHeader>
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -65,13 +66,12 @@ class _ShelfHeaderState extends ConsumerState<ShelfHeader>
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: FoldCornerHeading(
-                          defaultTargetPlatform == TargetPlatform.windows
-                              ? '书架'
-                              : 'TaleTin',
+                          windows ? '书架' : 'TaleTin',
                           pageTitle: true,
-                          style: GtText.pageTitle(
-                            colors.textPrimary,
-                          ).copyWith(fontSize: 24, fontFamily: GtFonts.serif),
+                          style: GtText.pageTitle(colors.textPrimary).copyWith(
+                            fontSize: windows ? GtSize.mainPageTitle : 24,
+                            fontFamily: GtFonts.serif,
+                          ),
                         ),
                       ),
                     ),

@@ -298,7 +298,19 @@ class _LazyMeasuredBlocks implements MeasuredBlockSource {
         allowed.add('__caption_${node.element.id}');
       }
     }
-    if (restored.any((b) => !allowed.contains(b.blockId))) {
+    // 无正文的显示装饰没有可以借用的正文块号，恢复时仍要能在显示树中找到装饰。
+    final hasDecorationOnlyChapter =
+        cursor == 0 && content.blocks.isEmpty && tree.emptyBefore(0).isNotEmpty;
+    if (restored.any(
+      (block) =>
+          !allowed.contains(block.blockId) &&
+          !(hasDecorationOnlyChapter &&
+              block.blockId.isEmpty &&
+              block.isDecoration &&
+              !block.isTitleDecoration &&
+              block.text.isEmpty &&
+              block.runs.isEmpty),
+    )) {
       return false;
     }
     for (final block in restored) {

@@ -232,7 +232,6 @@ extension _InlineImageMeasurement on BlockMeasurer {
       italic: run.italic,
       hasFontSize: run.hasFontSize,
       sizeScale: run.sizeScale,
-      hasFontWeight: style.text.fontWeight != null,
     );
     return options.publicationFonts.apply(
       _specifiedLineHeight(

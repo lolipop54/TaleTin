@@ -280,14 +280,18 @@ pub(super) fn looks_like_note_marker(text: &str) -> bool {
         || (superscript > 0 && superscript == chars.len())
 }
 
-/// EPUB2 常把裸数字链接放在 sup/small 中；只凭“是数字”会误伤目录。
+/// 旧电子书常把裸数字或「注20」放在 sup/small 中；只凭编号会误伤目录。
 /// 必须同时有上标祖先，并在遇到实际段落前停止查找。
 pub(super) fn superscript_note_marker(node: &Handle) -> bool {
     let text = text_of(node);
     let value = text.trim();
-    if !looks_like_note_marker(value)
-        && (value.is_empty() || value.len() > 4 || !value.chars().all(|c| c.is_ascii_digit()))
-    {
+    let is_digits = |s: &str| {
+        !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit())
+    };
+    let chinese_number = note_marker_text(value)
+        .strip_prefix('注')
+        .is_some_and(is_digits);
+    if !looks_like_note_marker(value) && !is_digits(value) && !chinese_number {
         return false;
     }
     // EPUB2 的另一种写法是 a 包着 sup，而不是 sup 包着 a。

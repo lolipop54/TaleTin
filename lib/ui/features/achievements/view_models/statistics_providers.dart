@@ -67,12 +67,14 @@ class StatisticsPageData {
 /// 时长和书名全部准备好再发布，刷新期间页面沿用上一次完整结果。
 final statisticsPageProvider = StreamProvider<StatisticsPageData>((ref) async* {
   // 跨日也重新准备完整统计；新快照就绪前页面继续使用上一份，避免午夜首次重建做重计算。
-  ref.watch(
-    statisticsDateProvider.select((value) {
-      final now = value.value;
-      return now == null ? null : DateTime(now.year, now.month, now.day);
-    }),
-  );
+  final today =
+      ref.watch(
+        statisticsDateProvider.select((value) {
+          final now = value.value;
+          return now == null ? null : DateTime(now.year, now.month, now.day);
+        }),
+      ) ??
+      DateTime.now();
   final books = ref.watch(bookRepositoryProvider);
   final repository = ref.watch(readingStatisticsRepositoryProvider);
   final settings = await ref.watch(statisticsSettingsProvider.future);
@@ -80,7 +82,11 @@ final statisticsPageProvider = StreamProvider<StatisticsPageData>((ref) async* {
     ReadingStatistics data, {
     bool overview = false,
   }) async {
-    final prepared = await prepareStatistics(data, settings.includeAudio);
+    final prepared = await prepareStatistics(
+      data,
+      settings.includeAudio,
+      now: today,
+    );
     final ids = data.sessions.map((s) => s.bookId).toSet();
     final covers = <String, String>{};
     final presets = <String, BookCoverPreset>{};
@@ -112,8 +118,9 @@ final statisticsPageProvider = StreamProvider<StatisticsPageData>((ref) async* {
       loadDay: !overview
           ? null
           : (date) async {
+              final day = DateTime.parse(date);
               final next = readingDate(
-                DateTime.parse(date).add(const Duration(days: 1)),
+                DateTime.utc(day.year, day.month, day.day + 1),
               );
               return prepare(await repository.loadRange(date, next));
             },
@@ -137,12 +144,4 @@ String readingDuration(int ms) {
   if (ms < 60000) return '${ms ~/ 1000}秒';
   final minutes = ms ~/ 60000;
   return minutes < 60 ? '$minutes分钟' : '${minutes ~/ 60}小时${minutes % 60}分';
-}
-
-String latestReadingLabel(LatestReading? latest) {
-  if (latest == null) return '暂无记录';
-  final time = latest.localEnd;
-  final hh = time.hour.toString().padLeft(2, '0');
-  final mm = time.minute.toString().padLeft(2, '0');
-  return '${latest.nightDate}\n${latest.nextDay ? '次日 ' : ''}$hh:$mm';
 }

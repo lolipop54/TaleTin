@@ -2,6 +2,7 @@
 library;
 
 import '../models/reading_settings.dart';
+import '../models/custom_reading_theme.dart';
 
 abstract interface class ReadingSettingsRepository {
   /// 全局阅读默认值；从未保存过时返回 null（表示完全用内置默认值）
@@ -24,6 +25,13 @@ abstract interface class ReadingSettingsRepository {
 
   /// 恢复全局：删除本书的全部覆盖项
   Future<void> clearOverrides(String bookId);
+
+  Future<List<CustomReadingTheme>> loadCustomThemes();
+  Future<List<CustomReadingTheme>> saveCustomTheme(
+    CustomReadingTheme theme, {
+    required bool editingExisting,
+  });
+  Future<List<CustomReadingTheme>> removeCustomTheme(String id);
 
   /// 阅读主题 id（`ReadingTheme.name`）；[bookId] 为空表示全局默认，没存过返回 null
   Future<String?> loadThemeId({String? bookId});

@@ -11,7 +11,6 @@ import '../../../../app/di/reading_controls_providers.dart';
 import '../../../../core/diagnostics/reader_work_trace.dart';
 import '../../../../data/services/pdf_book_controller.dart';
 import '../../../../domain/models/reading_settings.dart';
-import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/book_loading.dart';
 import '../view_models/automatic_reading.dart';
 import '../view_models/pdf_book_provider.dart';
@@ -22,6 +21,7 @@ import '../view_models/reader_settings_view_model.dart';
 import '../view_models/reader_view_model.dart';
 import 'automatic_scan_area.dart';
 import 'fold_frames.dart';
+import 'ink_wash_reveal.dart';
 import 'page_information.dart';
 import 'page_turn_area.dart';
 import 'reader_information.dart';
@@ -66,7 +66,7 @@ Future<ui.Image> _decodePdfBitmap(
   }, {'page': index});
 }
 
-/// PDF使用Flutter画面接入既有五种翻页；没有WebView选文、链接或听书手势。
+/// PDF 原页使用 Flutter 绘制，复用阅读器的分页与滚动组件。
 class PdfReaderArea extends ConsumerStatefulWidget {
   const PdfReaderArea({
     super.key,
@@ -90,9 +90,9 @@ class PdfReaderAreaState extends ConsumerState<PdfReaderArea> {
       _paged.currentState?._error != null ||
       _scroll.currentState?._error != null ||
       (_paged.currentState?.ready ?? _scroll.currentState?.ready ?? false);
-  Future<void> volumeTurn(bool forward) async {
+  Future<void> volumeTurn(bool forward, {bool allowRapid = false}) async {
     if (_paged.currentState case final page?) {
-      await page.volumeTurn(forward);
+      await page.volumeTurn(forward, allowRapid: allowRapid);
     } else {
       await _scroll.currentState?.volumeTurn(forward);
     }
@@ -188,7 +188,7 @@ class _PdfPagedState extends ConsumerState<_PdfPaged> {
   Size _size = Size.zero;
   double _edgeTravel = 0;
   bool _edgeDragging = false;
-  int _index = -1, _version = 0, _width = 0;
+  int _index = -1, _version = 0, _width = 0, _requestRevision = 0;
   Object? _requested;
   bool _loading = true;
   Object? _error;
@@ -197,13 +197,31 @@ class _PdfPagedState extends ConsumerState<_PdfPaged> {
   ReaderSessionNotifier get session =>
       ref.read(readerSessionProvider(parent.bookId).notifier);
   PdfViewport get view => ref.read(pdfViewportProvider(parent.bookId));
-  PageTurnEffect get _effect => widget.fixedView
-      ? parent.settings.settings.pageTurnEffect
-      : parent.settings.settings.pageTurnEffect.forPdfFreeView();
+  PageTurnEffect get _effect =>
+      parent.settings.pageTurnFor(fixedView: widget.fixedView);
 
-  Future<void> volumeTurn(bool forward) async {
-    if (ready && view.canTurn && (widget.fixedView || _atEdge(forward))) {
-      await PageTurnArea.turn(_turn, forward);
+  @override
+  void initState() {
+    super.initState();
+    if (_effect == PageTurnEffect.inkWash) unawaited(InkWashReveal.warmUp());
+  }
+
+  @override
+  void didUpdateWidget(_PdfPaged oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_effect == PageTurnEffect.inkWash &&
+        oldWidget.parent.settings.pageTurnFor(fixedView: oldWidget.fixedView) !=
+            PageTurnEffect.inkWash) {
+      unawaited(InkWashReveal.warmUp());
+    }
+  }
+
+  bool _canTurnToward(bool forward) =>
+      ready && view.canTurn && (widget.fixedView || _atEdge(forward));
+
+  Future<void> volumeTurn(bool forward, {bool allowRapid = false}) async {
+    if (_canTurnToward(forward)) {
+      await PageTurnArea.turn(_turn, forward, allowRapid: allowRapid);
     }
   }
 
@@ -360,6 +378,7 @@ class _PdfPagedState extends ConsumerState<_PdfPaged> {
     );
     if (_requested == revision) return;
     _requested = revision;
+    _requestRevision++;
     final version = ++_version;
     _loading = true;
     scheduleMicrotask(() async {
@@ -474,11 +493,18 @@ class _PdfPagedState extends ConsumerState<_PdfPaged> {
 
   Widget _frame(int index) => CustomPaint(painter: _painter(index));
 
-  ui.Image _raster(int index) {
-    final ratio = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
+  double get _rasterRatio =>
+      MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
+
+  ui.Picture _recordPage(int index, [double ratio = 1]) {
     final recorder = ui.PictureRecorder();
     _painter(index).paint(Canvas(recorder)..scale(ratio), _size);
-    final picture = recorder.endRecording();
+    return recorder.endRecording();
+  }
+
+  ui.Image _raster(int index) {
+    final ratio = _rasterRatio;
+    final picture = _recordPage(index, ratio);
     try {
       return picture.toImageSync(
         (_size.width * ratio).ceil(),
@@ -487,6 +513,34 @@ class _PdfPagedState extends ConsumerState<_PdfPaged> {
     } finally {
       picture.dispose();
     }
+  }
+
+  Future<FoldFrames?> _prepareTurnFrames(PageTurnDirection direction) async {
+    final backward = direction == PageTurnDirection.backward;
+    final target = _index + (backward ? -1 : 1);
+    if (target < 0 || target >= widget.book.chapters.length) return null;
+    final version = _version;
+    final effect = _effect;
+    await _image(target);
+    if (!mounted || version != _version || _effect != effect) return null;
+    final paper = parent.settings.theme.background;
+    if (effect == PageTurnEffect.inkWash) {
+      // 两页用同一固定视窗绘制。大窗口只记录目标页，避免多分配两张整页纹理。
+      if (FoldFrames.canRasterInkWash(_size, _rasterRatio, paper)) {
+        return FoldFrames.inkWash(
+          paper: paper,
+          texture: InkWashPaper(_raster(_index), _raster(target), paper),
+        );
+      }
+      return FoldFrames.inkWash(paper: paper, drawing: _recordPage(target));
+    }
+    return FoldFrames.images(
+      _raster(_index),
+      _raster(target),
+      _size,
+      backward: backward,
+      paper: paper,
+    );
   }
 
   Future<bool> _commit(int index) async {
@@ -609,18 +663,17 @@ class _PdfPagedState extends ConsumerState<_PdfPaged> {
                 : null,
             turnId: _index,
             effect: _effect,
-            inputRevision: (_requested, view.revision, widget.fixedView),
+            animationDurationMs: ref.watch(pageTurnDurationProvider),
+            leftTapNextPage: ref.watch(leftTapNextPageProvider),
+            fastTurnAllowed: () =>
+                ref.read(readerProvider).allowsRapidPageTurns,
+            // 普通落页也会刷新 _requested，只有新定位或视窗变化清除快翻输入。
+            inputRevision: (_requestRevision, view.revision, widget.fixedView),
             inputAllowed: () => ready && view.canTurn,
+            canTurnToward: (direction) =>
+                _canTurnToward(direction == PageTurnDirection.forward),
             dragEnabled: widget.fixedView || view.scale <= 1,
             requireDragDistance: !widget.fixedView,
-            onTapIntercept: widget.fixedView
-                ? null
-                : (position) async =>
-                      position.dx < _size.width * GtReadingTapZones.previousEdge
-                      ? !_atEdge(false)
-                      : position.dx >
-                                _size.width * GtReadingTapZones.nextEdge &&
-                            !_atEdge(true),
             traceLabel: 'pdf',
             onCenterTap: () => ref
                 .read(automaticReadingProvider(parent.bookId).notifier)
@@ -640,19 +693,9 @@ class _PdfPagedState extends ConsumerState<_PdfPaged> {
             },
             // 平移直接绘制已解码位图。拖到边缘的同一帧就能更新两页的位置。
             prepareFold: switch (_effect) {
-              PageTurnEffect.curl || PageTurnEffect.cover => (direction) async {
-                final backward = direction == PageTurnDirection.backward;
-                final target = _index + (backward ? -1 : 1);
-                if (target < 0 || target > last) return null;
-                await _image(target);
-                return FoldFrames.images(
-                  _raster(_index),
-                  _raster(target),
-                  _size,
-                  backward: backward,
-                  paper: parent.settings.theme.background,
-                );
-              },
+              PageTurnEffect.curl ||
+              PageTurnEffect.cover ||
+              PageTurnEffect.inkWash => _prepareTurnFrames,
               _ => null,
             },
           ),

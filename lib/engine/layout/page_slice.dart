@@ -117,8 +117,12 @@ class PageFragment {
   }
 
   /// 页内图片的真实位置；横屏按高度缩小时仍位于容器中央。
-  Rect? imageRectIn(double availableWidth) =>
-      frameOnly ? null : block.imageRectIn(availableWidth, top: y);
+  Rect? imageRectIn(double availableWidth, {double artworkShift = 0}) {
+    final bounds = frameOnly ? null : block.imageRectIn(availableWidth, top: y);
+    return block.paperArtwork && artworkShift != 0
+        ? bounds?.translate(artworkShift, 0)
+        : bounds;
+  }
 
   /// 页内一点落在哪张行内图片上；没有命中时返回 null。
   ///

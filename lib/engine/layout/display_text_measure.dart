@@ -66,6 +66,7 @@ extension _DisplayTextMeasurement on BlockMeasurer {
     for (final (index, part) in parts.indexed) {
       final lineBase = lines.length;
       final count = lineLimits[part] ?? part.lines.length;
+      final segmented = part.hasSegmentedText;
       if (part.isDecoration && part.height > 0) {
         // 空盒子有显示高度，没有正文字符；零长度行保持所有原文偏移连续。
         lines.add(
@@ -81,20 +82,24 @@ extension _DisplayTextMeasurement on BlockMeasurer {
       for (var i = 0; i < count; i++) {
         final line = part.lines[i];
         final left = part.inset + part.horizontalOffset(i, part.layoutWidth!);
-        final segments = line.segments.isNotEmpty
+        // 混排行的文字片段可以为空，例如整行只画公式。只有普通文字块
+        // 省略了分段资料，需要在合并时补出整行文字。
+        final segments = segmented
             ? line.segments
             : [
                 MeasuredSegment(
                   start: line.start,
                   end: line.end,
                   left: 0,
-                  width: line.width,
+                  width: line.punctuationTargetWidth ?? line.width,
                   letterSpacing: part.justifySpacingFor(
                     i,
                     maxWidth: part.layoutWidth!,
                     enabled: part.justifiesLine(i),
                     textScaler: options.textScaler,
                   ),
+                  addLetterSpacing:
+                      !part.justify && line.punctuationTargetWidth != null,
                 ),
               ];
         final top = i == 0 ? part.bodyTop : 0.0;
@@ -104,7 +109,7 @@ extension _DisplayTextMeasurement on BlockMeasurer {
             start: cursor + line.start,
             end: cursor + line.end,
             height: line.height + top + bottom,
-            width: line.width,
+            width: line.punctuationTargetWidth ?? line.width,
             hardBreak: line.hardBreak || i == part.lines.length - 1,
             hyphenated: line.hyphenated,
             textTop: line.textTop + top,
@@ -118,6 +123,7 @@ extension _DisplayTextMeasurement on BlockMeasurer {
                   left: left + s.left,
                   width: s.width,
                   letterSpacing: s.letterSpacing,
+                  addLetterSpacing: s.addLetterSpacing,
                   top: s.top,
                   baseline: s.baseline,
                   ruby: s.ruby,

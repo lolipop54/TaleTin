@@ -43,6 +43,18 @@ class WindowsDocumentPlatform implements DocumentPlatform {
     : _picker = picker ?? FileSelectorWindows();
 
   final FileSelectorPlatform _picker;
+  Future<List<String>> pickDictionaryPaths(Set<String> extensions) async {
+    final files = await _picker.openFiles(
+      acceptedTypeGroups: [
+        XTypeGroup(
+          label: extensions.contains('mdx') ? 'MDX 词典' : '词典资源',
+          extensions: extensions.toList(),
+        ),
+      ],
+    );
+    return [for (final f in files) f.path];
+  }
+
   final _files = <int, RandomAccessFile>{};
   int _nextId = 0;
 

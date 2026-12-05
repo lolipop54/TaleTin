@@ -18,33 +18,13 @@ import 'block_box_reference.dart';
 export 'block_box_reference.dart';
 export 'inline_box_span.dart';
 
+part 'book_toc_revision.dart';
+
 /// 当前正文版本号。
 ///
 /// 章节 ID 方案、空白折叠规则或内容口径变化时必须递增，旧版本章节仍可解码，
 /// 避免历史笔记位置直接失效（设计文档 6.1）。
 const int kContentVersion = 2;
-
-/// 目录及 EPUB 显示资料的生成规则标记，仅用于跳过已完成的旧书修复。
-/// 它们不改变正文坐标，也不递增正文版本或应用版本。
-const int kKindleTocTitleRevision = 6;
-const int kKindleTocVolumeRevision = 7;
-const int kKindleTocChildRevision = 8;
-const int kTocRevision = kKindleTocChildRevision;
-
-/// 第 5 版修复出版物目录，第 6 至 8 版补正 MOBI／AZW3 的标题和分卷。
-bool needsTocRecovery(Map<String, dynamic> manifest) {
-  final revision = (manifest['tocRevision'] as num?)?.toInt() ?? 0;
-  if (revision < 4) return true;
-  if (revision >= kTocRevision) return false;
-  final chapters = manifest['chapters'];
-  final first = chapters is List ? chapters.firstOrNull : null;
-  final linked = first is Map && first['href'] != null;
-  if (revision == 4) return linked;
-  final source = manifest['sourceIndex'];
-  return source is Map ? isKindleTocFormat(source['format']) : linked;
-}
-
-bool isKindleTocFormat(Object? format) => format == 'mobi' || format == 'azw3';
 
 /// TXT 达到此长度时，分页只准备所需的一段，避免先测量整章。
 const int kLongTxtChapterLength = 256 * 1024;

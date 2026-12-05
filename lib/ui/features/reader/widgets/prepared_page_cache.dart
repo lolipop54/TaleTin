@@ -32,8 +32,12 @@ class PreparedPageCache {
   }
 
   /// 超预算而未保留材料时，仍按书页本身的图片声明决定是否预绘。
-  bool hasBookImages(PageCanvas page, ImageConfiguration configuration) =>
-      _pages[_key(page, configuration)]?.hasBookImages ?? PreparedPage.needsImages(page);
+  bool hasBookImages(PageCanvas page, ImageConfiguration configuration) {
+    final ready = _pages[_key(page, configuration)];
+    return ready != null && ready.picturesCurrent(page)
+        ? ready.hasBookImages
+        : PreparedPage.needsImages(page);
+  }
 
   void retain(List<PageCanvas> pages, ImageConfiguration configuration) {
     _wanted = {for (final page in pages) _key(page, configuration)};
@@ -58,12 +62,17 @@ class PreparedPageCache {
   }
 
   bool contains(PageCanvas page, ImageConfiguration configuration) =>
-      !_disposed && _pages.containsKey(_key(page, configuration));
+      !_disposed &&
+      (_pages[_key(page, configuration)]?.picturesCurrent(page) ?? false);
 
   PreparedPage? find(PageCanvas page, ImageConfiguration configuration) {
     final key = _key(page, configuration);
     final ready = _pages.remove(key);
     if (ready == null) return null;
+    if (!ready.picturesCurrent(page)) {
+      ready.dispose();
+      return null;
+    }
     _pages[key] = ready;
     // 内容相同，信息行、书签、选区和主题取本轮画面，避免沿用预取时的旧外观。
     return ready.cloneFor(page);

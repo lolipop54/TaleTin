@@ -541,7 +541,7 @@ class ScrollChapter {
         ? fullPageBackground(content)
         : null;
     final artHeight = paper == null ? null
-        : await preparePaperHeight!(paper.imageUrl!, options.contentWidth);
+        : await preparePaperHeight!(paper.imageUrl!, options.paperWidth);
     if (cancelled()) throw const ScrollPreparationCancelled();
     if (cells.isEmpty && chapterStart && chapterEnd) {
       final id = backgroundOnlyPageAnchor(content);

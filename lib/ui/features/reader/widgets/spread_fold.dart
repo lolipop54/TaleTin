@@ -16,6 +16,7 @@ class SpreadFold {
     this.size,
     this.backward, {
     this.edges = false,
+    this.keepCurrentEdges = false,
   }) {
     final half = size.width / 2;
     front = _crop(current, backward ? inset : half, mirror: backward);
@@ -24,7 +25,10 @@ class SpreadFold {
   final ui.Image current, target;
   final Size size;
   final bool backward, edges;
-  double get inset => edges ? bookEdgeWidth : 0;
+  final bool keepCurrentEdges;
+  Rect get paperBounds =>
+      readingPaperBounds(size, edges: edges, spread: true);
+  double get inset => paperBounds.left;
   Size get leafSize => Size(size.width / 2 - inset, size.height);
 
   /// 正翻与回翻在同一张纸的坐标里计算，中缝是 x=0，页叠不算入纸宽。
@@ -122,8 +126,14 @@ class SpreadFold {
         edgeCurl: edgeCurl, edgeY: edgeY);
     final fold = frame.fold;
     if (fold == null) {
+      if (frame.target && keepCurrentEdges && edges) {
+        _full(canvas, current);
+        canvas.save();
+        canvas.clipRect(paperBounds, doAntiAlias: false);
+      }
       _full(canvas, frame.target ? target : current);
       (frame.target ? targetInk : currentInk)?.paint(canvas);
+      if (frame.target && keepCurrentEdges && edges) canvas.restore();
       return;
     }
     canvas.save();
@@ -132,6 +142,7 @@ class SpreadFold {
     currentInk?.paint(canvas);
     canvas.save();
     canvas.clipRect(Rect.fromLTWH(backward ? 0 : half, 0, half, leaf.height));
+    if (keepCurrentEdges && edges) canvas.clipRect(paperBounds, doAntiAlias: false);
     _full(canvas, target);
     targetInk?.paint(canvas);
     canvas.restore();
@@ -139,7 +150,7 @@ class SpreadFold {
       canvas.translate(size.width, 0);
       canvas.scale(-1, 1);
     }
-    canvas.clipRect(Rect.fromLTRB(inset, 0, size.width - inset, size.height));
+    canvas.clipRect(paperBounds, doAntiAlias: false);
     canvas.translate(half, 0);
     // 允许纸背越过书沟落到另一侧；单页算法的外层裁剪不能沿用到这里。
     void image(ui.Image i) => canvas.drawImageRect(

@@ -8,7 +8,9 @@ class _ReadingContent extends ConsumerStatefulWidget {
     required this.theme,
     required this.settings,
     required this.settingsReady,
+    required this.sideContents,
     required this.noticeAboveControls,
+    required this.onDesktopShortcut,
     this.statusBar = true,
     this.navigationBar = true,
   });
@@ -22,7 +24,9 @@ class _ReadingContent extends ConsumerStatefulWidget {
 
   /// 本书设置是否已读出来
   final bool settingsReady;
+  final bool sideContents;
   final bool noticeAboveControls;
+  final ValueChanged<ReadingShortcutAction> onDesktopShortcut;
 
   /// 顶部状态栏／底部导航栏当前是否显示；各自决定对应那一边要不要避让。
   final bool statusBar;
@@ -35,6 +39,7 @@ class _ReadingContent extends ConsumerStatefulWidget {
 class _ReadingContentState extends ConsumerState<_ReadingContent> {
   final _transitionKey = GlobalKey();
   final _displayWork = ValueNotifier(false);
+  bool _barPageCovered = false;
   late final ReaderProgressReturn _progressReturn;
   late final Future<void> Function() _prepareJumpCover;
   late final Future<void> Function() _finishJumpCover;
@@ -121,6 +126,8 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
 
   @override
   Widget build(BuildContext context) {
+    final barCache = PaperBarScope.of(context);
+    barCache?.hold(_barPageCovered);
     final sessionAsync = ref.watch(readerSessionProvider(bookId));
     final session = sessionAsync.value;
     if (session != null) {
@@ -154,6 +161,7 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
       desktopScrolling: desktop
           ? settings.settings.pageTurnEffect == PageTurnEffect.scroll
           : null,
+      onDesktopShortcut: widget.onDesktopShortcut,
       wheelReadyDetails: readerTurnStateDiagnosticsEnabled
           ? () => {
               'settingsReady': settingsReady,
@@ -179,7 +187,7 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
           ? (delta, position) =>
                 _pdfKey.currentState?.zoomFromWheel(delta, position)
           : null,
-      onVolumeTurn: (forward) async {
+      onTurn: (forward, {required allowRapid}) async {
         if (ReaderTurnStateDiagnostics.tracingWheel) {
           ReaderTurnStateDiagnostics.record('wheel.target', {
             'mode': _spreadKey.currentState != null
@@ -194,9 +202,9 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
           });
         }
         if (_spreadKey.currentState case final spread?) {
-          await spread.turn(forward);
+          await spread.turn(forward, allowRapid: allowRapid);
         } else if (_pdfKey.currentState case final pdf?) {
-          await pdf.volumeTurn(forward);
+          await pdf.volumeTurn(forward, allowRapid: allowRapid);
         } else if (_textScrollKey.currentState case final scroll?) {
           await scroll.volumeTurn(forward);
         } else if (ReadingLayoutMode.originalIncluded &&
@@ -206,7 +214,10 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
             _originalKey.currentState != null) {
           await OriginalReaderArea.turn(_originalKey, forward);
         } else {
-          await _pageKey.currentState?.volumeTurn(forward);
+          await _pageKey.currentState?.volumeTurn(
+            forward,
+            allowRapid: allowRapid,
+          );
         }
       },
       ready: () =>
@@ -242,9 +253,13 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
                   final body = _body(context, ref, sessionAsync, session);
                   return ReaderDisplayTransition(
                     key: _transitionKey,
-                    onWorkChanged: ReaderDeliveryExperiments.originalNavigation
-                        ? (busy) => _displayWork.value = busy
-                        : null,
+                    onWorkChanged: (busy) {
+                      _barPageCovered = busy;
+                      barCache?.hold(busy);
+                      if (ReaderDeliveryExperiments.originalNavigation) {
+                        _displayWork.value = busy;
+                      }
+                    },
                     appearance: theme,
                     // PDF两种显示器都能截图，切换时保留旧页直到新页准备完成。
                     loadingRevision: session?.book.format == BookFormat.pdf
@@ -261,7 +276,7 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
                             .confirmCurrentSimplifiedPage();
                       }
                     },
-                    viewport: originalPaged ? _originalViewport : null,
+                    viewport: originalPaged || widget.sideContents ? _originalViewport : null,
                     reflow: originalPaged
                         ? (
                             settings.settings.fontSize,

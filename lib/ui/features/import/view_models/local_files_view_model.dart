@@ -107,6 +107,15 @@ final localFontFilesProvider =
       () => LocalFilesViewModel(LocalFilePurpose.fonts),
     );
 
+final localDictionaryFilesProvider =
+    NotifierProvider.autoDispose<LocalFilesViewModel, LocalFilesState>(
+      () => LocalFilesViewModel(LocalFilePurpose.dictionaries),
+    );
+final localDictionaryResourcesProvider =
+    NotifierProvider.autoDispose<LocalFilesViewModel, LocalFilesState>(
+      () => LocalFilesViewModel(LocalFilePurpose.dictionaryResources),
+    );
+
 class LocalFilesViewModel extends Notifier<LocalFilesState> {
   LocalFilesViewModel([this.purpose = LocalFilePurpose.books]);
   final LocalFilePurpose purpose;
@@ -524,6 +533,10 @@ class LocalFilesViewModel extends Notifier<LocalFilesState> {
     List<LocalBookEntry> entries,
     int request,
   ) async {
+    if (purpose == LocalFilePurpose.dictionaries ||
+        purpose == LocalFilePurpose.dictionaryResources) {
+      return {};
+    }
     if (purpose == LocalFilePurpose.fonts) {
       return ref.read(importedFontStoreProvider).findImported({
         for (final e in entries)

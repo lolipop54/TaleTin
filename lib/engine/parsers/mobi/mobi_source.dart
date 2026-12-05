@@ -22,6 +22,13 @@ class MobiPublicationSource
   @override
   int get mobiVersion => native.version;
 
+  @override
+  bool? splitContainsAnchor(String path, String fragment) {
+    final segment = _segments[path];
+    if (segment == null) return null;
+    return rewriter.splits[segment[0] as String]!.anchors[fragment] == path;
+  }
+
   MobiPublicationSource._(this.native, this.metadata) {
     _nativeEntries = {for (final entry in native.entries) entry.name: entry};
     _segments = (metadata['segments'] as Map).cast<String, dynamic>();

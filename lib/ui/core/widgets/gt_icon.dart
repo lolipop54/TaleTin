@@ -6,6 +6,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 /// 只登记当前界面使用的图标；删除素材时同步移除对应常量。
 abstract final class GtIcons {
   static const arrowBack = 'arrow-back';
+  static const arrowUp = 'arrow-up';
   static const chevronDown = 'chevron-down';
   static const chevronLeft = 'chevron-left';
   static const chevronRight = 'chevron-right';
@@ -25,6 +26,10 @@ abstract final class GtIcons {
   static const filter = 'filter';
   static const checkbox = 'checkbox';
   static const checkboxSelected = 'checkbox-selected';
+  static const selectAll = 'select-all';
+  static const deselectAll = 'deselect-all';
+  static const customCover = 'custom-cover';
+  static const bookDetails = 'book-details';
   static const folderUp = 'folder-up';
   static const caretDown = 'caret-down';
   static const bookmark = 'bookmark';
@@ -51,10 +56,11 @@ abstract final class GtIcons {
   // 导入与状态
   static const alertCircle = 'alert-circle';
   static const lock = 'lock';
-  // 笔记与成就
+  // 选文、笔记与成就
   static const copy = 'copy';
+  static const lookup = 'lookup';
+  static const thought = 'thought';
   static const note = 'note';
-  static const notePlus = 'note-plus';
   static const highlight = 'highlight';
   static const trash = 'trash';
   static const reorder = 'reorder';

@@ -9,6 +9,8 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 
 import '../../domain/models/reading_settings.dart';
+import '../../domain/models/custom_reading_theme.dart';
+import '../../domain/models/reading_theme_ids.dart';
 import '../../domain/repositories/reading_settings_repository.dart';
 import '../database/app_database.dart';
 
@@ -155,10 +157,83 @@ class DriftReadingSettingsRepository implements ReadingSettingsRepository {
   }
 
   @override
-  Future<String?> loadThemeId({String? bookId}) => _readTheme(
-    scope: bookId == null ? _globalScope : _bookScope,
-    scopeId: bookId ?? _globalScopeId,
+  Future<List<CustomReadingTheme>> loadCustomThemes() async {
+    final json = await _readJson(
+      scope: _globalScope,
+      scopeId: _globalScopeId,
+      key: 'customReadingThemes',
+    );
+    final items = json?['themes'];
+    return items is List
+        ? List.unmodifiable(items.map(CustomReadingTheme.fromJson).nonNulls)
+        : const [];
+  }
+
+  Future<void> _writeThemes(List<CustomReadingTheme> themes) => _writeJson(
+    scope: _globalScope,
+    scopeId: _globalScopeId,
+    key: 'customReadingThemes',
+    json: {
+      'themes': [for (final theme in themes) theme.toJson()],
+    },
   );
+
+  @override
+  Future<List<CustomReadingTheme>> saveCustomTheme(
+    CustomReadingTheme theme, {
+    required bool editingExisting,
+  }) => _db.transaction(() async {
+    final themes = await loadCustomThemes();
+    final index = themes.indexWhere((item) => item.id == theme.id);
+    if (editingExisting && index < 0) throw StateError('主题已被删除');
+    if ((!editingExisting && index >= 0) ||
+        themes.any(
+          (item) =>
+              item.id != theme.id &&
+              item.label.toLowerCase() == theme.label.toLowerCase(),
+        )) {
+      throw const FormatException('主题名称已存在');
+    }
+    final next = [...themes];
+    if (editingExisting) {
+      next[index] = theme;
+    } else {
+      next.add(theme);
+    }
+    await _writeThemes(next);
+    return List.unmodifiable(next);
+  });
+
+  @override
+  Future<List<CustomReadingTheme>> removeCustomTheme(String id) =>
+      _db.transaction(() async {
+        final themes = await loadCustomThemes();
+        final next = themes.where((item) => item.id != id).toList();
+        if (next.length != themes.length) {
+          // 清除当前选择和删除配色同时提交，重启直接使用默认纸张。
+          if (await loadThemeId() == id) await saveThemeId(null);
+          await _writeThemes(next);
+        }
+        return List.unmodifiable(next);
+      });
+
+  @override
+  Future<String?> loadThemeId({String? bookId}) async {
+    Future<String?> read() => _readTheme(
+      scope: bookId == null ? _globalScope : _bookScope,
+      scopeId: bookId ?? _globalScopeId,
+    );
+    final stored = await read();
+    if (!legacyReadingThemeIds.containsKey(stored)) return stored;
+    // 只在首次读到旧值时写库。在事务内重读，避免覆盖另一个阅读窗口刚选的主题。
+    return _db.transaction(() async {
+      final current = await read();
+      final migrated = legacyReadingThemeIds[current];
+      if (migrated == null) return current;
+      await saveThemeId(migrated, bookId: bookId);
+      return migrated;
+    });
+  }
 
   @override
   Future<void> saveThemeId(String? themeId, {String? bookId}) async {
@@ -178,7 +253,7 @@ class DriftReadingSettingsRepository implements ReadingSettingsRepository {
       scope: scope,
       scopeId: scopeId,
       key: _themeKey,
-      json: {'id': themeId},
+      json: {'id': legacyReadingThemeIds[themeId] ?? themeId},
     );
   }
 

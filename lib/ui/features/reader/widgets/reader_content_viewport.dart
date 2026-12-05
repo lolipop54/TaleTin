@@ -71,6 +71,7 @@ class _ReaderContentViewportState extends State<ReaderContentViewport> {
       _resize = Timer(const Duration(milliseconds: 180), () {
         setState(() {
           _size = size;
+          _media = media;
           _pendingSize = null;
           _resize = null;
         });

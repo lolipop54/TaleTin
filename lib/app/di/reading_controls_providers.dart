@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/repositories/reading_controls_repository.dart';
@@ -14,6 +15,18 @@ final readingControlsProvider =
     );
 final pdfFixedViewModeProvider = readingControlsProvider.select(
   (state) => state.value?.pdfFixedViewMode ?? false,
+);
+final pageTurnDurationProvider = readingControlsProvider.select(
+  (state) => state.value?.pageTurnDurationMs ?? PageTurnTiming.defaultMs,
+);
+// 旧版 Windows 可能保存过开启值，电脑翻页仍使用默认分区。
+final leftTapNextPageProvider = readingControlsProvider.select(
+  (state) =>
+      defaultTargetPlatform == TargetPlatform.android &&
+      (state.value?.leftTapNextPage ?? false),
+);
+final imageViewingGestureProvider = readingControlsProvider.select(
+  (state) => state.value?.imageViewingGesture ?? ImageViewingGesture.tap,
 );
 
 /// 只有装配了原生宿主的阅读窗口才能启动无界面进程。
@@ -32,9 +45,14 @@ class ReadingControlsNotifier extends AsyncNotifier<ReadingControls> {
     bool? swipeUpToExit,
     bool? statusBar,
     bool? navigationBar,
-    bool? imageViewing,
+    ImageViewingGesture? imageViewingGesture,
     bool? pdfFixedViewMode,
     ReadingProgressStyle? progressStyle,
+    int? pageTurnDurationMs,
+    bool? leftTapNextPage,
+    bool? desktopEdgeContents,
+    bool? desktopContentsPinned,
+    Map<String, int> Function(Map<String, int>)? updateDesktopShortcuts,
   }) {
     final next = _writing.then((_) async {
       final repo = ref.read(readingControlsRepositoryProvider);
@@ -46,8 +64,18 @@ class ReadingControlsNotifier extends AsyncNotifier<ReadingControls> {
         swipeUpToExit: swipeUpToExit ?? old.swipeUpToExit,
         statusBar: statusBar ?? old.statusBar,
         navigationBar: navigationBar ?? old.navigationBar,
-        imageViewing: imageViewing ?? old.imageViewing,
+        imageViewingGesture: imageViewingGesture ?? old.imageViewingGesture,
         pdfFixedViewMode: pdfFixedViewMode ?? old.pdfFixedViewMode,
+        pageTurnDurationMs: PageTurnTiming.read(
+          pageTurnDurationMs ?? old.pageTurnDurationMs,
+        ),
+        leftTapNextPage: leftTapNextPage ?? old.leftTapNextPage,
+        desktopEdgeContents: desktopEdgeContents ?? old.desktopEdgeContents,
+        desktopContentsPinned: (desktopEdgeContents ?? old.desktopEdgeContents) &&
+            (desktopContentsPinned ?? old.desktopContentsPinned),
+        desktopShortcuts: updateDesktopShortcuts == null
+            ? old.desktopShortcuts
+            : Map.unmodifiable(updateDesktopShortcuts(old.desktopShortcuts)),
       );
       await repo.save(value);
       if (ref.mounted) state = AsyncData(value);

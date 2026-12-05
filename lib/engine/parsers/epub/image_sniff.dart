@@ -22,20 +22,20 @@ class ImageSize {
   ];
 }
 
-/// 按文件头判断图片格式与尺寸；不是已知位图格式时返回 null。
-ImageSize? sniffBitmapSize(Uint8List bytes) {
+/// 图片声明和扩展名可能不符，尺寸读取和 SVG 内嵌共用真实文件头。
+String? sniffBitmapMime(Uint8List bytes) {
   if (bytes.length < 16) return null;
   if (_startsWith(bytes, const [0x89, 0x50, 0x4E, 0x47])) {
-    return _pngSize(bytes);
+    return 'image/png';
   }
   if (_startsWith(bytes, const [0xFF, 0xD8])) {
-    return _jpegSize(bytes);
+    return 'image/jpeg';
   }
   if (_startsWith(bytes, const [0x47, 0x49, 0x46, 0x38])) {
-    return _gifSize(bytes);
+    return 'image/gif';
   }
   if (_startsWith(bytes, const [0x42, 0x4D])) {
-    return _bmpSize(bytes);
+    return 'image/bmp';
   }
   if (_startsWith(bytes, const [0x52, 0x49, 0x46, 0x46]) &&
       bytes.length >= 16 &&
@@ -43,10 +43,19 @@ ImageSize? sniffBitmapSize(Uint8List bytes) {
       bytes[9] == 0x45 &&
       bytes[10] == 0x42 &&
       bytes[11] == 0x50) {
-    return _webpSize(bytes);
+    return 'image/webp';
   }
   return null;
 }
+
+ImageSize? sniffBitmapSize(Uint8List bytes) => switch (sniffBitmapMime(bytes)) {
+  'image/png' => _pngSize(bytes),
+  'image/jpeg' => _jpegSize(bytes),
+  'image/gif' => _gifSize(bytes),
+  'image/bmp' => _bmpSize(bytes),
+  'image/webp' => _webpSize(bytes),
+  _ => null,
+};
 
 /// SVG：按根元素 width/height 声明；只有 viewBox 时用 viewBox 的宽高比。
 ImageSize? sniffSvgSize(Uint8List bytes) {

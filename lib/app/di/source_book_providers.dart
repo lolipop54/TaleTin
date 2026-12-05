@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../../data/services/book_source_path.dart';
+import '../../data/services/legacy_remote_pictures.dart';
 import '../../data/services/source_position_resolver.dart';
 import '../../data/services/refresh_saved_annotations.dart';
 import '../../domain/use_cases/prepare_source_book.dart';
@@ -48,6 +49,7 @@ final prepareSourceBookProvider = Provider<PrepareSourceBook>((ref) {
           'manifest.json',
         ),
         manifests,
+        book.localSourcePath ?? bookSourcePath(p.join(root, book.id), book.format.code),
       );
     },
     txtChoice: (book) async {
@@ -93,6 +95,7 @@ final prepareSavedAnnotationProvider =
 Future<bool> _manifestNeedsPreparation(
   String path,
   Map<String, (String, Future<bool>)> cache,
+  String source,
 ) async {
   final stat = await File(path).stat();
   if (stat.type != FileSystemEntityType.file) return false;
@@ -105,6 +108,13 @@ Future<bool> _manifestNeedsPreparation(
     final index = data['sourceIndex'] as Map?;
     // 老 JSON 没有可信来源摘要，首次打开重新建立索引并核对旧位置。
     if (index == null) return true;
+    if (index['format'] == 'epub' && index['remotePictures'] == null) {
+      final digest = index['sourceDigest'];
+      if (digest is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(digest)) {
+        return legacyHasRemotePictures(source, (index['chapters'] as Map).values,
+            File(p.join(manifest.parent.path, 'picture-check-$digest')));
+      }
+    }
     final revision = data['txtHeadingRevision'] as int? ?? 0;
     if (index['format'] != 'txt' || revision >= txtHeadingRulesRevision) {
       return false;

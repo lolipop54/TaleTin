@@ -1,6 +1,37 @@
 part of '../views/reader_view.dart';
 
 extension _SpreadPageContent on _ReaderSpreadAreaState {
+  PaperSurface _surface(Size size, List<PreparedPage> pages) => PaperSurface(
+    size, pages.first.page.theme, pages.first.backgroundImage,
+    widget.settings.settings.bookEdges, spread: true, left: pages.first,
+    right: pages.length > 1 ? pages.last : null,
+  );
+
+  Future<List<PreparedPage>> _load(_SpreadPair pair) async {
+    final size = _size, cache = _barCache;
+    final configuration = createLocalImageConfiguration(context);
+    final pages = await Future.wait([
+      PreparedPage.load(_canvas(pair.left, 0, current: false), configuration),
+      if (pair.right != null)
+        PreparedPage.load(_canvas(pair.right!, 1, current: false), configuration),
+    ], cleanUp: (page) => page.dispose());
+    try {
+      if (mounted && cache != null) {
+        final surface = _surface(size, pages);
+        if (surface.colors(cache) == null) await surface.prepareColors(cache);
+      }
+      return pages;
+    } catch (_) {
+      for (final page in pages) { page.dispose(); }
+      rethrow;
+    }
+  }
+  double _artworkShift(int side) => spreadArtworkShift(
+    Size(_size.width / 2, _size.height),
+    side,
+    edges: widget.settings.settings.bookEdges,
+  );
+
   Offset _origin(SpreadPageRef page, int side) {
     final info = readerInformation(
       context,
@@ -83,11 +114,17 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
     ];
   }
 
-  PageCanvas _canvas(SpreadPageRef page, int side, {required bool current, _SpreadPair? spread}) {
+  PageCanvas _canvas(
+    SpreadPageRef page,
+    int side, {
+    required bool current,
+    _SpreadPair? spread,
+  }) {
     final settings = widget.settings.settings;
     final state = ref.read(readerProvider);
     final engine = ref.read(readerEngineProvider);
     final selection = state.selection;
+    late final pictures = ref.read(remotePictureLibraryProvider).book(widget.bookId, page.layout.contentVersion);
     final marks = _marks(page);
     final unit = ref.read(listeningViewStateProvider).value?.activeUnit;
     final infoSettings = settings;
@@ -176,7 +213,7 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
                 m.rects.last,
                 page.layout.contentSize.width,
               ),
-              color: readingLinkColor(widget.settings.theme),
+              color: widget.settings.theme.controlsColors.actionPrimary,
             ),
       ],
       speechRects: unit == null
@@ -187,6 +224,7 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
               from: unit.sentenceStart,
               to: unit.sentenceEnd,
             ),
+      pictures: () => pictures,
       resolveResource: (path) => ref
           .read(chapterContentRepositoryProvider)
           .resourceAbsolutePath(
@@ -205,27 +243,54 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
     return page == null ? null : (page, side);
   }
 
-  Future<void> _select(Offset point, {bool extend = false}) async {
+  Future<bool> _select(Offset point, {bool extend = false}) async {
     final request = extend ? _selectionRequest : ++_selectionRequest;
-    if (extend) await _startingSelection;
-    if (!mounted || request != _selectionRequest) return;
+    if (extend && await _startingSelection != true) return false;
+    if (!mounted || request != _selectionRequest) return false;
     await ref.read(automaticReadingProvider(widget.bookId).notifier).discard();
     if (!mounted || !isReady || _moving || request != _selectionRequest) {
-      return;
+      return false;
     }
     final hit = _hit(point);
-    if (hit == null) return;
+    if (hit == null) return false;
     final (page, side) = hit;
-    final local = point - _origin(page, side);
+    final origin = _origin(page, side);
+    final local = point - origin;
     final engine = ref.read(readerEngineProvider);
     final vm = ref.read(readerProvider.notifier);
     final state = ref.read(readerProvider);
     if (extend) {
-      if (state.selection == null || state.selectionFromMark) return;
+      if (state.selection == null || state.selectionFromMark) return false;
       final locator = engine.locatorAtPoint(page.layout, page.pageIndex, local);
       if (locator != null) vm.extendSelection(locator);
     } else {
       final pair = _pair;
+      if (!state.controlsVisible &&
+          state.selection == null &&
+          !ReaderDisplayTransition.isCovering(context) &&
+          ref.read(imageViewingGestureProvider) == ImageViewingGesture.longPress) {
+        final contents = ref.read(chapterContentRepositoryProvider);
+        final session = widget.session;
+        final opened = await openPagedReaderImage(
+          context,
+          ref,
+          session: session,
+          layout: page.layout,
+          pageIndex: page.pageIndex,
+          origin: origin,
+          point: local,
+          resolveResource: (path) => contents.resourceAbsolutePath(
+            widget.bookId,
+            session.book.contentVersion,
+            path,
+          ),
+          theme: widget.settings.theme,
+          tap: false,
+          viewImages: true,
+          artworkShift: _artworkShift(side),
+        );
+        if (opened || !mounted || request != _selectionRequest) return false;
+      }
       final range = await engine.initialSelectionAtPoint(
         page.layout,
         page.pageIndex,
@@ -239,10 +304,11 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
           _pair != pair ||
           ref.read(readerProvider).controlsVisible ||
           ref.read(readerProvider).selection != state.selection) {
-        return;
+        return false;
       }
       vm.startSelection(range.start, range.end);
     }
+    return true;
   }
 
   Future<bool> _tap(Offset point) async {
@@ -291,7 +357,13 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
         return true;
       }
     }
-    final footnote = readerPageHit(page.layout, page.pageIndex, local);
+    final artworkShift = _artworkShift(side);
+    final footnote = readerPageHit(
+      page.layout,
+      page.pageIndex,
+      local,
+      artworkShift: artworkShift,
+    );
     if (footnote != null && !footnote.image) {
       if (!mounted) return true;
       final box = context.findRenderObject()! as RenderBox;
@@ -302,6 +374,8 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
         chapters: widget.session.chapters,
         link: footnote.link!,
         footnote: footnote.footnote,
+        numberedNote: footnote.numberedNote,
+        readingOptions: page.layout.options,
         anchor: box.localToGlobal(origin + footnote.anchor),
         theme: widget.settings.theme,
       );
@@ -312,80 +386,21 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
       }
       return true;
     }
-    final imagePoint = footnote?.image == true ? footnote!.anchor : local;
-    final viewImages =
-        ref.read(readingControlsProvider).value?.imageViewing != false;
-    // 行内图片只做单张大图预览，不进入连续图片窗口。
-    for (final f in page.layout.page(page.pageIndex)!.fragments) {
-      final image = f.inlineImageAt(imagePoint);
-      if (image == null) continue;
-      if (!mounted) return true;
-      if (await openReaderImageNote(
-        context,
-        ref: ref,
-        bookId: widget.bookId,
-        chapters: widget.session.chapters,
-        link: image.noteLink,
-        noteText: image.noteText,
-        point: origin + imagePoint,
-        theme: widget.settings.theme,
-      )) {
-        return true;
-      }
-      if (!mounted) return true;
-      if (!viewImages) return false;
-      final path = image.resourcePath;
-      final file = File(canvas.resolveResource(path));
-      if (path.toLowerCase().endsWith('.svg')) {
-        await showReaderSvg(
-          context,
-          SvgFileLoader(file),
-          formula: image.formula != null,
-        );
-      } else {
-        await showReaderImage(context, FileImage(file));
-      }
-      return true;
-    }
-    for (final f in page.layout.page(page.pageIndex)!.fragments) {
-      final path = f.block.resourcePath;
-      final rect = f.imageRectIn(page.layout.contentSize.width);
-      if (rect == null || path == null || !rect.contains(imagePoint)) continue;
-      if (!mounted) return true;
-      if (await openReaderImageNote(
-        context,
-        ref: ref,
-        bookId: widget.bookId,
-        chapters: widget.session.chapters,
-        link: f.block.noteLink,
-        noteText: f.block.noteText,
-        point: origin + imagePoint,
-        theme: widget.settings.theme,
-      )) {
-        return true;
-      }
-      if (!mounted) return true;
-      if (!viewImages) return false;
-      if (await tryReaderImageGallery(
-        context,
-        ref,
-        widget.bookId,
-        path,
-        chapterId: page.layout.chapterId,
-        blockId: f.block.blockId,
-      )) {
-        return true;
-      }
-      if (!mounted) return true;
-      final file = File(canvas.resolveResource(path));
-      if (path.toLowerCase().endsWith('.svg')) {
-        await showReaderSvg(context, SvgFileLoader(file));
-      } else {
-        await showReaderImage(context, FileImage(file));
-      }
-      return true;
-    }
-    return false;
+    return openPagedReaderImage(
+      context,
+      ref,
+      session: widget.session,
+      layout: page.layout,
+      pageIndex: page.pageIndex,
+      origin: origin,
+      point: footnote?.image == true ? footnote!.anchor : local,
+      resolveResource: canvas.resolveResource,
+      theme: widget.settings.theme,
+      tap: true,
+      viewImages: ref.read(imageViewingGestureProvider) == ImageViewingGesture.tap,
+      blockImages: page.layout.page(page.pageIndex)?.fragments,
+      artworkShift: artworkShift,
+    );
   }
 
   List<Widget> _selectionLayers(_SpreadPair pair, ReaderState state) {

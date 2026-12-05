@@ -25,6 +25,9 @@ class TextStyleSpec {
     this.legacyFontFamily,
     this.visitedInk,
     this.activeInk,
+    this.visitedDefaultInk,
+    this.activeDefaultInk,
+    this.usesReaderTextInk = false,
     this.color,
     this.lineHeight,
     this.decoration,
@@ -51,6 +54,12 @@ class TextStyleSpec {
   // 旧样式表保留原值，以免规范化后合并记录，错位后续 styleId。
   final String? legacyFontFamily;
   final ColorValue? visitedInk, activeInk;
+
+  /// null 沿用常态色。true 使用正文色，false 使用主题链接色。
+  final bool? visitedDefaultInk, activeDefaultInk;
+
+  /// 原书显式继承或重置到了默认正文色。
+  final bool usesReaderTextInk;
   final ColorValue? color;
   final LineHeightSpec? lineHeight;
   final TextDecorationSpec? decoration;
@@ -84,6 +93,9 @@ class TextStyleSpec {
       whiteSpace == null &&
       visitedInk == null &&
       activeInk == null &&
+      visitedDefaultInk == null &&
+      activeDefaultInk == null &&
+      !usesReaderTextInk &&
       hyphens == null &&
       language == null &&
       emphasis == null &&
@@ -109,6 +121,9 @@ class TextStyleSpec {
     hyphens: hyphens ?? base.hyphens,
     visitedInk: visitedInk ?? base.visitedInk,
     activeInk: activeInk ?? base.activeInk,
+    visitedDefaultInk: visitedDefaultInk ?? base.visitedDefaultInk,
+    activeDefaultInk: activeDefaultInk ?? base.activeDefaultInk,
+    usesReaderTextInk: usesReaderTextInk || base.usesReaderTextInk,
     language: language ?? base.language,
     emphasis: emphasis ?? base.emphasis,
     emphasisPosition: emphasisPosition ?? base.emphasisPosition,

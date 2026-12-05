@@ -137,13 +137,16 @@ extension _InlineTextMeasurement on BlockMeasurer {
     var hasContent = false;
     var segments = <MeasuredSegment>[];
     var pending = <_InlineSpec>[];
+    final justify = options.justifies(block.kind, align);
+    final compensatePunctuation =
+        !justify && _canCompensatePunctuation(block.kind);
 
-    void finishLine() {
+    void finishLine({double punctuationGap = 0}) {
       if (!hasContent) return;
       // 固定内边距不拉伸，只把正文的行尾空档分配到文字之间。分段绘制、
       // 选文和听书都保存并使用同一个字距，不能因新增彩色 span 取消两端对齐。
       if (pending.every((e) => e.textBox == null) &&
-          options.justifies(block.kind, align) &&
+          (justify || punctuationGap > 0) &&
           !hardBreak &&
           cursor < text.length) {
         final justified = _justifyInlineLine(
@@ -152,8 +155,9 @@ extension _InlineTextMeasurement on BlockMeasurer {
           runs,
           styles,
           prefixLength,
-          width - lineX,
+          justify ? width - lineX : punctuationGap,
           options.textScaler,
+          addLetterSpacing: !justify,
         );
         segments = justified.$1;
         pending = justified.$2;
@@ -268,6 +272,7 @@ extension _InlineTextMeasurement on BlockMeasurer {
                         : math.max(0, s.ruby!.width - s.width) / 2),
                 width: s.width,
                 letterSpacing: s.letterSpacing,
+                addLetterSpacing: s.addLetterSpacing,
                 baseline: s.baseline,
                 top: textAscent - s.baseline,
                 ruby: s.ruby,
@@ -515,8 +520,27 @@ extension _InlineTextMeasurement on BlockMeasurer {
           // 小数字号的字体从整段取宽会积累浮点误差，进而改变行末字距。
           lastWidth = available;
           previousLength = stop - from;
-          cursor = from = stop;
-          if (!last) finishLine();
+          cursor = stop;
+          if (!last) {
+            final target = compensatePunctuation && !metric.hardBreak
+                ? _punctuationWrapWidth(
+                    text: text,
+                    runs: runs,
+                    styles: styles,
+                    from: from,
+                    end: stop,
+                    limit: to,
+                    prefixLength: prefixLength,
+                    naturalWidth: measuredWidth,
+                    available: available,
+                    rtl: rtl,
+                  )
+                : null;
+            finishLine(
+              punctuationGap: (target ?? measuredWidth) - measuredWidth,
+            );
+          }
+          from = stop;
         } finally {
           window.painter.dispose();
         }

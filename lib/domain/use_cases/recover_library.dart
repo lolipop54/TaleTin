@@ -59,7 +59,8 @@ class RecoverLibrary {
       if (job.stage == 'deleting' && job.targetBookId != null) {
         final directory = await storage.bookDirectoryPath(job.targetBookId!);
         if (Directory(directory).existsSync()) {
-          await storage.deleteRecursively(directory);
+          final result = await storage.deleteRecursivelyWithSize(directory);
+          if (result.failed) continue;
           removedBookDirs++;
         }
       }
@@ -68,7 +69,8 @@ class RecoverLibrary {
     for (final book in await books.deletedBooks()) {
       final dir = await storage.bookDirectoryPath(book.id);
       if (!Directory(dir).existsSync()) continue;
-      await storage.deleteRecursively(dir);
+      final result = await storage.deleteRecursivelyWithSize(dir);
+      if (result.failed) continue;
       removedBookDirs++;
     }
     await books.purgeOrphanChapters();

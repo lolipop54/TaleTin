@@ -11,6 +11,7 @@ import 'reader_sheet.dart';
 import 'reader_toolbar.dart';
 import 'reader_control_theme.dart';
 import 'reader_desktop_layout.dart';
+import 'reader_desktop_region.dart';
 
 /// 音色、定时和字体使用同一个上滑位置；根导航只负责当前子层的返回。
 Future<T?> showReaderOption<T>(
@@ -19,8 +20,11 @@ Future<T?> showReaderOption<T>(
   WidgetBuilder builder, {
   String? bookId,
   bool shrinkWrap = false,
+  bool useDefaultSurface = true,
 }) async {
-  final navigator = Navigator.of(context, rootNavigator: true);
+  final region = DesktopReaderRegion.of(context)?.options;
+  final navigator =
+      region?.key.currentState ?? Navigator.of(context, rootNavigator: true);
   final container = ProviderScope.containerOf(context);
   final vm = container.read(readerProvider.notifier);
   final parent = container.read(readerProvider).panel;
@@ -43,6 +47,7 @@ Future<T?> showReaderOption<T>(
     controller.allowPop();
     navigator.pop();
   });
+  Future<bool> Function()? closeFromSidebar;
   vm.coverPanel();
   try {
     if (!reduced) await Future<void>.delayed(readerPanelHandoffDuration);
@@ -66,7 +71,7 @@ Future<T?> showReaderOption<T>(
               builder: (context, _) => PopScope(
                 canPop: controller.canPop,
                 onPopInvokedWithResult: (didPop, _) {
-                  if (!didPop) controller.close();
+                  if (!didPop) controller.back();
                 },
                 child: Stack(
                   children: [
@@ -112,7 +117,9 @@ Future<T?> showReaderOption<T>(
                                           (desktop ? 1 : .78),
                                       child: builder(context),
                                     );
-                              return ReaderPanelSurface(child: panel);
+                              return useDefaultSurface
+                                  ? ReaderPanelSurface(child: panel)
+                                  : panel;
                             },
                           ),
                         ),
@@ -180,6 +187,15 @@ Future<T?> showReaderOption<T>(
         ),
       ),
     );
+    if (region != null && identical(region.key.currentState, navigator)) {
+      closeFromSidebar = () async {
+        await controller.close();
+        if (!controller.canPop) return false;
+        await route.completed;
+        return true;
+      };
+      region.finish = closeFromSidebar;
+    }
     final result = await navigator.push(route);
     // 子层退出约 80% 时在其下方恢复父层，剩余退出与父层进入重叠。
     if (!reduced) await Future<void>.delayed(readerPanelHandoffDuration);
@@ -194,6 +210,9 @@ Future<T?> showReaderOption<T>(
     await route.completed;
     return result;
   } finally {
+    if (region != null && identical(region.finish, closeFromSidebar)) {
+      region.finish = null;
+    }
     controller.dispose();
     if (!restored && navigator.mounted && nextPanel != null) {
       vm.openPanel(nextPanel!);

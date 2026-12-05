@@ -4,9 +4,18 @@ part of 'reader_session_view_model.dart';
 mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
   StreamSubscription<ChapterLayout>? _layoutUpdates;
   ChapterLayout? _observedLayout;
+  Locator? _sidebarResizeAnchor;
+
+  /// 固定前记住正在读的文字。新页的页首可能更早，反复固定时仍用同一句。
+  void rememberSidebarResizePosition() {
+    final session = state.value;
+    _sidebarResizeAnchor = session == null || session.scrolling ? null : session.currentAnchor;
+  }
+
   ChapterLayoutTask? _displayLayoutTask;
   void Function()? _releaseDisplayLayoutTask;
   final _neighborPreparations = <Object, Future<ChapterLayout>>{};
+  LayoutToken? _neighborToken;
   // 预取时仓库已准备图片并交付原始正文。按排版任务保存二者的对应关系，
   // 避免落页时再向工作线程取一次，也避免用应用样式后的正文覆盖原始内容。
   final _preparedPublicationBodies = Expando<ChapterContent>();
@@ -40,6 +49,8 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
     _prefetchAfterPageShown = null;
     _observedLayout?.task?.pauseBackground();
     _token?.cancel();
+    _neighborToken?.cancel();
+    _neighborToken = null;
     final token = _token = LayoutToken(++_tokenVersion);
     _nextChapterLayout = null;
     _previousChapterLayout = null;
@@ -72,6 +83,8 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
     bool probe = false,
   }) {
     final version = _tokenVersion;
+    // 手动翻页会取消旧的进度跳转，邻章仍应为当前页面完成准备。
+    final token = _neighborToken ??= LayoutToken(version);
     final key = (
       version,
       session.chapters[index].id,
@@ -90,7 +103,7 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
           options,
           atEnd: atEnd,
           targetFirst: probe,
-          token: _token,
+          token: token,
         );
         if (!ref.mounted || _tokenVersion != version) {
           throw const LayoutCancelled(
@@ -121,8 +134,8 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
         final engine = ref.read(readerEngineProvider);
         final layout =
             await (full && !(txt && chapter.textLength >= kLongTxtChapterLength)
-                ? engine.layoutChapter(request)
-                : engine.layoutWindow(request, atEnd: atEnd));
+                ? engine.layoutChapter(request, token: token)
+                : engine.layoutWindow(request, atEnd: atEnd, token: token));
         if (!ref.mounted || _tokenVersion != version) {
           throw const LayoutCancelled(
             LayoutCancellationReason.requestSuperseded,
@@ -231,7 +244,13 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
     final speech = displayTarget == null
         ? _spreadSpeechTarget(session, options)
         : null;
+    final resizeAnchor = _sidebarResizeAnchor;
+    final keepTarget =
+        resizeAnchor != null &&
+        session.currentAnchor?.samePosition(resizeAnchor) == true;
+    _sidebarResizeAnchor = null;
     await _layoutChapter(
+      keepViewportTarget: keepTarget,
       chapterIndex: speech?.$1 ?? session.chapterIndex,
       options: options,
       // 首次排版时用上次退出时的位置落页（设计文档 7.1）
@@ -268,7 +287,7 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
             index,
             session.layout!.options,
           );
-    if (next != null && next.pageCount > 0) {
+    if (next != null && next.page(0) != null) {
       return (layout: next, pageIndex: 0);
     }
     return null;
@@ -294,7 +313,10 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
             index,
             session.layout!.options,
           );
-    if (previous != null && previous.pageCount > 0) {
+    if (previous != null &&
+        previous.isComplete &&
+        !previous.hasLaterWindow &&
+        previous.page(previous.pageCount - 1) != null) {
       return (layout: previous, pageIndex: previous.pageCount - 1);
     }
     return null;
@@ -304,16 +326,34 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
   Future<({ChapterLayout layout, int pageIndex})?> prepareAdjacent(
     bool forward,
   ) async {
-    final cached = forward ? peekNext() : peekPrevious();
+    try {
+      return await prepareAdjacentForTurn(forward);
+    } on LayoutCancelled {
+      return null;
+    }
+  }
+
+  /// 手动翻页只有查完相邻排版才确认书的边界；取消留给手势结束流程处理。
+  Future<SpreadPageRef?> prepareAdjacentForTurn(bool forward) async {
     final session = state.value, options = _options;
-    if (session == null || options == null) return null;
+    if (session == null || !session.isReady || options == null) {
+      throw const LayoutCancelled(LayoutCancellationReason.requestSuperseded);
+    }
     final version = _tokenVersion;
     bool current() =>
         ref.mounted &&
         _tokenVersion == version &&
-        state.value?.chapterIndex == session.chapterIndex &&
         state.value?.pageIndex == session.pageIndex &&
+        session.layout!.samePageAs(state.value?.layout, session.pageIndex) &&
         _options?.layoutSignature == options.layoutSignature;
+
+    void checkCurrent() {
+      if (!current()) {
+        throw const LayoutCancelled(LayoutCancellationReason.requestSuperseded);
+      }
+    }
+
+    final cached = forward ? peekNext() : peekPrevious();
     if (cached != null) {
       if (session.book.format == BookFormat.pdf) {
         // 排版还在内存中，不代表可重建的扫描图片仍在磁盘缓存中。
@@ -325,28 +365,28 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
             .read(chapterContentRepositoryProvider)
             .chapter(bookId, chapter);
       }
-      return current() ? cached : null;
+      checkCurrent();
+      return cached;
     }
-    final adjacent = await session.layout!.adjacentPage(
+    final layout = session.layout!;
+    final adjacent = await layout.adjacentPage(
       session.pageIndex,
       forward: forward,
     );
-    if (!current()) return null;
+    checkCurrent();
     if (adjacent != null) return adjacent;
-    if (!forward && session.pageIndex > 0) return null;
-    final SpreadPageRef? target;
-    try {
-      target = await _readableNeighbor(
-        session,
-        session.chapterIndex,
-        options,
-        forward,
-      );
-    } on LayoutCancelled {
-      // 听书追赶或新导航已经改变页面，旧手势准备正常结束即可。
-      return null;
+    if (!forward && session.pageIndex > 0 && !layout.paginatesInWindows) {
+      // 章内页序尚未回到 0 时，就算上一页暂时取不到，也不能跨章或报书首。
+      throw const LayoutCancelled(LayoutCancellationReason.layoutInvalidated);
     }
-    if (!current() || target == null) return null;
+    final target = await _readableNeighbor(
+      session,
+      session.chapterIndex,
+      options,
+      forward,
+    );
+    checkCurrent();
+    if (target == null) return null;
     if (forward) {
       _nextChapterLayout = target.layout;
     } else {
@@ -364,6 +404,7 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
     bool prefetch = true,
     ChapterLayout? preparedLayout,
     bool targetFirst = false,
+    bool keepViewportTarget = false,
   }) async {
     final session = state.value;
     if (session == null || options == null) return false;
@@ -603,7 +644,7 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
             : content,
         layout: layout,
         spreadTarget:
-            options.settings.spreadEnabled &&
+            (options.settings.spreadEnabled || keepViewportTarget) &&
                 target != null &&
                 layout.pageIndexOf(target) == pageIndex
             ? target

@@ -53,6 +53,7 @@ import 'vertical_margins.dart';
 part 'inline_text_measure.dart';
 part 'inline_text_wrapping.dart';
 part 'inline_line_spacing.dart';
+part 'punctuation_wrap_width.dart';
 
 part 'inline_composed_rows.dart';
 part 'inline_text_box.dart';
@@ -63,6 +64,7 @@ part 'code_block_measure.dart';
 part 'readable_text_gap.dart';
 part 'display_empty_measure.dart';
 part 'text_block_measure.dart';
+part 'text_run_style.dart';
 part 'display_text_measure.dart';
 part 'math_block_measure.dart';
 part 'hyphen_line_fit.dart';
@@ -147,6 +149,7 @@ class BlockMeasurer {
       styleTable,
       options.contentSize,
       options.paperInset,
+      options.paperRightInset,
       options.paperBottomInset,
       options.textScaler,
       s.fontFamily,
@@ -499,6 +502,7 @@ class BlockMeasurer {
     int end, {
     int fixedPrefixLength = 0,
     double? letterSpacing,
+    bool addLetterSpacing = false,
   }) {
     final spans = <InlineSpan>[];
     var cursor = 0;
@@ -522,7 +526,11 @@ class BlockMeasurer {
             text: runs[i].text.substring(split, to),
             style: letterSpacing == null
                 ? styles[i]
-                : styles[i].copyWith(letterSpacing: letterSpacing),
+                : styles[i].copyWith(
+                    letterSpacing: addLetterSpacing
+                        ? (styles[i].letterSpacing ?? 0) + letterSpacing
+                        : letterSpacing,
+                  ),
           ),
         );
       }

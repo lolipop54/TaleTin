@@ -1,3 +1,5 @@
-/// 两种排版的平移、覆盖、仿真共用；新输入不能提前结束当前动画。
+/// 兼容版原书的翻页时长，也是简化排版及 PDF 取消翻页的回弹时长。
 const readerTurnDurationMs = 250;
 const readerTurnDuration = Duration(milliseconds: readerTurnDurationMs);
+
+const readerRapidTurnInterval = Duration(milliseconds: 250);

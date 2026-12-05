@@ -34,7 +34,7 @@ import 'selection_action_menu.dart';
 
 /// 菜单与选区之间的间距：要留得下手柄（竖线 + 圆点），
 /// 不然菜单会盖住页末那一行的手柄，手柄就点不到了
-const double kSelectionMenuGap = 40;
+const double kSelectionMenuGap = 20;
 
 /// 色板一行的高度
 const double kSelectionColorRowHeight = 44;
@@ -180,6 +180,8 @@ class _SelectionActionsState extends ConsumerState<SelectionActions> {
                 }
               },
       );
+    } on NoDictionaryEnabled {
+      if (current()) vm.showNotice('请先在设置中勾选词典');
     } on Exception {
       if (current()) vm.showNotice('暂时无法查词，请重试');
     } finally {

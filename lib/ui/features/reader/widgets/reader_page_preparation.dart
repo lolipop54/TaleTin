@@ -54,6 +54,8 @@ extension _ReaderPagePreparation on _PageAreaState {
     if (_windowKey == key) return;
     if (widget.settings.settings.pageTurnEffect == PageTurnEffect.curl) {
       unawaited(PageCurlTexture.warmUp());
+    } else if (widget.settings.settings.pageTurnEffect == PageTurnEffect.inkWash) {
+      unawaited(InkWashReveal.warmUp());
     }
     _windowKey = key;
     _textPreparationTimer?.cancel();
@@ -153,7 +155,7 @@ extension _ReaderPagePreparation on _PageAreaState {
     final effect = widget.settings.settings.pageTurnEffect;
     if (index == pages.length ||
         (effect != PageTurnEffect.curl && effect != PageTurnEffect.cover &&
-            effect != PageTurnEffect.slide)) {
+            effect != PageTurnEffect.slide && effect != PageTurnEffect.inkWash)) {
       source.resumeBackground();
       return;
     }

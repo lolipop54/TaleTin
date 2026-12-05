@@ -3,6 +3,7 @@
 /// 这里是唯一的组合入口；Repository 与 Use Case 都通过构造函数注入依赖，
 /// 不接收 `Ref`。数据库实例由 `bootstrap` 创建后 override，便于测试替换。
 library;
+import 'remote_picture_providers.dart';
 
 import '../../domain/repositories/book_cover_repository.dart';
 import '../../ui/core/widgets/book_cover_resources.dart';
@@ -418,6 +419,9 @@ final bookContentChangeProvider = Provider<PrepareBookContentChange>((ref) {
     try {
       // 删除或重解析前等待读取收尾；正文交接期间阻止旧搜索继续读取。
       releaseSearch = await prepareSearch(bookId);
+      if (ref.exists(remotePictureLibraryProvider)) {
+        await ref.read(remotePictureLibraryProvider).invalidate(bookId);
+      }
       if (contents is FileChapterContentRepository) {
         await backfillSourceLocations(
           ref.read(appDatabaseProvider),

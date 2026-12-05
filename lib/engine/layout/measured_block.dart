@@ -400,19 +400,20 @@ class MeasuredBlock {
   /// 閬垮厤銆岀増鏉冧俊鎭€嶈繖绫绘爣棰橀噸澶嶅嚭鐜颁袱娆★紱姝ｆ枃娌℃湁鏍囬鏃舵墠琛ヤ竴涓楗板潡銆?
   final bool isTitleDecoration;
 
-  /// 杩欎竴琛屾槸鍚﹁鎷夊紑瀛楄窛椤跺埌鍙宠竟銆?
-  ///
-  /// 纭崲琛岀粨鏉熺殑琛岋紙璇楁瓕銆佷唬鐮侊級鍜屾渶鍚庝竴琛屼笉鎷変几锛涘眳涓紡鍙冲榻愮殑鍧楁暣浣撲笉鎷変几銆?
+  /// 只在正文自动折行时拉开字距，或补回避头尾多移走的宽度。
   bool justifiesLine(int lineIndex) =>
-      justify && !lines[lineIndex].hardBreak && lineIndex < lines.length - 1;
+      !lines[lineIndex].hardBreak &&
+      lineIndex < lines.length - 1 &&
+      (justify || lines[lineIndex].punctuationTargetWidth != null);
 
-  /// 涓€琛屽湪鍧楀唴锛堜笉鍚?[inset]锛夌殑姘村钩璧风偣锛氬榻愬亸绉?+ 浠ｇ爜琛岀缉杩涖€?
+  /// 行的水平起点，居中与右对齐按补偿后的宽度计算。
   double horizontalOffset(int lineIndex, double maxWidth) {
     final line = lines[lineIndex];
     final available = maxWidth - line.left;
+    final occupied = line.punctuationTargetWidth ?? line.width;
     final aligned = switch (align) {
-      'center' => (available - line.width) / 2,
-      'right' => available - line.width,
+      'center' => (available - occupied) / 2,
+      'right' => available - occupied,
       _ => 0.0,
     };
     return line.left + (aligned > 0 ? aligned : 0);
@@ -464,8 +465,8 @@ class MeasuredBlock {
         end,
         color,
         letterSpacing,
-        scriptColor,
-        adaptColor,
+        scriptColor: scriptColor,
+        adaptColor: adaptColor,
       ),
     );
     if (paragraphs != null && lineFrom == 0 && lineTo == lines.length) {
@@ -506,8 +507,9 @@ class MeasuredBlock {
         end,
         color,
         letterSpacing,
-        scriptColor,
-        adaptColor,
+        scriptColor: scriptColor,
+        adaptColor: adaptColor,
+        addLetterSpacing: !justify && line.punctuationTargetWidth != null,
       ),
     );
     if (letterSpacing > 0) {
@@ -546,10 +548,11 @@ class MeasuredBlock {
     int start,
     int end,
     Color? color,
-    double letterSpacing, [
+    double letterSpacing, {
     Color? scriptColor,
     Color Function(Color, Color?)? adaptColor,
-  ]) {
+    bool addLetterSpacing = false,
+  }) {
     // 同一测量块会被绘制、选文和字距测量反复切片。保留共用行尾上任一行的断字标记。
     final lineEnd = lines.length == 1
         ? (lines.first.end == end ? lines.first.hyphenated : null)
@@ -600,6 +603,9 @@ class MeasuredBlock {
           ? scriptColor
           : own == null
           ? color
+          // 链接字色已按原书与主题的优先级选定，夜间也沿用该结果。
+          : run.link != null
+          ? own
           : (adaptColor?.call(
                   own,
                   _inlineBackgroundAt(math.max(start, runStart)),
@@ -623,7 +629,11 @@ class MeasuredBlock {
             style: runStyles[i].copyWith(
               color: paintColor,
               decorationColor: ruleInk,
-              letterSpacing: letterSpacing == 0 ? null : letterSpacing,
+              letterSpacing: letterSpacing == 0
+                  ? null
+                  : addLetterSpacing
+                  ? (runStyles[i].letterSpacing ?? 0) + letterSpacing
+                  : letterSpacing,
             ),
           ),
         );
@@ -652,14 +662,8 @@ class MeasuredBlock {
     return [for (final run in runs) offset += run.text.length];
   }
 
-  /// 杩欎竴琛岀粯鍒舵椂瑕佹憡寮€鐨勫瓧璺濓紙0 琛ㄧず鍘熸牱鐢伙級銆?
-  ///
-  /// 琛屽熬绌烘。鏈変袱涓潵婧愶細涓€鏄父鏈夌殑銆屼笅涓€涓瓧鏀句笉涓嬨€嶏紙涓嶅埌涓€涓瓧瀹斤級锛?
-  /// 浜屾槸涓枃閬垮ご灏锯€斺€斾笅涓€涓瓧鏀惧緱涓嬶紝浣嗗畠鍚庨潰鐨勬爣鐐逛笉鍏佽鍑虹幇鍦ㄨ棣栵紝
-  /// 浜庢槸鏁磋鎻愬墠鏀跺熬锛岀┖鍑烘暣鏁翠竴涓埌涓や釜瀛椼€傜浜岀鍦ㄩ槄璇绘椂鍍忔槸銆屽皯浜嗗瓧銆嶏紝
-  /// 杩欓噷鎸夊瓧璺濇憡骞冲埌鏁磋锛岃姣忎竴琛岄兘椤跺埌鍙宠竟銆?
-  ///
-  /// 娈佃惤鏈€鍚庝竴琛屽拰鏍囬涓嶆媺浼革紱鍏朵綑鏈夌┖妗ｇ殑琛岄兘鎽婂紑锛屼笉鎸夌┖妗ｅぇ灏忕瓫閫夈€?
+  /// 用实际字形测量每个逻辑像素字距能增加多少宽度，再分摊剩余空间。
+  /// 标点避头尾提前折行时，按该行的可用宽度分摊。
   double justifySpacingFor(
     int lineIndex, {
     required double maxWidth,
@@ -667,8 +671,10 @@ class MeasuredBlock {
     TextScaler textScaler = TextScaler.noScaling,
   }) {
     if (!enabled || lineIndex >= lines.length - 1) return 0;
+    final target =
+        (justify ? null : lines[lineIndex].punctuationTargetWidth) ?? maxWidth;
     final cache = _spacingCache[this] ??= {};
-    final key = (lineIndex, maxWidth, textScaler);
+    final key = (lineIndex, target, textScaler);
     return cache.putIfAbsent(key, () {
       double width(double spacing) {
         final painter = createSingleLinePainter(
@@ -684,10 +690,10 @@ class MeasuredBlock {
       // 鐢ㄥ疄闄呭瓧浣撴祴閲忓瓧璺濆閲忥紝閬垮厤鏍囩偣鍘嬬缉銆佹贩鍚堝瓧閲嶅拰绯荤粺缂╂斁鐣欎笅绌虹己銆?
       // 缂撳瓨璺熼殢鍧楅噴鏀撅紱缁樺埗銆侀€夋枃涓庡惉涔﹂珮浜鍙栧悓涓€涓粨鏋溿€?
       final natural = width(0);
-      if (natural >= maxWidth) return 0;
+      if (natural >= target) return 0;
       final gain = width(1) - natural;
       if (gain <= 0) return 0;
-      return (maxWidth - natural) / gain;
+      return (target - natural) / gain;
     });
   }
 
@@ -702,6 +708,7 @@ class MeasuredBlock {
     required int end,
     required TextScaler textScaler,
     double letterSpacing = 0,
+    bool addLetterSpacing = false,
     Color? color,
     Color? scriptColor,
     Color Function(Color, Color?)? adaptColor,
@@ -712,8 +719,9 @@ class MeasuredBlock {
         end,
         color,
         letterSpacing,
-        scriptColor,
-        adaptColor,
+        scriptColor: scriptColor,
+        adaptColor: adaptColor,
+        addLetterSpacing: addLetterSpacing,
       ),
     );
     if (letterSpacing > 0) {

@@ -106,6 +106,12 @@ class ReaderState {
   /// 正开着的笔记面板（写想法 / 编辑想法）；null 表示没开
   final NoteEditorRequest? note;
 
+  bool get allowsRapidPageTurns =>
+      !controlsVisible &&
+      panel == ReaderPanel.none &&
+      selection == null &&
+      note == null;
+
   /// 「请关闭笔记面板」的序号：返回键每次都加一，面板按序号走确认流程
   final int noteCloseToken;
 
@@ -171,10 +177,10 @@ class ReaderViewModel extends Notifier<ReaderState> {
   void toggleControls() =>
       state = state.copyWith(controlsVisible: !state.controlsVisible);
 
-  void openPanel(ReaderPanel panel, {int? contentsTab}) =>
+  void openPanel(ReaderPanel panel, {int? contentsTab, bool? showControls}) =>
       state = state.copyWith(
         panel: panel,
-        controlsVisible: panel != ReaderPanel.search,
+        controlsVisible: showControls ?? (panel != ReaderPanel.search),
         panelCovered: false,
         contentsTab: contentsTab ?? state.contentsTab,
       );

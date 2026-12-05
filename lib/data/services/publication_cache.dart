@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../core/io/publication_cache_path.dart';
 import '../../engine/parsers/epub/publication_section_store.dart';
 
 /// 各格式、两种排版共用的可重建正文与资源。当前章及近期所需文件先登记
@@ -57,7 +58,9 @@ class PublicationCache {
   // content63：已有书重新取得图片后旧式 HTML 图注的对齐提示。
   // 重新读章时恢复旧表格列宽，并让段末的连续换行留在原段落。
   // 旧章节缺少多看图片 alt 的脚注身份，读到时从 EPUB 重新生成。
-  static const _contentRevision = 'content67';
+  // content68：重新取得原书超链接的颜色规则，区分它与正文的继承色。
+  // content69：恢复 EPUB 图片占位，重新生成缺少外链图片的章节。
+  static const _contentRevision = 'content69';
   static String get contentRevision => _contentRevision;
   static final processEpoch = DateTime.now().microsecondsSinceEpoch.toString();
   static const budget = 64 * 1024 * 1024;
@@ -91,6 +94,12 @@ class PublicationCache {
       cacheRoot ?? p.join(p.dirname(libraryRoot), 'cache');
   static String assets(String cacheRoot, String bookId, String digest) =>
       p.join(cacheRoot, 'reading', bookId, digest, _contentRevision, 'assets');
+
+  /// 简化排版的 SVG 可以包含书内位图，使用独立路径；原书会话仍读取原件。
+  static String readerAsset(String entry) => p.join(
+    entry.toLowerCase().endsWith('.svg') ? 'svg-images-v1' : 'assets',
+    publicationCachePath(entry),
+  );
 
   File file(String relative) {
     final path = p.normalize(p.join(directory, relative));

@@ -25,7 +25,9 @@ extension ScriptTextGeometry on MeasuredBlock {
         text: TextSpan(
           text: run.text.substring(from - runStart, to - runStart),
           style: runStyles[i].copyWith(
-            color: ink == null ? null : adaptColor?.call(ink) ?? ink,
+            color: ink == null || run.link != null
+                ? ink
+                : adaptColor?.call(ink) ?? ink,
           ),
         ),
         textDirection: TextDirection.ltr,
@@ -119,6 +121,7 @@ extension ScriptTextGeometry on MeasuredBlock {
           start: s.start,
           end: s.end,
           letterSpacing: s.letterSpacing,
+          addLetterSpacing: s.addLetterSpacing,
           textScaler: scaler,
         );
         try {

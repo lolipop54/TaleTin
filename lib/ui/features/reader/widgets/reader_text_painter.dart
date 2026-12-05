@@ -39,7 +39,15 @@ class ReaderTextPainter {
     PageFragment fragment, {
     bool background = true,
   }) {
-    final block = links?.resolve(fragment.block) ?? fragment.block;
+    final baseColor = fragment.block.kind == BlockKind.caption
+        ? theme.secondary
+        : theme.primary;
+    final block = LinkAppearance.forPaint(
+      fragment.block,
+      linkInk: readingLinkColor(theme),
+      textInk: baseColor,
+      appearance: links,
+    );
     if (block.kind == BlockKind.divider) {
       paintReaderDivider(canvas, size, fragment, theme);
       return;
@@ -47,9 +55,6 @@ class ReaderTextPainter {
     if (block.lines.isEmpty) return;
     // 与测量用的是同一个宽度，不用盒子宽度：两者一旦不等，行尾就会留白
     final maxWidth = block.layoutWidth ?? options.contentWidthFor(block.kind);
-    final baseColor = block.kind == BlockKind.caption
-        ? theme.secondary
-        : theme.primary;
     // 文字要和它实际压着的底色比对比度：原书常见的“红底白字”如果按纸面
     // 判断，会被误判成看不清而翻成黑字。底色可能来自块自己的盒子，也可能
     // 来自祖先容器（例如整页红底的说明页），必须按绘制顺序从外到内叠一遍。
@@ -372,6 +377,7 @@ class ReaderTextPainter {
             start: segment.start,
             end: segment.end,
             letterSpacing: segment.letterSpacing,
+            addLetterSpacing: segment.addLetterSpacing,
             textScaler: options.textScaler,
             color: baseColor,
             scriptColor: block.hasScript ? const Color(0x00000000) : null,

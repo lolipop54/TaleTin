@@ -4,7 +4,6 @@ import 'dart:async';
 
 import 'package:taletin/core/diagnostics/app_errors.dart';
 
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/scheduler.dart';
@@ -13,20 +12,22 @@ import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 import 'table_painter.dart';
 import 'reader_text_painter.dart';
 import 'block_background_paint.dart';
 import '../../../../engine/layout/chapter_paginator.dart';
-import '../../../../engine/layout/measured_block.dart' show BlockBox;
+import '../../../../engine/layout/measured_block.dart'
+    show BlockBox, InlineImagePlacement;
 import '../../../core/theme/reading_theme.dart';
 import 'footnote_popover.dart';
 
 import '../../../../app/di/app_providers.dart';
+import '../../../../app/di/remote_picture_providers.dart';
 import '../../../../app/di/reading_controls_providers.dart';
 import '../../../../domain/models/locator.dart' show SelectionRange;
 import '../../../../domain/models/book.dart';
+import '../../../../domain/repositories/reading_controls_repository.dart';
 import '../../../../engine/layout/layout_options.dart';
 import '../../../../engine/layout/measured_paragraphs.dart';
 import '../../../../engine/layout/scroll_chapter.dart';
@@ -46,9 +47,12 @@ import 'reader_information.dart';
 import 'book_paper.dart';
 import 'book_shadow_paint.dart';
 import 'scroll_resources.dart';
+import 'remote_picture_view.dart';
+import '../../../../core/io/remote_picture.dart';
 import 'scroll_cell_sliver.dart';
 import 'scroll_text_pictures.dart';
 import 'scroll_css_background.dart';
+import 'reader_paper_bars.dart';
 import 'css_background_paint.dart';
 import '../../../../engine/layout/book_background.dart';
 import '../../../../core/diagnostics/reader_turn_diagnostics.dart';
@@ -56,6 +60,7 @@ import '../../../../platform/reading_font_binding.dart';
 import 'scroll_selection_layer.dart';
 import 'reader_image_viewer.dart';
 import 'reader_image_gallery.dart';
+import 'reader_display_transition.dart';
 
 part 'simplified_automatic_motion.dart';
 part 'simplified_scroll_selection.dart';
@@ -141,7 +146,10 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
             widget.session.book.contentVersion,
             path,
           ),
+      pictures: () => ref.read(remotePictureLibraryProvider).book(widget.bookId, widget.session.book.contentVersion),
       formulaColor: () => widget.settings.theme.primary,
+      bookId: widget.bookId,
+      contentVersion: () => widget.session.book.contentVersion,
       readingTheme: () => widget.settings.theme,
       pixelRatio: () => View.of(context).devicePixelRatio,
       paperSize: () => MediaQuery.sizeOf(context),
@@ -191,7 +199,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
     _window.addListener(_changed);
     _window.controller.addListener(_scrolled);
     _initAutomatic();
-    _initSelection(_contentTap, _contentLinkAt);
+    _initSelection(_contentTap, _contentLongPress, _contentLinkAt);
   }
 
   @override
@@ -338,13 +346,14 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
   }
 
   ScrollCellSliver? _body;
-  (List<double>, double, ReadingTheme, BookShadowCache?, int)? _bodyInputs;
+  (List<double>, double, double, ReadingTheme, BookShadowCache?, int)? _bodyInputs;
 
-  ScrollCellSliver _bodySliver(double paperWidth) {
+  ScrollCellSliver _bodySliver(LayoutOptions geometry) {
     // 阅读位置、时钟会触发外层重建。只有正文的尺寸、画法或章节窗口变化才更新段落。
     final inputs = (
       _window.cellOffsets,
-      paperWidth,
+      geometry.paperInset.dx,
+      geometry.rightPaperInset,
       widget.settings.theme,
       _shadows,
       _resources.backdropRevision,
@@ -361,7 +370,11 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
           final painter = _textPainter(entry.entry.layout, cell);
           final options = painter.options;
           final theme = widget.settings.theme;
-          final text = CustomPaint(painter: painter);
+          final left = options.paperInset.dx;
+          final text = Padding(
+            padding: EdgeInsets.only(left: left, right: options.rightPaperInset),
+            child: CustomPaint(painter: painter),
+          );
           final images = cell.positionedImages(options.contentWidth).toList();
           final inline = cell.positionedInlineImages.toList();
           if (images.isEmpty && inline.isEmpty) {
@@ -369,14 +382,13 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
           }
           return ClipRect(
             key: _window.keyAt(i),
-            clipper: _PaperWidthClip((paperWidth - options.contentWidth) / 2),
             child: Stack(
               clipBehavior: Clip.none,
               children: [
                 Positioned.fill(child: text),
                 for (final (:block, :rect) in images)
                   Positioned.fromRect(
-                    rect: rect,
+                    rect: rect.translate(left, 0),
                     child: CustomPaint(
                       painter: block.box == null
                           ? null
@@ -397,7 +409,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
                   ),
                 for (final visual in inline)
                   Positioned.fromRect(
-                    rect: visual.rect,
+                    rect: visual.rect.translate(left, 0),
                     child: _resources.view(
                       visual.image.resourcePath,
                       visual.rect.size,
@@ -438,15 +450,16 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
         box.maxWidth,
         settings.landscape ? box.maxWidth : GtSize.readingMaxWidth,
       );
+      final leftInset = (box.maxWidth - width) / 2 +
+          settings.horizontalPadding + (settings.bookEdges ? bookEdgeWidth : 0);
+      final paper = readingPaperBounds(box.biggest, edges: settings.bookEdges);
       final options = LayoutOptions(
         cssDark: widget.settings.theme.isNight,
         settings: settings,
-        paperInset: Offset(
-          (box.maxWidth - width) / 2 +
-              settings.horizontalPadding +
-              (settings.bookEdges ? bookEdgeWidth : 0),
-          0,
-        ),
+        paperInset: Offset(leftInset, 0),
+        paperRightInset: settings.bookEdges
+            ? leftInset - (box.maxWidth - paper.right)
+            : null,
         contentSize: Size(
           width -
               2 *
@@ -459,14 +472,28 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
         insertChapterTitle: widget.session.book.format == BookFormat.txt,
       );
       _prepare(options);
-      if (_window.options == null) return const Center(child: BookLoading());
+      final visible = _window.options;
+      if (visible == null) return const Center(child: BookLoading());
+      final edges = visible.settings.bookEdges;
+      final visiblePaper = readingPaperBounds(box.biggest, edges: edges);
       final hasChapterPaper = _window.entries.any(
         (entry) =>
             chapterBackground(entry.layout.content, _window.options!) != null,
       );
+      final theme = widget.settings.theme;
+      final barCache = PaperBarScope.of(context);
+      if (barCache != null) {
+        // 滚动章背景在正文视口内裁切，纸面上下两条固定信息区露出全局背景。
+        barCache.show(theme.texture?.barBands?.colors(theme.background, height) ??
+            (top: theme.background, bottom: theme.background));
+      }
+      final chapterPaper = hasChapterPaper
+          ? ScrollCssBackgroundPainter(_window, _resources, theme, info.top + 24)
+          : null;
       return Stack(
         children: [
           Positioned.fill(
+            right: box.maxWidth - visiblePaper.right,
             child: CustomPaint(
               painter: ReadingBackgroundPainter(
                 widget.settings.theme.background,
@@ -474,17 +501,12 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
               ),
             ),
           ),
-          if (hasChapterPaper)
+          if (chapterPaper != null)
             Positioned.fill(
               child: IgnorePointer(
                 child: RepaintBoundary(
                   child: CustomPaint(
-                    painter: ScrollCssBackgroundPainter(
-                      _window,
-                      _resources,
-                      widget.settings.theme,
-                      info.top + 24,
-                    ),
+                    painter: chapterPaper,
                   ),
                 ),
               ),
@@ -495,8 +517,8 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
             key: const ValueKey('scroll-viewport'),
             top: info.top + 24,
             bottom: info.bottom + 24,
-            left: (box.maxWidth - _window.options!.contentWidth) / 2,
-            right: (box.maxWidth - _window.options!.contentWidth) / 2,
+            left: (box.maxWidth - visible.contentWidth) / 2,
+            right: (box.maxWidth - visible.contentWidth) / 2,
             child: NotificationListener<ScrollNotification>(
               onNotification: (event) {
                 final binding = WidgetsBinding.instance;
@@ -531,9 +553,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
                 return false;
               },
               child: ClipRect(
-                clipper: _PaperWidthClip(
-                  (box.maxWidth - _window.options!.contentWidth) / 2,
-                ),
+                clipper: _PaperWidthClip(visible),
                 child: ReaderLinkPress(
                   bookId: widget.bookId,
                   hit: (point) {
@@ -548,37 +568,36 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
                     backend: _selectionBackend,
                     theme: widget.settings.theme,
                     enableDictionary: true,
-                    child: CustomScrollView(
-                      key: const ValueKey('continuous-text'),
-                      // 仍由手势竞争区分点按、长按；确认纵向拖动时立即兑现已移动的距离。
-                      dragStartBehavior: DragStartBehavior.down,
-                      clipBehavior: Clip.none,
-                      controller: _window.controller,
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(500),
-                      slivers: [_bodySliver(box.maxWidth)],
+                    // 列表的绘制层按整张纸分配宽度，否则各段的绘制缓存会截掉伸进边距的图。
+                    // 选文和命中仍以正文栏左边为原点，列表向左移回纸边。
+                    child: OverflowBox(
+                      alignment: Alignment.topLeft,
+                      minWidth: visible.paperWidth,
+                      maxWidth: visible.paperWidth,
+                      child: Transform.translate(
+                        offset: Offset(-visible.paperInset.dx, 0),
+                        child: CustomScrollView(
+                          key: const ValueKey('continuous-text'),
+                          // 仍由手势竞争区分点按、长按；确认纵向拖动时立即兑现已移动的距离。
+                          dragStartBehavior: DragStartBehavior.down,
+                          clipBehavior: Clip.none,
+                          controller: _window.controller,
+                          scrollCacheExtent: const ScrollCacheExtent.pixels(500),
+                          slivers: [_bodySliver(visible)],
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ),
-          if (settings.bookEdges)
+          if (edges)
             Positioned.fill(
               child: IgnorePointer(
-                child: CustomPaint(
-                  painter: BookPaperPainter(
-                    widget.settings.theme.background,
-                    backgroundImage: widget.settings.theme.texture?.image,
-                    decorationOnly: true,
-                    preserveBackground:
-                        hasChapterPaper ||
-                        _window.entries.any((entry) {
-                          final first =
-                              entry.layout.cells.firstOrNull?.measured;
-                          return first?.imageSize != null && first!.inset < 0;
-                        }),
-                  ),
-                ),
+                child: RepaintBoundary(child: CustomPaint(
+                  painter: ScrollBookEdgePainter(theme, chapterPaper),
+                )),
               ),
             ),
           Positioned.fill(
@@ -628,13 +647,15 @@ class _ScrollCellsDelegate extends SliverChildBuilderDelegate {
 
 /// 滚动仍按正文宽度断行，绘制可以进入左右纸边；纵向按视口或当前图片切片裁剪。
 class _PaperWidthClip extends CustomClipper<Rect> {
-  const _PaperWidthClip(this.margin);
-  final double margin;
+  _PaperWidthClip(LayoutOptions options)
+    : left = options.paperInset.dx,
+      right = options.rightPaperInset;
+  final double left, right;
   @override
   Rect getClip(Size size) =>
-      Rect.fromLTRB(-margin, 0, size.width + margin, size.height);
+      Rect.fromLTRB(-left, 0, size.width + right, size.height);
   @override
-  bool shouldReclip(_PaperWidthClip old) => old.margin != margin;
+  bool shouldReclip(_PaperWidthClip old) => old.left != left || old.right != right;
 }
 
 class _ImageBoxPainter extends CustomPainter {

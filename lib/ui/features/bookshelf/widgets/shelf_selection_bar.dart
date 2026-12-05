@@ -114,8 +114,8 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                GtIcon(icon, size: 24, color: color),
-                const SizedBox(height: GtSpacing.s1),
+                GtIcon(icon, size: 22, color: color),
+                const SizedBox(height: GtSpacing.s0),
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
@@ -158,7 +158,7 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             viewPadding.left,
-            0,
+            4,
             viewPadding.right,
             bottomInset,
           ),
@@ -170,7 +170,7 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
                   action(
                     'shelf-select-all',
                     all ? '取消全选' : '全选',
-                    all ? GtIcons.checkbox : GtIcons.checkboxSelected,
+                    all ? GtIcons.deselectAll : GtIcons.selectAll,
                     () => ref
                         .read(bookshelfProvider.notifier)
                         .toggleSelectAll(visible.map((b) => b.id)),
@@ -187,7 +187,7 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
                   action(
                     'shelf-cover-selected',
                     '自定义封面',
-                    GtIcons.palette,
+                    GtIcons.customCover,
                     selected.length != 1
                         ? null
                         : () => showBookCoverSheet(context, ref, selected),
@@ -211,7 +211,7 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
                   action(
                     'shelf-details-selected',
                     '书籍详情',
-                    GtIcons.documentText,
+                    GtIcons.bookDetails,
                     selected.length != 1 || _showingDetails
                         ? null
                         : () => _showDetails(selected.single),

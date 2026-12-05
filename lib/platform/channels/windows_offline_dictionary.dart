@@ -50,7 +50,7 @@ Future<List<String>> lookupWindowsDictionary(
         (c >= 0x20000 && c <= 0x33fff),
   );
   final language = chinese ? 'chinese' : 'english';
-  final name = '$language-offline-20261111-v1.sqlite';
+  final name = '$language-offline-20261204-v1.sqlite';
   final file = File(p.join(request.cache, name));
   if (!await file.exists()) {
     await file.parent.create(recursive: true);
@@ -76,23 +76,33 @@ Future<List<String>> lookupWindowsDictionary(
     } finally {
       await staging.delete(recursive: true);
     }
+    final old = File(
+      p.join(request.cache, '$language-offline-20261111-v1.sqlite'),
+    );
+    if (await old.exists()) {
+      try {
+        await old.delete();
+      } on FileSystemException {
+        /* An older running reader may still be using it. */
+      }
+    }
   }
   final db = sqlite3.open(file.path, mode: OpenMode.readOnly);
   try {
-    List<String> query(String term) => [
+    return [
       for (final row in db.select(
         '''
-        SELECT e.payload FROM lookup l JOIN entry e ON e.id=l.entry
-        WHERE l.key=?1 AND l.priority=(SELECT MIN(priority) FROM lookup WHERE key=?1)
-        ORDER BY e.word,e.id
+        WITH hits AS (
+          SELECT e.id,e.word,e.source,e.payload,MIN(l.priority + CASE WHEN l.key=?1 THEN 0 ELSE 8 END) AS rank
+          FROM lookup l JOIN entry e ON e.id=l.entry
+          WHERE l.key IN (?1,?2) GROUP BY e.id
+        ), best AS (SELECT source,MIN(rank) AS rank FROM hits GROUP BY source)
+        SELECT hits.payload FROM hits JOIN best USING(source,rank) ORDER BY hits.word,hits.id
       ''',
-        [term],
+        [key, key.toLowerCase()],
       ))
         row['payload'] as String,
     ];
-    final exact = query(key);
-    final lower = key.toLowerCase();
-    return exact.isEmpty && key != lower ? query(lower) : exact;
   } finally {
     db.close();
   }

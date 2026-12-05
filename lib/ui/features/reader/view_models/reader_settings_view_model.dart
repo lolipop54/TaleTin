@@ -12,6 +12,7 @@ import '../../../core/theme/reading_background_texture.dart';
 import '../../settings/view_models/reading_backgrounds.dart';
 
 import '../../../../app/di/app_providers.dart';
+import '../../../../app/di/theme_providers.dart';
 import '../../../../app/di/app_font_providers.dart';
 import '../../../../domain/models/reading_settings.dart';
 import '../../../../platform/channels/reading_fonts.dart';
@@ -70,10 +71,34 @@ class ReaderSettingsState {
   bool get pdfMode => pdf && layoutMode.isOriginal;
   bool freePdfView({required bool fixedView}) => pdfMode && !fixedView;
 
+  bool get _offersInkWash =>
+      (defaultTargetPlatform == TargetPlatform.android || _windows) &&
+      (pdfMode || !layoutMode.isOriginal);
+
+  List<PageTurnEffect> pageTurnChoices({required bool fixedView}) =>
+      freePdfView(fixedView: fixedView)
+      ? PageTurnEffect.pdfFreeViewEffects
+      : _offersInkWash
+      ? PageTurnEffect.simplifiedEffects
+      : PageTurnEffect.basicEffects;
+
   PageTurnEffect pageTurnFor({required bool fixedView}) =>
       freePdfView(fixedView: fixedView)
-      ? settings.pageTurnEffect.forPdfFreeView()
-      : settings.pageTurnEffect;
+      ? _pageTurnEffect.forPdfFreeView()
+      : _pageTurnEffect;
+
+  PageTurnEffect get _pageTurnEffect {
+    final effect = pdfMode
+        ? fontSettings.pdfPageTurnEffect
+        : fontSettings.pageTurnEffect;
+    // 原书排版临时使用仿真，回到简化排版后继续使用保存的选择。
+    if (originalSpreadCurlOnly ||
+        (effect == PageTurnEffect.inkWash && !_offersInkWash)) {
+      return PageTurnEffect.curl;
+    }
+    return effect;
+  }
+
   bool get _bookFonts =>
       format?.usesOriginalWebView == true &&
       !layoutMode.isOriginal &&
@@ -95,9 +120,7 @@ class ReaderSettingsState {
             ? desktopColumns
             : fontSettings.landscapeSpread &&
                   (layoutMode.isOriginal || _paged)),
-    pageTurnEffect: originalSpreadCurlOnly
-        ? PageTurnEffect.curl
-        : fontSettings.pageTurnEffect,
+    pageTurnEffect: _pageTurnEffect,
   );
 
   /// 合并后的阅读主题
@@ -116,11 +139,22 @@ class ReaderSettingsState {
   ReadingFont get font => readingFontOf(fontSettings.fontFamily);
 
   /// 阅读资源未就绪时沿用全局主题，避免闪一下默认色。
-  factory ReaderSettingsState.fromGlobal(GlobalReadingPreferences global) =>
-      ReaderSettingsState(
-        settings: global.typography,
-        theme: readingThemeOf(global.themeId),
-      );
+  factory ReaderSettingsState.fromGlobal(
+    GlobalReadingPreferences global, {
+    bool dark = false,
+    BookFormat? format,
+  }) => ReaderSettingsState(
+    settings: global.typography,
+    format: format,
+    theme: readingThemeOf(
+      global.themeId,
+      custom: global.customThemes,
+      dark: dark,
+      originalBook:
+          format?.usesOriginalWebView == true &&
+          global.typography.layoutModeForBook(format).isOriginal,
+    ),
+  );
 }
 
 class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
@@ -215,6 +249,7 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
   @override
   Future<ReaderSettingsState> build() async {
     ref.watch(readingSettingsRepositoryProvider);
+    ref.listen(appDarkAppearanceProvider, (_, _) => _save(_refreshGlobal));
     ref.onDispose(() {
       for (final texture in _backgroundTextures.values) {
         texture.dispose();
@@ -244,22 +279,34 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
     return ReaderSettingsState(
       format: _format,
       settings: global.typography,
-      theme: await _appearance(readingThemeOf(global.themeId)),
+      theme: await _appearance(_resolveTheme(global)),
       brightness: brightness.value,
       customBrightness: brightness.custom,
     );
   }
 
+  ReadingTheme _resolveTheme(GlobalReadingPreferences global) => readingThemeOf(
+    global.themeId,
+    custom: global.customThemes,
+    dark: ref.read(appDarkAppearanceProvider),
+    originalBook:
+        _format?.usesOriginalWebView == true &&
+        global.typography.layoutModeForBook(_format).isOriginal,
+  );
+
   Future<void> _refreshGlobal({bool prepare = true}) async {
     final current = state.value;
     if (current == null) return;
     final global = ref.read(globalSettingsProvider).requireValue;
+    final resolved = _resolveTheme(global);
     if (current.fontSettings == global.typography &&
-        current.theme.name == readingThemeOf(global.themeId).name) {
+        current.theme.base == resolved) {
       return;
     }
-    if (prepare) await _prepareSettings(global.typography);
-    final theme = await _appearance(readingThemeOf(global.themeId));
+    if (prepare && current.fontSettings != global.typography) {
+      await _prepareSettings(global.typography);
+    }
+    final theme = await _appearance(resolved);
     if (!ref.mounted) return;
     state = AsyncData(
       ReaderSettingsState(
@@ -389,8 +436,14 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
         _pdf ? s.copyWith(pdfLayoutMode: mode) : s.copyWith(layoutMode: mode),
   );
 
-  void setPageTurnEffect(PageTurnEffect effect) =>
-      _applySettings((o) => o.copyWith(pageTurnEffect: effect));
+  void setPageTurnEffect(PageTurnEffect effect) {
+    final pdfMode = state.value?.pdfMode == true;
+    _applySettings(
+      (o) => pdfMode
+          ? o.copyWith(pdfPageTurnEffect: effect)
+          : o.copyWith(pageTurnEffect: effect),
+    );
+  }
 
   void setAutoScrollSpeed(double speed) =>
       _applySettings((o) => o.copyWith(autoScrollSpeed: speed.clamp(12, 80)));
@@ -402,16 +455,7 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
     final current = state.value;
     if (current == null) return;
     await ref.read(globalSettingsProvider.notifier).theme(theme.name);
-    if (!ref.mounted) return;
-    state = AsyncData(
-      ReaderSettingsState(
-        format: _format,
-        settings: current.fontSettings,
-        theme: theme.withBackground(current.theme.texture),
-        brightness: current.brightness,
-        customBrightness: current.customBrightness,
-      ),
-    );
+    if (ref.mounted) await _refreshGlobal(prepare: false);
   });
 
   /// 全局窗口亮度：null表示跟随系统，保留上次自定义值。

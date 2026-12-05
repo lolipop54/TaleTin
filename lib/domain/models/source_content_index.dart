@@ -35,6 +35,7 @@ class SourceContentIndex {
     required this.chapters,
     this.charset = '',
     this.images = const {},
+    this.remotePictures,
     this.coverEntries,
     this.sourceStamp,
     this.publication = const {},
@@ -58,6 +59,8 @@ class SourceContentIndex {
   /// SVG 的第三项为 1 时，前两项只表示比例，为 0 时表示已探测过绝对尺寸。
   /// 只读搜索/定位保留图片块和路径，不提取资源。
   final Map<String, List<int>> images;
+  /// null 表示旧 EPUB 索引尚未检查外链图片，空列表表示已经检查。
+  final List<String>? remotePictures;
   /// EPUB 的封面文档及图片路径。旧索引首次需要时从包文档读取。
   final List<String>? coverEntries;
 
@@ -90,6 +93,7 @@ class SourceContentIndex {
     'chapters': chapters,
     if (coverEntries != null) 'coverEntries': coverEntries,
     if (images.isNotEmpty) 'images': images,
+    if (remotePictures != null) 'remotePictures': remotePictures,
     if (publication.isNotEmpty) 'publication': publication,
     if (directMobi) 'mobiIndex': mobiIndex,
     if (tocPositions.isNotEmpty) 'tocPositions1': tocPositions,
@@ -129,6 +133,7 @@ class SourceContentIndex {
       chapters: (json['chapters'] as Map).map(
         (key, value) => MapEntry(key as String, (value as List).cast<Object>()),
       ),
+      remotePictures: (json['remotePictures'] as List?)?.cast<String>(),
       images: (json['images'] as Map? ?? {}).map(
         (key, value) => MapEntry(key as String, (value as List).cast<int>()),
       ),

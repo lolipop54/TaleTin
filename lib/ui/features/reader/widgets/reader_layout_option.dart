@@ -6,16 +6,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/di/reading_controls_providers.dart';
 import '../../../../domain/models/reading_settings.dart';
+import '../../../../domain/repositories/reading_controls_repository.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../view_models/reader_settings_view_model.dart';
 import '../view_models/reader_view_model.dart';
 import 'reader_compact_option.dart';
+import 'reader_desktop_layout.dart';
 import 'reader_option_autosave.dart';
 import 'reader_option_route.dart';
+import 'reader_panel_motion.dart';
 import 'reader_turn_choices.dart';
+import '../../settings/views/reading_shortcuts_view.dart';
+import '../../settings/widgets/reading_choice_select.dart';
 import '../../settings/widgets/reading_controls_options.dart';
 import '../../settings/widgets/settings_action.dart';
+import '../../settings/widgets/settings_row.dart';
 
 Future<void> showReaderLayoutOption(
   BuildContext context,
@@ -37,9 +43,7 @@ Future<void> showReaderLayoutOption(
       if (!context.mounted) return;
       await ReaderTurnChoices.prepare(
         context,
-        effects: settings.freePdfView(fixedView: fixedView)
-            ? PageTurnEffect.pdfFreeViewEffects
-            : PageTurnEffect.values,
+        effects: settings.pageTurnChoices(fixedView: fixedView),
       );
     } else {
       await container.read(readingControlsReadyProvider.future);
@@ -50,11 +54,12 @@ Future<void> showReaderLayoutOption(
       ref,
       (_) => ReaderLayoutOption(
         bookId: bookId,
-        initial: settings.settings,
+        pdfMode: settings.pdfMode,
         turn: turn,
       ),
       bookId: bookId,
       shrinkWrap: true,
+      useDefaultSurface: turn || !readerUsesDesktopPanels,
     );
   } catch (appError, appStack) {
     AppErrors.report(appError, appStack, operation: '打开排版选项失败');
@@ -69,39 +74,56 @@ class ReaderLayoutOption extends ConsumerStatefulWidget {
   const ReaderLayoutOption({
     super.key,
     required this.bookId,
-    required this.initial,
+    required this.pdfMode,
     required this.turn,
   });
   final String bookId;
-  final ReadingSettings initial;
+  final bool pdfMode;
   final bool turn;
   @override
   ConsumerState<ReaderLayoutOption> createState() => _LayoutOptionState();
 }
 
 class _LayoutOptionState extends ConsumerState<ReaderLayoutOption> {
-  late PageTurnEffect _effect = widget.initial.pageTurnEffect;
+  PageTurnEffect? _effect;
   bool _saving = false;
+  bool _showShortcuts = false;
   Future<bool>? _pending;
 
   PageTurnEffect _effective(PageTurnEffect effect, bool freePdf) =>
       freePdf ? effect.forPdfFreeView() : effect;
 
+  bool _backFromShortcuts() {
+    if (!_showShortcuts) return false;
+    _showShortcutLevel(false);
+    return true;
+  }
+
+  void _showShortcutLevel(bool show) {
+    if (_showShortcuts == show) return;
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      ref
+          .read(readerControlsMotionProvider.notifier)
+          .begin(readerPanelEnterDuration);
+    }
+    setState(() => _showShortcuts = show);
+  }
+
   Future<bool> _save() async {
     if (!widget.turn) return await _pending ?? true;
+    final effect = _effect;
+    if (effect == null) return true;
     final current = ref
         .read(readerSettingsProvider(widget.bookId))
         .requireValue;
-    if (current.originalSpreadCurlOnly) return true;
+    if (current.pdfMode != widget.pdfMode || current.originalSpreadCurlOnly) {
+      return true;
+    }
     final freePdf = current.freePdfView(
       fixedView: ref.read(pdfFixedViewModeProvider),
     );
-    final chosen = _effective(_effect, freePdf);
-    // 只打开再收起面板时，保留其他阅读模式正在使用的翻页偏好。
-    if (_effect == current.settings.pageTurnEffect ||
-        chosen == current.settings.pageTurnEffect) {
-      return true;
-    }
+    final chosen = _effective(effect, freePdf);
+    if (chosen == current.settings.pageTurnEffect) return true;
     setState(() => _saving = true);
     try {
       final vm = ref.read(readerSettingsProvider(widget.bookId).notifier);
@@ -118,30 +140,77 @@ class _LayoutOptionState extends ConsumerState<ReaderLayoutOption> {
   }
 
   @override
-  Widget build(BuildContext context) => ReaderOptionAutosave(
-    save: _save,
-    child: ReaderCompactOption(
-      title: widget.turn ? '翻页方式' : '更多设置',
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        child: widget.turn ? _turnOptions() : _otherOptions(),
+  Widget build(BuildContext context) {
+    final panel = _showShortcuts
+        ? ReadingShortcutsView(
+            onBack: _backFromShortcuts,
+            readerFrame: (title, reset, rows) => ReaderCompactOption(
+              title: title,
+              actions: [reset],
+              child: rows,
+            ),
+          )
+        : ReaderCompactOption(
+            key: const PageStorageKey('reader-layout-option'),
+            title: Text(widget.turn ? '翻页方式' : '更多设置'),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              child: widget.turn ? _turnOptions() : _otherOptions(),
+            ),
+          );
+    return ReaderOptionAutosave(
+      save: _save,
+      onBack: _backFromShortcuts,
+      child: readerUsesDesktopPanels && !widget.turn
+          ? _desktopLevels(context, panel)
+          : panel,
+    );
+  }
+
+  Widget _desktopLevels(BuildContext context, Widget panel) {
+    // 两层各自带背景和边框，滑入时一起移动，工具栏仍由原来的路由保持原位。
+    final surface = ReaderPanelSurface(
+      key: ValueKey(_showShortcuts),
+      child: panel,
+    );
+    if (MediaQuery.disableAnimationsOf(context)) return surface;
+    return AnimatedSwitcher(
+      duration: readerPanelEnterDuration,
+      reverseDuration: readerPanelExitDuration,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: readerPanelTransition,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.topRight,
+        children: [
+          for (final transition in [...previous, ?current])
+            IgnorePointer(
+              key: transition.key,
+              ignoring: transition != current,
+              child: ExcludeFocus(
+                excluding: transition != current,
+                child: transition,
+              ),
+            ),
+        ],
       ),
-    ),
-  );
+      child: surface,
+    );
+  }
 
   Widget _turnOptions() {
     final current = ref
         .watch(readerSettingsProvider(widget.bookId))
         .requireValue;
-    final freePdf = current.freePdfView(
-      fixedView: ref.watch(pdfFixedViewModeProvider),
-    );
+    final fixedView = ref.watch(pdfFixedViewModeProvider);
+    final freePdf = current.freePdfView(fixedView: fixedView);
+    final effect = _effect;
     return ReaderTurnChoices(
-      selected: _effective(_effect, freePdf),
+      selected: effect == null
+          ? current.pageTurnFor(fixedView: fixedView)
+          : _effective(effect, freePdf),
       curlOnly: current.originalSpreadCurlOnly,
-      effects: freePdf
-          ? PageTurnEffect.pdfFreeViewEffects
-          : PageTurnEffect.values,
+      effects: current.pageTurnChoices(fixedView: fixedView),
       onSelect: (effect) {
         if (!_saving) setState(() => _effect = effect);
       },
@@ -153,6 +222,9 @@ class _LayoutOptionState extends ConsumerState<ReaderLayoutOption> {
         .watch(readerSettingsProvider(widget.bookId))
         .requireValue;
     final saved = current.fontSettings;
+    final pageTurn = current.pdfMode
+        ? saved.pdfPageTurnEffect
+        : saved.pageTurnEffect;
     final vm = ref.read(readerSettingsProvider(widget.bookId).notifier);
     final canRotate = defaultTargetPlatform != TargetPlatform.windows;
     Widget option(
@@ -174,15 +246,23 @@ class _LayoutOptionState extends ConsumerState<ReaderLayoutOption> {
           if (!current.pdfMode)
             option('首行缩进', 'reader-indent-switch', saved.indent, vm.setIndent),
           if (!current.layoutMode.isOriginal)
-            _toggle(
-              '图片查看',
-              'reader-image-viewing-switch',
-              ref.watch(readingControlsProvider).requireValue.imageViewing,
-              (value) => saveSetting(
-                context,
-                () => ref
-                    .read(readingControlsProvider.notifier)
-                    .change(imageViewing: value),
+            SettingsRow(
+              divider: false,
+              label: '图片查看',
+              trailing: ReadingChoiceSelect(
+                key: const Key('reader-image-viewing-select'),
+                value: ref.watch(imageViewingGestureProvider),
+                options: ImageViewingGesture.values,
+                label: (gesture) => switch (gesture) {
+                  ImageViewingGesture.tap => '轻点',
+                  ImageViewingGesture.longPress => '长按',
+                },
+                onChanged: (value) => saveSetting(
+                  context,
+                  () => ref
+                      .read(readingControlsProvider.notifier)
+                      .change(imageViewingGesture: value),
+                ),
               ),
             ),
           if (!current.pdfMode)
@@ -208,7 +288,16 @@ class _LayoutOptionState extends ConsumerState<ReaderLayoutOption> {
             ),
           ReadingControlsOptions(
             includeKeepAwake: false,
+            includeEdgeContents: !current.layoutMode.isOriginal,
             includePdfFixedViewMode: current.pdfMode,
+            includeTurnDuration:
+                !current.layoutMode.isOriginal || current.pdfMode,
+            includeLeftTapNextPage:
+                (!current.layoutMode.isOriginal || current.pdfMode) &&
+                pageTurn != PageTurnEffect.scroll,
+            onOpenShortcuts: !current.layoutMode.isOriginal || current.pdfMode
+                ? () => _showShortcutLevel(true)
+                : null,
           ),
         ],
       ),

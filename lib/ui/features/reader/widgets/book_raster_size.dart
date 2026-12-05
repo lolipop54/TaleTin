@@ -105,6 +105,28 @@ ImageProvider bookRasterProvider(
   );
 }
 
+/// 页预读、滚动预读与屏幕上的插图共享 Flutter 有大小上限的解码缓存。
+/// 文件身份随重新下载改变，清除后同一网址不会命中旧像素。
+ImageProvider cachedPictureProvider(File file, Size? pixels) {
+  final source = _PublishedPicture(file);
+  if (pixels == null) return source;
+  return ResizeImage(
+    source,
+    policy: ResizeImagePolicy.fit,
+    width: pixels.width.ceil().clamp(1, 4096),
+    height: pixels.height.ceil().clamp(1, 4096),
+  );
+}
+
+class _PublishedPicture extends FileImage {
+  const _PublishedPicture(super.file);
+  @override
+  bool operator ==(Object other) =>
+      other is _PublishedPicture && identical(file, other.file);
+  @override
+  int get hashCode => identityHashCode(file);
+}
+
 /// 解码器已经知道原图尺寸。按 cover 取两轴所需的较大倍率，保留比例和裁切位置。
 class _CoverFileImage extends FileImage {
   const _CoverFileImage(super.file, this.pixels);

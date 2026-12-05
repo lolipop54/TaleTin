@@ -72,6 +72,19 @@ class FileImportStorage implements ImportStorage {
 
   @override
   Future<int> directorySize(String path) async {
+    final images = await _bookPictureDirectory(path);
+    return await _directorySize(path) +
+        (images == null ? 0 : await _directorySize(images));
+  }
+
+  Future<String?> _bookPictureDirectory(String path) async {
+    final root = await libraryRoot();
+    if (!p.equals(p.dirname(path), root.path)) return null;
+    final cache = _cacheOverride ?? await getApplicationCacheDirectory();
+    return p.join(cache.path, 'remote-pictures', p.basename(path));
+  }
+
+  Future<int> _directorySize(String path) async {
     final dir = Directory(path);
     if (!await dir.exists()) return 0;
     var total = 0;
@@ -87,8 +100,21 @@ class FileImportStorage implements ImportStorage {
   }
 
   @override
-  Future<StorageDeletion> deleteRecursivelyWithSize(String path) =>
-      Isolate.run(() => _deleteAndCount(path));
+  Future<StorageDeletion> deleteRecursivelyWithSize(String path) async {
+    final images = await _bookPictureDirectory(path);
+    if (images == null) {
+      return Isolate.run(() => _deleteAndCount(path));
+    }
+    return Isolate.run(() {
+      final pictures = _deleteAndCount(images);
+      if (pictures.failed) return pictures;
+      final book = _deleteAndCount(path);
+      return StorageDeletion(
+        freedBytes: pictures.freedBytes + book.freedBytes,
+        failed: book.failed,
+      );
+    });
+  }
 
   @override
   Future<String> bookDirectory(String bookId) async {

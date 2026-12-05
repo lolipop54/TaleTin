@@ -7,8 +7,10 @@ import '../../../../core/diagnostics/reader_turn_state_diagnostics.dart';
 
 import 'turn_trace.dart';
 import 'desktop_reading_input.dart';
+import 'desktop_wheel_steps.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/di/statistics_providers.dart';
@@ -20,6 +22,7 @@ import '../view_models/automatic_reading.dart';
 import '../view_models/reader_view_model.dart';
 import '../view_models/reader_source_change.dart';
 import '../view_models/reader_session_view_model.dart';
+import '../view_models/reading_shortcuts.dart';
 import '../../../../domain/models/locator.dart';
 import '../../../../core/diagnostics/reader_recovery_diagnostics.dart';
 
@@ -30,16 +33,18 @@ class ReadingStatisticsScope extends ConsumerStatefulWidget {
     required this.bookId,
     required this.ready,
     required this.child,
-    this.onVolumeTurn,
+    this.onTurn,
     this.desktopScrolling,
     this.onDesktopScroll,
     this.onDesktopZoom,
+    this.onDesktopShortcut,
     this.wheelReadyDetails,
   });
-  final Future<void> Function(bool forward)? onVolumeTurn;
+  final Future<void> Function(bool forward, {required bool allowRapid})? onTurn;
   final bool? desktopScrolling;
   final Future<void> Function(double delta)? onDesktopScroll;
   final void Function(double delta, Offset position)? onDesktopZoom;
+  final ValueChanged<ReadingShortcutAction>? onDesktopShortcut;
   final String bookId;
   final Map<String, Object?> Function()? wheelReadyDetails;
   final bool Function() ready;
@@ -60,7 +65,12 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
   Object? shownError;
   late final ReadingWindow window;
   final awakeOwner = Object();
-  bool _awake = false, _keys = false, _turning = false;
+  bool _awake = false, _keys = false;
+  int _activeTurns = 0;
+  bool get _turning => _activeTurns != 0;
+  final _wheelSteps = DesktopWheelSteps(
+    Platform.isWindows ? readWindowsWheelStepPixels : () => null,
+  );
   (bool, bool)? _bars;
   Locator? _backgroundAnchor;
   final _recoveryChecks = <Timer>[];
@@ -146,7 +156,7 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
       sync(interaction: true);
       if (!_keys) return;
       await _runTurn(
-        () => widget.onVolumeTurn?.call(call.arguments == true),
+        () => widget.onTurn?.call(call.arguments == true, allowRapid: false),
         '音量键翻页失败',
       );
     });
@@ -205,22 +215,29 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
     });
   }
 
-  bool get _readingUncovered {
+  bool get _readingSurfaceUncovered {
     final reader = ref.read(readerProvider);
     return !ref.read(readerSourceChangeProvider(widget.bookId)) &&
         currentRoute &&
-        widget.ready() &&
         !reader.controlsVisible &&
         reader.panel == ReaderPanel.none &&
         reader.note == null &&
         reader.selection == null;
   }
 
+  bool get _readingUncovered => _readingSurfaceUncovered && widget.ready();
+
   bool get _readingVisible => foreground && _readingUncovered;
 
   // 桌面点击、滚轮和按键都由系统送到当前窗口；Flutter 的焦点状态可能迟到。
   // 统计和 Android 音量键仍使用前台状态，桌面主动操作只检查正文是否可用。
   bool get _desktopInputEnabled => _readingUncovered && !window.exiting.value;
+
+  // 自动翻页准备下一页时，正文暂时不接收移动，停止自动阅读仍应可用。
+  bool get _canStopAutomatic =>
+      _readingSurfaceUncovered &&
+      !window.exiting.value &&
+      ref.read(automaticReadingProvider(widget.bookId)).running;
 
   Map<String, Object?> _wheelState() {
     final session = ref.read(readerSessionProvider(widget.bookId)).value;
@@ -247,7 +264,7 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
     Future<void>? Function() action,
     String operation,
   ) async {
-    _turning = true;
+    _activeTurns++;
     try {
       await action();
     } catch (error, stack) {
@@ -259,12 +276,15 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
       AppErrors.report(error, stack, operation: operation, notify: mounted);
       if (mounted) ref.read(readerProvider.notifier).showNotice('翻页失败，请重试');
     } finally {
-      _turning = false;
+      _activeTurns--;
     }
   }
 
-  void _desktopMove(Future<void>? Function() action) {
-    if (_turning || !_desktopInputEnabled) {
+  void _desktopMove(
+    Future<void>? Function() action, {
+    bool allowRapid = false,
+  }) {
+    if ((_turning && !allowRapid) || !_desktopInputEnabled) {
       if (ReaderTurnStateDiagnostics.tracingWheel) {
         ReaderTurnStateDiagnostics.record('wheel.rejected', {
           'blockReason': _turning ? 'turnInProgress' : 'inputDisabled',
@@ -283,6 +303,20 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
     }
   }
 
+  void _desktopPageStep(bool forward) => _desktopMove(
+    () => widget.onTurn?.call(forward, allowRapid: true),
+    allowRapid: true,
+  );
+
+  void _desktopPageWheel(PointerScrollEvent event) {
+    final forward = _wheelSteps.add(
+      delta: event.scrollDelta.dy,
+      timeStamp: event.timeStamp,
+      pixelRatio: View.of(context).devicePixelRatio,
+    );
+    if (forward != null) _desktopPageStep(forward);
+  }
+
   void sync({bool interaction = false}) {
     if (!mounted) return;
     final reader = ref.read(readerProvider);
@@ -292,6 +326,7 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
       traceTurn('load first-readable us=${_opening.elapsedMicroseconds}');
     }
     final visible = _readingVisible;
+    if (!visible) _wheelSteps.reset();
     final controls = ref.read(readingControlsProvider).value;
     // 锁屏、切后台和阅读内弹层都保留系统栏设置。若失去前台时显示系统栏，
     // 回来再隐藏，正文会按临时高度重排，页首反复取整就会退到前一页。
@@ -314,7 +349,7 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
         !window.exiting.value &&
         controls?.keepAwake == true;
     final keys =
-        visible && controls?.volumeKeys == true && widget.onVolumeTurn != null;
+        visible && controls?.volumeKeys == true && widget.onTurn != null;
     if (awake != _awake) {
       _awake = awake;
       unawaited(window.keepAwake(awakeOwner, awake));
@@ -376,8 +411,14 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
               ? readWindowsWheelModifier
               : null,
           enabled: () => _desktopInputEnabled,
-          onTurn: (forward) =>
-              _desktopMove(() => widget.onVolumeTurn?.call(forward)),
+          readShortcuts: () => ref.read(readingShortcutsProvider),
+          onShortcut: widget.onDesktopShortcut,
+          canStopAutomatic: () => _canStopAutomatic,
+          onTurn: (forward) => _desktopMove(
+            () => widget.onTurn?.call(forward, allowRapid: false),
+          ),
+          onPageKey: _desktopPageStep,
+          onPageWheel: _desktopPageWheel,
           onScroll: (delta) =>
               _desktopMove(() => widget.onDesktopScroll?.call(delta)),
           onZoom: (delta, position) {
@@ -390,6 +431,14 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
         null => widget.child,
       },
     );
+  }
+
+  @override
+  void didUpdateWidget(ReadingStatisticsScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.desktopScrolling != widget.desktopScrolling) {
+      _wheelSteps.reset();
+    }
   }
 
   @override

@@ -1,5 +1,12 @@
 import 'dart:async';
+
+import '../../../../core/io/remote_picture.dart';
+import 'remote_picture_view.dart';
+
 import 'dart:io';
+
+import '../../../../data/services/book_remote_pictures.dart';
+
 import 'dart:ui' as ui;
 import 'dart:math' as math;
 
@@ -25,6 +32,9 @@ import 'book_raster_size.dart';
 class ScrollResources extends ChangeNotifier {
   ScrollResources(
     this.resolve, {
+    this.bookId,
+    this.pictures,
+    this.contentVersion,
     this.formulaColor,
     this.readingTheme,
     this.pixelRatio,
@@ -40,6 +50,10 @@ class ScrollResources extends ChangeNotifier {
   int get backdropRevision => _backdropRevision;
   final Color Function()? formulaColor;
   final String Function(String) resolve;
+  final String? bookId;
+  final BookRemotePictures Function()? pictures;
+  File? cachedPicture(String key) => pictures?.call().cachedFile(key);
+  final int Function()? contentVersion;
   final _held = <String, _ScrollImage>{};
   String _key(String path) => path.startsWith(MathTypesetting.resourcePrefix)
       ? '$path|c${formulaColor?.call().toARGB32()}'
@@ -87,7 +101,12 @@ class ScrollResources extends ChangeNotifier {
         i,
   ];
 
-  Set<String> pathsNear(ScrollChapter chapter, double y, double viewport) {
+  Set<String> pathsNear(
+    ScrollChapter chapter,
+    double y,
+    double viewport, {
+    bool includeMissing = false,
+  }) {
     if (y - 600 > chapter.height || y + viewport + 1200 < 0) return const {};
     final indices = _indices(chapter);
     // 找到离屏幕最近的第一格。章尾快滑时也只查看附近的配图、背景和表格。
@@ -106,6 +125,11 @@ class ScrollResources extends ChangeNotifier {
       if (chapter.starts[index] > y + viewport + 1200) break;
       final cell = chapter.cells[index];
       paths.addAll(_cellPaths[cell] ??= _pathsIn(cell));
+    }
+    if (!includeMissing) {
+      paths.removeWhere(
+        (path) => RemotePicture.isResource(path) && cachedPicture(path) == null,
+      );
     }
     return paths;
   }
@@ -168,8 +192,7 @@ class ScrollResources extends ChangeNotifier {
   }
 
   final _paperAspects = <String, Future<double?>>{};
-  Future<double?> fullWidthPaperHeight(String path, double contentWidth) async {
-    final width = paperSize?.call().width ?? contentWidth;
+  Future<double?> fullWidthPaperHeight(String path, double width) async {
     final pending = _paperAspects.putIfAbsent(
       path,
       () => paperImageAspect(File(resolve(path))),
@@ -182,13 +205,24 @@ class ScrollResources extends ChangeNotifier {
 
   Future<void> warm(ScrollChapter chapter, double y, double viewport) async {
     final jobs = <Future<void>>[];
-    final paths = pathsNear(chapter, y, viewport);
+    final paths = pathsNear(chapter, y, viewport, includeMissing: true);
+    if (paths.any(RemotePicture.isResource)) {
+      await pictures?.call().prepareNearby(paths);
+      if (_disposed) return;
+      paths.removeWhere(
+        (path) => RemotePicture.isResource(path) && cachedPicture(path) == null,
+      );
+    }
+    if (_disposed) return;
     if (paths.isEmpty) return;
     final geometry = _chapterImages[chapter] ??= _geometry(chapter);
     final ratio = pixelRatio?.call() ?? 1;
     final backgroundSize = Size(geometry.width, viewport) * ratio;
-    final paper = paperSize?.call() ?? Size(geometry.width, viewport);
     final options = chapter.options;
+    final paper = Size(
+      options?.paperWidth ?? geometry.width,
+      paperSize?.call().height ?? viewport,
+    );
     final root = options == null
         ? null
         : chapterBackground(chapter.content, options)?.backgroundImage;
@@ -197,7 +231,11 @@ class ScrollResources extends ChangeNotifier {
       // 新窗口准备和旧窗口滚动会重叠，等待中的图片不能被旧窗口释放。
       final key = _key(path);
       _pins.update(key, (n) => n + 1, ifAbsent: () => 1);
-      final image = _held.putIfAbsent(key, () => _ScrollImage());
+      final file = RemotePicture.isResource(path) ? cachedPicture(path) : null;
+      if (_held[key] case final held? when !identical(held.file, file)) {
+        _held.remove(key)?.dispose();
+      }
+      final image = _held.putIfAbsent(key, () => _ScrollImage(file));
       jobs.add(
         (() async {
           final blockBackground = geometry.backgrounds.contains(path);
@@ -275,7 +313,9 @@ class ScrollResources extends ChangeNotifier {
   }) async {
     final watch = readerPerformanceEnabled ? (Stopwatch()..start()) : null;
     try {
-      final file = File(resolve(path));
+      final remote = RemotePicture.isResource(path);
+      final file = remote ? cachedPicture(path) : File(resolve(path));
+      if (file == null) return;
       if (path.toLowerCase().endsWith('.svg')) {
         target.picture = await loadBookSvg(
           file,
@@ -290,7 +330,9 @@ class ScrollResources extends ChangeNotifier {
         }
       } else {
         final done = Completer<ImageInfo?>();
-        final provider = bookRasterProvider(file, rasterSize, cover: cover);
+        final provider = remote
+            ? cachedPictureProvider(file, rasterSize)
+            : bookRasterProvider(file, rasterSize, cover: cover);
         final stream = provider.resolve(ImageConfiguration.empty);
         late final ImageStreamListener listener;
         listener = ImageStreamListener(
@@ -348,6 +390,18 @@ class ScrollResources extends ChangeNotifier {
     String? alt, [
     BookImageFit? fit,
   ]) {
+    if (bookId != null && RemotePicture.isResource(path)) {
+      return RemotePictureView(
+        bookId!,
+        contentVersion!(),
+        path,
+        color,
+        preparedFrame: (file) {
+          final held = _visible(path);
+          return identical(held?.file, file) ? held?.image?.image : null;
+        },
+      );
+    }
     final rect = fit?.destination(Offset.zero & size);
     final picture = SizedBox(
       width: rect?.width ?? size.width,
@@ -439,6 +493,8 @@ class ScrollResources extends ChangeNotifier {
 }
 
 class _ScrollImage {
+  _ScrollImage(this.file);
+  final File? file;
   bool loaded = false;
   ImageInfo? image;
   PictureInfo? picture;

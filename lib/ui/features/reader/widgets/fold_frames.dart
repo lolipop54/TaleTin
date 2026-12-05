@@ -8,6 +8,7 @@ import 'spread_fold.dart';
 import 'page_fold.dart';
 import 'page_ink.dart';
 import 'page_curl_texture.dart';
+import 'ink_wash_reveal.dart';
 import 'prepared_page.dart';
 import 'prepared_page_cache.dart';
 import 'page_raster_cache.dart';
@@ -17,11 +18,16 @@ import '../../../../core/diagnostics/reader_work_trace.dart';
 /// 一次手势冻结两页，动画结束或取消后统一释放。
 class FoldFrames {
   FoldFrames(PreparedPage current, PreparedPage target, [this._rasterCache])
-    : footerTarget = null, _current = current,
+    : footerTarget = null,
+      _current = current,
       _target = target,
+      spreadPaper = false,
       bookEdges = current.page.information?.bookEdges ?? false,
       paper = current.page.theme.background,
-      backgroundImage = current.backgroundImage;
+      backgroundImage = current.backgroundImage {
+    current.freezeRemotePictures();
+    target.freezeRemotePictures();
+  }
   FoldFrames.spread(
     ui.Image current,
     ui.Image target,
@@ -31,12 +37,30 @@ class FoldFrames {
     this.backgroundImage,
     this.footerTarget,
     bool edges = false,
+    bool keepCurrentEdges = false,
   }) : bookEdges = false,
+       spreadPaper = true,
        _current = null,
        _target = null,
        _rasterCache = null,
-       spread = SpreadFold(current, target, size, backward, edges: edges);
+       spread = SpreadFold(current, target, size, backward, edges: edges,
+           keepCurrentEdges: keepCurrentEdges);
   SpreadFold? spread;
+  // PDF 原页和双页都能直接交付整幅画面，不需要重新排正文。
+  FoldFrames.inkWash({
+    required this.paper,
+    this.bookEdges = false,
+    this.spreadPaper = false,
+    this.footerTarget,
+    InkWashPaper? texture,
+    ui.Picture? drawing,
+  }) : assert((texture == null) != (drawing == null)),
+       _inkWashPaper = texture,
+       _inkWashTarget = drawing,
+       backgroundImage = null,
+       _current = null,
+       _target = null,
+       _rasterCache = null;
   final SpreadPageRef? footerTarget;
   SpreadPageRef? get numberedTarget {
     final page = _target?.page;
@@ -50,6 +74,7 @@ class FoldFrames {
   final Color paper;
   final ui.Image? backgroundImage;
   final bool bookEdges;
+  final bool spreadPaper;
   final PageRasterCache? _rasterCache;
   ui.Image? _underImage;
   PageCurlTexture? _curlTexture;
@@ -64,6 +89,8 @@ class FoldFrames {
     required this.paper,
     this.backgroundImage,
     this.bookEdges = false,
+    this.spreadPaper = false,
+    bool keepCurrentEdges = false,
     this.footerTarget,
   }) : _current = null,
        _target = null,
@@ -71,7 +98,8 @@ class FoldFrames {
     _turningImage = backward ? target : current;
     _underImage = backward ? current : target;
     final recorder = ui.PictureRecorder();
-    Canvas(recorder).drawImageRect(
+    final canvas = Canvas(recorder);
+    canvas.drawImageRect(
       _underImage!,
       Rect.fromLTWH(
         0,
@@ -82,13 +110,17 @@ class FoldFrames {
       Offset.zero & size,
       _imagePaint,
     );
+    if (keepCurrentEdges && bookEdges && !backward) {
+      _copyCurrentEdges(canvas, current, size);
+    }
     _underPicture = recorder.endRecording();
   }
   ui.Image? _turningImage;
   ui.Image? _leafImage;
   ui.Image get turningImage => _leafImage ?? _turningImage!;
-  Size leafSize(Size size) =>
-      Size(size.width - (bookEdges ? bookEdgeWidth : 0), size.height);
+  Rect paperBounds(Size size) =>
+      readingPaperBounds(size, edges: bookEdges, spread: spreadPaper);
+  Size leafSize(Size size) => paperBounds(size).size;
   double coverLeft(Size size, double offset, bool backward) {
     final width = leafSize(size).width;
     final shift = offset * width / size.width;
@@ -97,8 +129,53 @@ class FoldFrames {
 
   ui.Picture? _underPicture;
   ui.Picture? _slideCurrent, _slideTarget;
+  ui.Picture? _inkWashTarget;
+  InkWashPaper? _inkWashPaper;
+  InkWashPaper? get inkWashPaper => _inkWashPaper;
   bool get hasPreparedSlide => _slideTarget != null;
   final _imagePaint = Paint()..filterQuality = FilterQuality.low;
+
+  ui.Picture _recordFlatPage(PreparedPage page, Size size, double ratio) {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final image = _rasterCache?.find(page, size, ratio);
+    if (image == null) {
+      page.paint(canvas, size);
+    } else {
+      canvas.drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        Offset.zero & size,
+        _imagePaint,
+      );
+      image.dispose();
+    }
+    return recorder.endRecording();
+  }
+
+  void prepareInkWash(Size size, double ratio) {
+    if (_inkWashPaper != null || _inkWashTarget != null) return;
+    final width = (size.width * ratio).ceil();
+    final height = (size.height * ratio).ceil();
+    // 两张图和仿真取同一整页尺寸，包含纸面留白、书边和页眉页脚的固定内容。
+    if (canRasterInkWash(size, ratio, paper)) {
+      _inkWashPaper = InkWashPaper(
+        _rasterizePage(current, size, ratio, width, height),
+        _rasterizePage(target, size, ratio, width, height),
+        paper,
+      );
+    } else {
+      _inkWashTarget = _recordFlatPage(target, size, ratio);
+    }
+  }
+
+  void paintInkWashTarget(Canvas canvas) => canvas.drawPicture(_inkWashTarget!);
+
+  static bool canRasterInkWash(Size size, double ratio, Color paper) =>
+      InkWashPaper.isReady &&
+      paper.a == 1 &&
+      (size.width * ratio).ceil() * (size.height * ratio).ceil() * 4 <=
+          PageRasterCache.maxPageBytes;
 
   /// 图文页平移时两页都要露出。在第一次拖动也只录一遍绘制指令，
   /// 空闲时已画成整页图则直接取图，不为手势另外等待一次光栅化。
@@ -107,25 +184,8 @@ class FoldFrames {
         (!current.hasBookImages && !target.hasBookImages)) {
       return;
     }
-    ui.Picture record(PreparedPage page) {
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      final image = _rasterCache.find(page, size, ratio);
-      if (image == null) {
-        page.paint(canvas, size);
-      } else {
-        canvas.drawImageRect(
-          image,
-          Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-          Offset.zero & size,
-          _imagePaint,
-        );
-        image.dispose();
-      }
-      return recorder.endRecording();
-    }
-    _slideCurrent = record(current);
-    _slideTarget = record(target);
+    _slideCurrent = _recordFlatPage(current, size, ratio);
+    _slideTarget = _recordFlatPage(target, size, ratio);
   }
 
   /// 每次手势只生成一次；按屏幕像素密度缓存，卷曲时不重复绘制字形。
@@ -143,25 +203,9 @@ class FoldFrames {
     }
     final width = (size.width * pixelRatio).ceil();
     final height = (size.height * pixelRatio).ceil();
-    ui.Image rasterize(PreparedPage page) {
-      final cached = _rasterCache?.find(page, size, pixelRatio);
-      if (cached != null) return cached;
-      final trace = ReaderWorkTrace.start('page.raster_image_sync', {
-        'width': width,
-        'height': height,
-      });
-      final recorder = ui.PictureRecorder();
-      page.paint(Canvas(recorder)..scale(pixelRatio), size);
-      final picture = recorder.endRecording();
-      try {
-        return picture.toImageSync(width, height);
-      } finally {
-        picture.dispose();
-        trace?.finish();
-      }
-    }
-
-    _turningImage = rasterize(backward ? target : current);
+    _turningImage = _rasterizePage(
+      backward ? target : current, size, pixelRatio, width, height,
+    );
     final under = backward ? current : target;
     final underRecorder = ui.PictureRecorder();
     final underCanvas = Canvas(underRecorder);
@@ -176,7 +220,8 @@ class FoldFrames {
         width * height * 4 <= PageRasterCache.maxPageBytes &&
         width * height * 4 <=
             (_rasterCache?.budgetBytes ?? PageRasterCache.defaultBudgetBytes))) {
-      final image = _underImage = readyUnder ?? rasterize(under);
+      final image = _underImage = readyUnder ??
+          _rasterizePage(under, size, pixelRatio, width, height);
       underCanvas.drawImageRect(
         image,
         Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
@@ -191,8 +236,49 @@ class FoldFrames {
     } else {
       under.paint(underCanvas, size);
     }
+    if (bookEdges && !backward && current.page.cssBackground != target.page.cssBackground) {
+      _copyCurrentEdges(underCanvas, _turningImage!, size);
+    }
     _underPicture = underRecorder.endRecording();
     if (curl && _curlTexture == null) _prepareLeaf(size);
+  }
+
+  /// 覆盖和仿真只翻最上面的纸。准备底页时把当前书边的窄条留在原位，
+  /// 取消时不会闪出下一章的纸纹；整段动画复用已记录的结果。
+  void _copyCurrentEdges(Canvas canvas, ui.Image image, Size size) {
+    final leaf = paperBounds(size);
+    void strip(double left, double right) {
+      if (right <= left) return;
+      final scale = image.width / size.width;
+      canvas.drawImageRect(image, Rect.fromLTRB(left * scale, 0, right * scale,
+        image.height.toDouble()), Rect.fromLTRB(left, 0, right, size.height), _imagePaint);
+    }
+    strip(0, leaf.left);
+    strip(leaf.right, size.width);
+  }
+
+  ui.Image _rasterizePage(
+    PreparedPage page,
+    Size size,
+    double ratio,
+    int width,
+    int height,
+  ) {
+    final cached = _rasterCache?.find(page, size, ratio);
+    if (cached != null) return cached;
+    final trace = ReaderWorkTrace.start('page.raster_image_sync', {
+      'width': width,
+      'height': height,
+    });
+    final recorder = ui.PictureRecorder();
+    page.paint(Canvas(recorder)..scale(ratio), size);
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(width, height);
+    } finally {
+      picture.dispose();
+      trace?.finish();
+    }
   }
 
   void _prepareLeaf(Size size) {
@@ -209,7 +295,7 @@ class FoldFrames {
   void paintTurning(Canvas canvas, Size size) {
     final image = _turningImage!;
     canvas.save();
-    canvas.clipRect(Offset.zero & leafSize(size));
+    canvas.clipRect(paperBounds(size), doAntiAlias: false);
     canvas.drawImageRect(
       image,
       Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
@@ -249,6 +335,8 @@ class FoldFrames {
     _curlTexture?.dispose();
     _slideCurrent?.dispose();
     _slideTarget?.dispose();
+    _inkWashTarget?.dispose();
+    _inkWashPaper?.dispose();
     spread?.dispose();
     _leafImage?.dispose();
     _turningImage?.dispose();
@@ -284,11 +372,15 @@ class FlatFramePage extends CustomPainter {
       final image = (next == backward
           ? frames._turningImage
           : frames._underImage)!;
+      final bounds = frames.preparedCurrent == null
+          ? Offset.zero & size
+          : frames.paperBounds(size);
       paintReadingBackground(
         canvas,
-        size,
+        bounds.size,
         frames.paper,
         frames.backgroundImage,
+        origin: bounds.topLeft,
       );
       canvas.drawImageRect(
         image,
@@ -376,11 +468,15 @@ class SlideFramesPainter extends CustomPainter {
         canvas.save();
         canvas.translate(x, 0);
         canvas.clipRect(Offset.zero & size, doAntiAlias: false);
+        final bounds = frames.preparedCurrent == null
+            ? Offset.zero & size
+            : frames.paperBounds(size);
         paintReadingBackground(
           canvas,
-          size,
+          bounds.size,
           frames.paper,
           frames.backgroundImage,
+          origin: bounds.topLeft,
         );
       }
       canvas.drawImageRect(
@@ -424,9 +520,9 @@ class CoverFramesPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     // 页叠不参与覆盖动画，位移和投影都以顶层纸面宽度计算。
-    final leaf = frames.leafSize(size);
+    final leaf = frames.paperBounds(size);
     final left = frames.coverLeft(size, offset, backward);
-    final right = left + leaf.width;
+    final right = left + leaf.right;
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     canvas.save();
@@ -437,8 +533,8 @@ class CoverFramesPainter extends CustomPainter {
     }
     frames.paintUnder(canvas);
     canvas.restore();
-    canvas.clipRect(Offset.zero & leaf);
-    if (right > 0 && right < leaf.width) {
+    canvas.clipRect(leaf, doAntiAlias: false);
+    if (right > leaf.left && right < leaf.right) {
       final shadow = Rect.fromLTWH(right, 0, 10, size.height);
       canvas.drawRect(
         shadow,

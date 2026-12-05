@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../../../app/router/main_pages_ready.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_button.dart';
+import '../../../core/widgets/gt_icon.dart';
 import '../../../core/widgets/gt_scroll_input_scope.dart';
 import '../../../core/widgets/touch_frame_sampling.dart';
 
@@ -108,24 +109,31 @@ class _ShelfScrollToTopState extends State<ShelfScrollToTop> {
         ),
         Positioned(
           right: GtSpacing.s4,
+          // 与列表末尾共用 Scaffold 提供的底栏实际高度，含系统安全区。
           bottom: MediaQuery.paddingOf(context).bottom + GtSpacing.s4,
           child: ValueListenableBuilder<bool>(
             valueListenable: _visible,
             builder: (_, visible, child) =>
                 visible ? child! : const SizedBox.shrink(),
-            child: GtButton.icon(
-              key: const ValueKey('shelf-back-to-top'),
-              onPressed: _returnToTop,
-              style: ButtonStyle(
-                minimumSize: const WidgetStatePropertyAll(Size.square(48)),
-                shape: const WidgetStatePropertyAll(CircleBorder()),
-                backgroundColor: WidgetStatePropertyAll(colors.actionPrimary),
-              ),
-              icon: Icon(
-                Icons.arrow_upward_rounded,
-                semanticLabel: '回到顶部',
-                size: 23,
-                color: colors.onPrimary,
+            child: Material(
+              color: colors.onPrimary,
+              shape: const CircleBorder(),
+              elevation: 4,
+              child: GtButton.icon(
+                key: const ValueKey('shelf-back-to-top'),
+                onPressed: _returnToTop,
+                style: const ButtonStyle(
+                  minimumSize: WidgetStatePropertyAll(Size.square(48)),
+                  shape: WidgetStatePropertyAll(CircleBorder()),
+                ),
+                icon: Semantics(
+                  label: '回到顶部',
+                  child: GtIcon(
+                    GtIcons.arrowUp,
+                    size: 23,
+                    color: colors.actionPrimary,
+                  ),
+                ),
               ),
             ),
           ),

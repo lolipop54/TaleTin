@@ -623,6 +623,9 @@ extension _TextBlockMeasurement on BlockMeasurer {
         !rtl &&
         !_needsLogicalLineStart.hasMatch(display.text);
     final lines = <MeasuredLine>[];
+    final compensatePunctuation =
+        !justify && _canCompensatePunctuation(block.kind);
+    var hasPunctuationCompensation = false;
     var total = 0.0;
     for (var i = 0; i < metrics.length; i++) {
       final height = cssLineHeight ?? metrics[i].height;
@@ -638,22 +641,53 @@ extension _TextBlockMeasurement on BlockMeasurer {
               simpleLtr: simpleLtr,
             );
       final end = display.sourceOffset(displayEnd);
+      final metric = metrics[i];
+      final hyphenated =
+          i < metrics.length - 1 &&
+          displayEnd > 0 &&
+          display.text.codeUnitAt(displayEnd - 1) == 0x00ad &&
+          display.insertions.contains(displayEnd - 1);
+      var punctuationTargetWidth =
+          compensatePunctuation && !metric.hardBreak && !hyphenated
+          ? _punctuationWrapWidth(
+              text: text,
+              runs: runs,
+              styles: styles,
+              from: start,
+              end: end,
+              limit: text.length,
+              prefixLength: prefix.length,
+              naturalWidth: metric.width,
+              available: width,
+              rtl: rtl,
+            )
+          : null;
+      // 单字行没有可分摊的字间距。保留原宽度，避免居中或右对齐仅改变起点。
+      if (punctuationTargetWidth != null &&
+          text
+                  .substring(math.max(start, prefix.length), end)
+                  .trimRight()
+                  .characters
+                  .take(2)
+                  .length <
+              2) {
+        punctuationTargetWidth = null;
+      }
+      hasPunctuationCompensation |= punctuationTargetWidth != null;
       lines.add(
         MeasuredLine(
           start: start,
           end: end,
           height: height,
-          width: metrics[i].width,
-          hyphenated:
-              i < metrics.length - 1 &&
-              displayEnd > 0 &&
-              display.text.codeUnitAt(displayEnd - 1) == 0x00ad &&
-              display.insertions.contains(displayEnd - 1),
-          hardBreak: metrics[i].hardBreak,
+          width: metric.width,
+          punctuationTargetWidth: punctuationTargetWidth,
+          hyphenated: hyphenated,
+          hardBreak: metric.hardBreak,
         ),
       );
     }
-    if (ink != null &&
+    if (!hasPunctuationCompensation &&
+        ink != null &&
         pending != null &&
         (lines.length == 1 ||
             !justify && align != 'center' && align != 'right')) {
@@ -716,79 +750,6 @@ extension _TextBlockMeasurement on BlockMeasurer {
                 ? TextLeadingDistribution.even
                 : text.leadingDistribution,
           );
-  }
-
-  ///
-  /// 列表项左侧的标记文字：有序列表用序号，无序列表用符号。
-  ///
-  /// 书里给了 `list-style-type`／`list-style` 就按书里的来（`none` 不画标记），
-  /// 没写时按父级是 `<ol>` 还是 `<ul>` 决定数字或圆点。
-  TextStyle _textRunStyle(
-    ContentBlock block,
-    ResolvedBlockStyle style,
-    TextRun run, {
-    int? styleLevel,
-    bool useAuthorHeight = false,
-    List<Shadow>? textShadow,
-  }) {
-    List<String>? fontFamilies(TextRun run) =>
-        !options.settings.useBookFontsInSimplified
-        ? null
-        : styleTable?[run.styleId ?? 0].text.fontFamilies ??
-              style.computed.text.fontFamilies;
-    final language =
-        styleTable?[run.styleId ?? 0].text.language ??
-        style.computed.text.language;
-    return _styles.putIfAbsent(
-      (
-        style.computed.text,
-        language,
-        flatNest || useAuthorHeight
-            ? (styleTable?[run.styleId ?? 0].text.lineHeight)
-            : null,
-        fontFamilies(run),
-        block.kind,
-        styleLevel ?? block.level,
-        run.bold,
-        run.italic,
-        styleTable?[run.styleId ?? 0].text.fontWeight != null,
-        run.isScript ? (run.superscript ? 1 : 2) : 0,
-        run.color ?? 0,
-        styleTable?[run.styleId ?? 0].text.decoration,
-        run.sizeScale,
-        _runStyleOf(run).hasFontSize,
-        textShadow == null ? 0 : 1,
-        // 0 无、1 下划线、2 删除线、3 两者都有
-        (run.underline ? 1 : 0) | (run.strike ? 2 : 0),
-      ),
-      () => _specifiedLineHeight(
-        options.publicationFonts
-            .apply(
-              options.textStyleFor(
-                block.kind,
-                level: styleLevel ?? block.level,
-                bold: run.bold,
-                italic: run.italic,
-                hasFontWeight:
-                    styleTable?[run.styleId ?? 0].text.fontWeight != null,
-                script: run.isScript ? (run.superscript ? 1 : 2) : 0,
-                color: run.color == null ? null : Color(run.color!),
-                sizeScale: run.sizeScale,
-                hasFontSize: _runStyleOf(run).hasFontSize,
-                shadows: textShadow,
-                underline: run.underline,
-                strike: run.strike,
-                bookDecoration: styleTable?[run.styleId ?? 0].text.decoration,
-                letterSpacing: style.letterSpacing,
-                wordSpacing: style.wordSpacing,
-              ),
-              fontFamilies(run),
-            )
-            .copyWith(locale: bookLocale(language)),
-        styleTable?[run.styleId ?? 0].text.lineHeight,
-        useAuthorHeight: flatNest || useAuthorHeight,
-      ),
-    );
   }
 }
 

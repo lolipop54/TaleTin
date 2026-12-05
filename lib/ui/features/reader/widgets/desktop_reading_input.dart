@@ -6,6 +6,8 @@ import 'package:flutter/widgets.dart';
 
 import '../../../../platform/channels/windows_wheel_modifier.dart';
 import '../../../../core/diagnostics/reader_turn_state_diagnostics.dart';
+import '../view_models/reading_shortcuts.dart';
+import 'reader_desktop_region.dart';
 
 /// 只处理正文的输入，让面板、弹窗和输入框继续使用自己的键鼠操作。
 class DesktopReadingInput extends StatelessWidget {
@@ -14,19 +16,35 @@ class DesktopReadingInput extends StatelessWidget {
     required this.scrolling,
     required this.enabled,
     required this.onTurn,
+    this.onPageKey,
+    this.onPageWheel,
     required this.onScroll,
     this.onZoom,
     this.readWheelModifier,
+    this.readShortcuts,
+    this.onShortcut,
+    this.canStopAutomatic,
     required this.child,
   });
 
   final bool scrolling;
   final bool Function() enabled;
   final ValueChanged<bool> onTurn;
+  final ValueChanged<bool>? onPageKey;
+  final ValueChanged<PointerScrollEvent>? onPageWheel;
   final ValueChanged<double> onScroll;
   final void Function(double delta, Offset position)? onZoom;
   final WheelModifier Function()? readWheelModifier;
+  final ReadingShortcuts Function()? readShortcuts;
+  final ValueChanged<ReadingShortcutAction>? onShortcut;
+  final bool Function()? canStopAutomatic;
   final Widget child;
+  static final _directionKeys = {
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+  };
 
   WheelModifier get _keyboardModifier {
     final keyboard = HardwareKeyboard.instance;
@@ -41,19 +59,39 @@ class DesktopReadingInput extends StatelessWidget {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    final forward = scrolling
-        ? LogicalKeyboardKey.arrowDown
-        : LogicalKeyboardKey.arrowRight;
-    final backward = scrolling
-        ? LogicalKeyboardKey.arrowUp
-        : LogicalKeyboardKey.arrowLeft;
-    if (event.logicalKey != forward && event.logicalKey != backward ||
-        _keyboardModifier != WheelModifier.none ||
-        !enabled()) {
+    if (event.synthesized || _keyboardModifier != WheelModifier.none) {
       return KeyEventResult.ignored;
     }
+    final action = (readShortcuts?.call() ?? ReadingShortcuts.defaults)
+        .actionFor(ReadingShortcuts.keyForEvent(event));
+    // 改键后，旧方向键不能落回 Flutter 默认的正文滚动操作。
+    if (action == null && !_directionKeys.contains(event.logicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    if (action == null) return KeyEventResult.handled;
+    final stoppingAutomatic =
+        action == ReadingShortcutAction.automatic &&
+        canStopAutomatic?.call() == true;
+    if (!stoppingAutomatic && !enabled()) return KeyEventResult.handled;
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
-      onTurn(event.logicalKey == forward);
+      switch (action) {
+        case ReadingShortcutAction.previousPage when !scrolling:
+          (onPageKey ?? onTurn)(false);
+        case ReadingShortcutAction.scrollUp when scrolling:
+          onTurn(false);
+        case ReadingShortcutAction.nextPage when !scrolling:
+          (onPageKey ?? onTurn)(true);
+        case ReadingShortcutAction.scrollDown when scrolling:
+          onTurn(true);
+        case ReadingShortcutAction.contents ||
+                ReadingShortcutAction.listening ||
+                ReadingShortcutAction.automatic ||
+                ReadingShortcutAction.exit
+            when event is KeyDownEvent:
+          onShortcut?.call(action);
+        default:
+          break;
+      }
     }
     return KeyEventResult.handled;
   }
@@ -103,6 +141,8 @@ class DesktopReadingInput extends StatelessWidget {
     } else if (modifier == WheelModifier.none) {
       if (scrolling) {
         onScroll(delta);
+      } else if (onPageWheel case final turn?) {
+        turn(event);
       } else {
         onTurn(delta > 0);
       }
@@ -111,6 +151,7 @@ class DesktopReadingInput extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Focus(
+    focusNode: DesktopReaderRegion.of(context)?.bodyFocus,
     autofocus: true,
     onKeyEvent: _onKey,
     child: Stack(

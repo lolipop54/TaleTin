@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../../app/di/app_providers.dart';
+import '../../../../app/di/remote_picture_providers.dart';
 import '../../../../domain/repositories/storage_repository.dart';
 import '../../../../data/repositories/file_storage_repository.dart';
 import '../../../../data/repositories/file_chapter_content_repository.dart';
@@ -16,6 +17,7 @@ final storageRepositoryProvider = Provider<StorageRepository>((ref) {
     supportRoot: p.dirname(ref.watch(libraryRootPathProvider)),
     cacheRoot: ref.watch(cacheRootPathProvider),
     originals: ref.watch(epubSourceRepositoryProvider),
+    clearPictureCache: ref.watch(remotePictureLibraryProvider).clearCache,
     readInstalledStorage: readInstalledStorage,
     windowsExecutablePath: Platform.isWindows
         ? Platform.resolvedExecutable

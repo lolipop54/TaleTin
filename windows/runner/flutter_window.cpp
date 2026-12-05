@@ -10,6 +10,28 @@
 
 namespace {
 constexpr UINT kSavedClose = WM_APP + 153;
+
+bool IsValidLogicalSize(const int32_t* value) {
+  return value != nullptr && *value > 0 && *value <= 32767;
+}
+
+flutter::EncodableValue EncodePlacement(
+    const std::optional<Win32Window::Placement>& placement) {
+  if (!placement) return flutter::EncodableValue();
+  using flutter::EncodableValue;
+  flutter::EncodableMap bounds;
+  const auto write_size = [&bounds](const char* width, const char* height,
+                                   const Win32Window::Size& size) {
+    bounds.emplace(EncodableValue(width), EncodableValue(static_cast<int32_t>(size.width)));
+    bounds.emplace(EncodableValue(height), EncodableValue(static_cast<int32_t>(size.height)));
+  };
+  write_size("width", "height", placement->normal);
+  if (placement->maximized) {
+    write_size("maximizedWidth", "maximizedHeight", *placement->maximized);
+  }
+  return EncodableValue(std::move(bounds));
+}
+
 LRESULT CALLBACK FilterMouseMove(HWND view, UINT message, WPARAM buttons,
                                  LPARAM position, UINT_PTR id, DWORD_PTR) {
   // Flutter captures this HWND on a client left-button down. After a title-bar
@@ -55,6 +77,28 @@ bool FlutterWindow::OnCreate() {
       if (close_pending_) PostMessage(GetHandle(), kSavedClose, 0, 0);
     } else if (call.method_name() == "cancel") {
       close_pending_ = false;
+    } else if (call.method_name() == "getPlacement") {
+      result->Success(EncodePlacement(ReadPlacement()));
+      return;
+    } else if (call.method_name() == "restorePlacement") {
+      const auto* args = std::get_if<flutter::EncodableList>(call.arguments());
+      if (args == nullptr || args->size() != 3) {
+        result->Error("invalidPlacement", "Expected width, height and maximized state");
+        return;
+      }
+      const auto* width = std::get_if<int32_t>(&(*args)[0]);
+      const auto* height = std::get_if<int32_t>(&(*args)[1]);
+      const auto* maximized = std::get_if<bool>(&(*args)[2]);
+      if (!IsValidLogicalSize(width) || !IsValidLogicalSize(height) || maximized == nullptr) {
+        result->Error("invalidPlacement", "Invalid window size or state");
+        return;
+      }
+      const Size size(static_cast<unsigned int>(*width),
+                      static_cast<unsigned int>(*height));
+      if (!RestorePlacement(size, *maximized)) {
+        result->Error("resizeFailed", "Could not restore the Windows window size");
+        return;
+      }
     } else {
       result->NotImplemented();
       return;
@@ -111,7 +155,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == WM_CLOSE && close_ready_) {
     if (!close_pending_) {
       close_pending_ = true;
-      close_channel_->InvokeMethod("save", nullptr);
+      close_channel_->InvokeMethod("save", std::make_unique<flutter::EncodableValue>(
+                                              EncodePlacement(ReadPlacement())));
     }
     return 0;
   }

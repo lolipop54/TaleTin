@@ -56,7 +56,7 @@ class ReaderSession {
   final ChapterLayout? layout;
   final int pageIndex;
 
-  /// 双列跳转保留实际点击的文字，重排时仍能找到右页中的同一句。
+  /// 双列跳转和目录固定引起的重排都保留原文字位，翻到另一页后清除。
   final Locator? spreadTarget;
 
   /// 本次排版使用的参数签名；与新的参数不一致时需要重排
@@ -306,4 +306,4 @@ class ReaderSession {
 }
 
 /// 翻页结果：用于界面给出「已是第一页 / 最后一页」的反馈。
-enum PageTurnResult { moved, atBookStart, atBookEnd }
+enum PageTurnResult { moved, atBookStart, atBookEnd, interrupted }

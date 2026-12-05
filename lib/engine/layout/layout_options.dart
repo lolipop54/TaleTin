@@ -6,6 +6,7 @@
 library;
 
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/painting.dart';
 
@@ -88,6 +89,7 @@ class LayoutOptions {
     required this.contentSize,
     required this.textScaler,
     this.paperInset = Offset.zero,
+    this.paperRightInset,
     this.paperBottomInset,
     this.insertChapterTitle = false,
     this.spreadDocumentChapters = false,
@@ -105,6 +107,7 @@ class LayoutOptions {
     settings: settings,
     contentSize: contentSize,
     paperInset: paperInset,
+    paperRightInset: paperRightInset,
     paperBottomInset: paperBottomInset,
     textScaler: textScaler,
     insertChapterTitle: insertChapterTitle,
@@ -134,6 +137,11 @@ class LayoutOptions {
 
   /// 正文原点距当前这一页纸左边、上边的距离。连续滚动只使用横向留白。
   final Offset paperInset;
+
+  /// 单页的页叠只占右侧。没有指定时，纸面仍按左右对称处理。
+  final double? paperRightInset;
+  double get rightPaperInset => paperRightInset ?? paperInset.dx;
+  double get paperWidth => contentWidth + paperInset.dx + rightPaperInset;
 
   /// 上、下信息栏可独立隐藏。未提供下边距时纸面按上下对称处理。
   final double? paperBottomInset;
@@ -253,7 +261,13 @@ class LayoutOptions {
   /// 117：定宽章题在窄栏内重排，文字与边框共用适配后的宽度。
   /// 118：超宽表格按所在栏重新分配列宽，满版章题在正文区内断行。
   /// 119：标题内的块级题花独占一行；显式贴边的章首横图可后接章号。
-  static const int engineVersion = 119;
+  /// 120：标题基准字重随正文提高一档，旧测量结果需要重新排页。
+  /// 121：标题基准字重改为正文加 200。
+  /// 122：原书明确指定常规字重的标题参与分页时跟随正文。
+  /// 123：合并块级排版时保留只有公式的行，重新生成排版及点击数据。
+  /// 124：保留书内对齐的正文处理标点避头尾后的字距补偿。
+  /// 125：避头尾补偿使用这一行的完整可用宽度。
+  static const int engineVersion = 125;
 
   double get contentWidth => contentSize.width;
 
@@ -317,7 +331,8 @@ class LayoutOptions {
     int? level,
     bool bold = false,
     bool italic = false,
-    bool hasFontWeight = false,
+    int? headingEmphasis,
+    bool headingUsesBodyWeight = false,
     int script = 0,
     Color? color,
     double sizeScale = 1,
@@ -333,7 +348,9 @@ class LayoutOptions {
   }) {
     final base = settings.fontSize.toDouble();
     final family = settings.fontFamily;
-    final weight = FontWeight.values[settings.fontWeight ~/ 100 - 1];
+    final weightStep = settings.fontWeight ~/ 100;
+    final weight = FontWeight.values[weightStep - 1];
+    final headingWeightIndex = weightStep + 1;
     final explicitScale = hasFontSize || sizeScale != 1;
     final style = switch (kind) {
       BlockKind.heading => TextStyle(
@@ -344,11 +361,17 @@ class LayoutOptions {
         fontSize: explicitScale
             ? (base * sizeScale).clamp(8.0, double.infinity)
             : base + headingSizeDelta(level),
-        fontWeight: hasFontWeight
-            ? (bold && settings.fontWeight < 600 ? FontWeight.w600 : weight)
-            : settings.fontWeight == 700
-            ? FontWeight.w700
-            : FontWeight.w600,
+        fontWeight: headingUsesBodyWeight
+            ? weight
+            : FontWeight.values[math.min(
+                8,
+                headingEmphasis == null
+                    ? headingWeightIndex
+                    : math.max(
+                        headingWeightIndex + 1,
+                        headingEmphasis ~/ 100 - 1,
+                      ),
+              )],
         height: _headingLineHeight,
         fontFamily: family,
       ),
@@ -384,7 +407,7 @@ class LayoutOptions {
     };
     var result = style;
     // 粗体、斜体也适用于代码和图注，不能只在普通正文分支生效。
-    if (bold && settings.fontWeight < 600) {
+    if (kind != BlockKind.heading && bold && settings.fontWeight < 600) {
       result = result.copyWith(fontWeight: FontWeight.w600);
     }
     if (italic) result = result.copyWith(fontStyle: FontStyle.italic);
@@ -464,7 +487,7 @@ class LayoutOptions {
     readingGeometrySignature,
     // 旧版 Windows 量的是纯文字回退，不能沿用其分页、滚动断点或页数。
     if (Platform.isWindows) 'mathSvg1',
-    if (settings.spreadEnabled && spreadDocumentChapters) 'spreadOpening1',
+    if (settings.spreadEnabled && spreadDocumentChapters) 'spreadOpening3',
   ].join('|');
 
   /// 原文进度可以跨引擎升级保存；只用真正影响版面的阅读设置来核对视口。
@@ -487,6 +510,7 @@ class LayoutOptions {
     return [
       'cssDark$cssDark',
       if (paperInset != Offset.zero) 'paper${paperInset.dx},${paperInset.dy}',
+      if (paperRightInset != null) 'right$paperRightInset',
       if (paperBottomInset != null) 'bottom$paperBottomInset',
       'f${settings.fontFamily ?? 'system'}',
       's${settings.fontSize}',

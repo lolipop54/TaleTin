@@ -4,6 +4,8 @@ import '../../../domain/services/toc_entry_index.dart';
 import '../../normalization/locator_mapper.dart' show blockTextOf;
 import '../../styles/chapter_styler.dart';
 import '../../styles/style_box_value.dart' show PositionSpec;
+import '../../styles/style_table.dart';
+import '../../styles/style_value.dart' show Length, LengthContext;
 
 final _chapterNumber = RegExp(
   r'^(?:第[\d０-９〇零一二三四五六七八九十百千萬万兩两]+[章回]|chapter\b)',
@@ -70,6 +72,11 @@ ChapterContent withPublicationSpreadChapters(
       ? ranges.where((range) => range.first != 0).toList()
       : ranges;
   final saved = (source?['tocSpreadStarts'] as List?)?.cast<int>();
+  if (saved != null &&
+      source?['openingImagesRevision'] == 3 &&
+      identical(explicit, ranges)) {
+    return content;
+  }
   final confirmed =
       saved ?? _confirmedStarts(content, titles, explicit, positions);
   final starts = _includeOpeningImages(
@@ -78,8 +85,7 @@ ChapterContent withPublicationSpreadChapters(
     explicit,
     continuation,
   );
-  if ((starts.isEmpty || (saved != null && identical(starts, confirmed))) &&
-      identical(explicit, ranges)) {
+  if (starts.isEmpty && identical(explicit, ranges)) {
     return content;
   }
   return ChapterContent(
@@ -93,6 +99,7 @@ ChapterContent withPublicationSpreadChapters(
       ...?source,
       if (!identical(explicit, ranges)) 'spreadChapters': explicit,
       'tocSpreadStarts': starts,
+      'openingImagesRevision': 3,
     },
   );
 }
@@ -106,16 +113,39 @@ List<int> _includeOpeningImages(
   if (starts.isEmpty) return starts;
   final blocks = content.blocks;
   final json = content.displaySourceJson;
-  DisplaySourceIndex? source;
-  var checkedSource = false;
-  List<int>? oldPageBreaks;
+  late final source = DisplaySourceIndex.fromJson(json);
+  late final styles = ChapterStyler.layoutTableOf(content);
+  late final breaks = _artworkPageBreaks(source, styles);
   bool blank(int i) =>
       blocks[i].kind == BlockKind.paragraph &&
       blocks[i].inlineImages.isEmpty &&
       blocks[i].runLength == 0;
 
   List<int>? result;
-  for (final (position, title) in starts.indexed) {
+  final knownArt = <String, Set<String>>{};
+  final titleImages = <int>{};
+  final repeated = <String, int>{};
+  final candidates =
+      <
+        ({
+          int position,
+          int image,
+          String path,
+          String shape,
+          bool freshPage,
+          bool joinsTitle,
+        })
+      >[];
+  for (final (position, start) in starts.indexed) {
+    // 老书可能只有首篇已存成图的位置。恢复紧随的章题，让它也能作为比对依据。
+    var title = start;
+    if (blocks[start].kind == BlockKind.image) {
+      title++;
+      while (title < blocks.length && blank(title)) {
+        title++;
+      }
+      if (title >= blocks.length) continue;
+    }
     final head = blocks[title];
     if (head.kind == BlockKind.paragraph) {
       final text = blockTextOf(head).trim();
@@ -134,7 +164,6 @@ List<int> _includeOpeningImages(
         (position > 0 && image <= starts[position - 1]) ||
         blocks[image].kind != BlockKind.image ||
         blocks[image].resourcePath == null ||
-        blocks[image].resourcePath == json?['coverImage'] ||
         explicit.any((range) => image >= range.first && image <= range.last)) {
       continue;
     }
@@ -142,13 +171,8 @@ List<int> _includeOpeningImages(
     while (before >= 0 && blank(before)) {
       before--;
     }
-    if (!checkedSource) {
-      source = DisplaySourceIndex.fromJson(json);
-      checkedSource = true;
-    }
     final imageChain = source?.chainOfBlock(image) ?? const <DisplayElement>[];
     final titleChain = source?.chainOfBlock(title) ?? const <DisplayElement>[];
-    final styles = ChapterStyler.layoutTableOf(content);
     if (imageChain.any((e) {
       final position = styles[e.styleId ?? 0].block.position;
       return position == PositionSpec.absolute ||
@@ -161,36 +185,141 @@ List<int> _includeOpeningImages(
           e.firstBlock == image &&
           const {'div', 'section', 'article', 'header'}.contains(e.tag),
     );
-    // 合卷里的普通插图可能属于上一章。只有带共同章首容器的图，或正文文件
-    // 开头未被明确拆开的独立图，才随已核实的章题开启一组双页。
-    if (sharedOpening) {
-      (result ??= starts.toList())[position] = image;
+    final separated = _breakBetween(breaks, image, title);
+    final startsDocument = !continuation && before < 0 && !separated;
+    final usesCover = blocks[image].resourcePath == json?['coverImage'];
+    // 简介可把真正的封面图缩小后再用一次。只接受正文文件开头与标题连排的
+    // 这一次引用，不能据此把后文重复的封面素材也推断成章首。
+    if (usesCover && !startsDocument) continue;
+    final known = sharedOpening || startsDocument;
+    if (known && start != image) (result ??= starts.toList())[position] = image;
+    if (separated || starts.length == 1 || usesCover) continue;
+
+    final shape = _siblingArtworkShape(imageChain, titleChain, image, title);
+    if (shape == null) continue;
+    titleImages.add(image);
+    final path = blocks[image].resourcePath!;
+    if (known) {
+      (knownArt[shape] ??= {}).add(path);
       continue;
     }
-    if (continuation || before >= 0) continue;
-    oldPageBreaks ??= [
-      for (final e in source?.elements ?? const <DisplayElement>[])
-        if (e.tag == 'mbp:pagebreak') e.anchor,
-    ];
-    if (imageChain.any(
-          (e) =>
-              e.lastBlock == image &&
-              _forcedPageBreak(styles[e.styleId ?? 0].block.breakAfter),
-        ) ||
-        titleChain.any(
-          (e) =>
-              e.firstBlock == title &&
-              _forcedPageBreak(styles[e.styleId ?? 0].block.breakBefore),
-        ) ||
-        oldPageBreaks.any((anchor) => anchor > image && anchor <= title)) {
-      continue;
+    final freshPage = breaks.contains(image);
+    final joinsTitle =
+        imageChain.any((e) {
+          if (e.firstBlock != image || e.lastBlock != image) return false;
+          final flow = styles[e.styleId ?? 0].block;
+          return _avoidPageBreak(flow.breakAfter) ||
+              _negativeMargin(flow.margin?.bottom);
+        }) ||
+        titleChain.any((e) {
+          if (e.firstBlock != title) return false;
+          final flow = styles[e.styleId ?? 0].block;
+          return _avoidPageBreak(flow.breakBefore) ||
+              _negativeMargin(flow.margin?.top);
+        });
+    if (freshPage && joinsTitle) {
+      repeated.update(shape, (n) => n + 1, ifAbsent: () => 1);
     }
-    (result ??= starts.toList())[position] = image;
+    candidates.add((
+      position: position,
+      image: image,
+      shape: shape,
+      path: path,
+      freshPage: freshPage,
+      joinsTitle: joinsTitle,
+    ));
+  }
+  // 相邻或重复本身不能证明归属。已有可靠章首可比对同图；换图还要有
+  // 书内排版依据。没有可靠首篇作参照时，两处都须明确从图起页并接向章题。
+  // 同一素材也用于正文插画时，文件名不能证明归属。仅靠复用素材推断时才扫正文块。
+  late final bodyArt = {
+    for (final (i, block) in blocks.indexed)
+      if (block.kind == BlockKind.image && !titleImages.contains(i))
+        block.resourcePath,
+    for (final block in blocks)
+      for (final image in block.inlineImages) image.resourcePath,
+  };
+  for (final c in candidates) {
+    final known = knownArt[c.shape];
+    if ((known != null &&
+            (c.joinsTitle ||
+                (known.contains(c.path) && !bodyArt.contains(c.path)))) ||
+        (c.freshPage && c.joinsTitle && (repeated[c.shape] ?? 0) >= 2)) {
+      (result ??= starts.toList())[c.position] = c.image;
+    }
   }
   return result ?? starts;
 }
 
 bool _forcedPageBreak(String? value) => value == 'page' || value == 'always';
+
+bool _avoidPageBreak(String? value) =>
+    value == 'avoid' || value == 'avoid-page';
+
+Set<int> _artworkPageBreaks(DisplaySourceIndex? source, StyleTable styles) {
+  final breaks = <int>{};
+  for (final e in source?.elements ?? const <DisplayElement>[]) {
+    final flow = styles[e.styleId ?? 0].block;
+    if (e.tag == 'mbp:pagebreak' || _forcedPageBreak(flow.breakBefore)) {
+      breaks.add(
+        e.tag == 'mbp:pagebreak' ? e.anchor : e.firstBlock ?? e.anchor,
+      );
+    }
+    if (e.lastBlock != null && _forcedPageBreak(flow.breakAfter)) {
+      breaks.add(e.lastBlock! + 1);
+    }
+  }
+  return breaks;
+}
+
+bool _breakBetween(Set<int> breaks, int image, int title) {
+  for (var i = image + 1; i <= title; i++) {
+    if (breaks.contains(i)) return true;
+  }
+  return false;
+}
+
+// 这里仅检查外边距的正负。每种相对单位都有正参照值，无须预先测量屏幕。
+bool _negativeMargin(Length? margin) =>
+    margin != null &&
+    !margin.isAuto &&
+    margin.resolve(
+          const LengthContext(
+            fontSize: 1,
+            rootFontSize: 1,
+            reference: 1,
+            viewportWidth: 1,
+            viewportHeight: 1,
+          ),
+        ) <
+        0;
+
+/// 从共同祖先的两个子元素开始比较标签和已算好的样式。图所在的分支若还
+/// 包着前文或图注，即使最后一张图紧贴下一章，也仍是前一组图文的一部分。
+String? _siblingArtworkShape(
+  List<DisplayElement> images,
+  List<DisplayElement> titles,
+  int image,
+  int title,
+) {
+  var i = 0;
+  while (i < images.length &&
+      i < titles.length &&
+      images[i].id == titles[i].id) {
+    i++;
+  }
+  if (i == 0 ||
+      i == images.length ||
+      i == titles.length ||
+      images[i].firstBlock != image ||
+      images[i].lastBlock != image ||
+      titles[i].firstBlock != title) {
+    return null;
+  }
+  String branch(List<DisplayElement> chain) =>
+      chain.skip(i).map((e) => '${e.tag}:${e.styleId ?? 0}').join('/');
+  return '${branch(images)}|${branch(titles)}';
+}
 
 List<int> _confirmedStarts(
   ChapterContent content,

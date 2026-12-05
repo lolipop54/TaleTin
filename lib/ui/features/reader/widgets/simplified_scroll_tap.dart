@@ -19,15 +19,27 @@ mixin _SimplifiedScrollTap on ConsumerState<SimplifiedScrollArea> {
     if (!_window.isReady || !_window.controller.hasClients) return true;
     final selection = _selectionModel();
     final hit = selection == null ? null : readerScrollHit(selection, point);
-    if (hit?.image == true) return _imageTap(hit!.anchor);
-    if (await _imageTap(point)) return true;
+    if (hit?.image == true) return _openImageAt(hit!.anchor, tap: true);
+    if (await _openImageAt(point, tap: true)) return true;
     return mounted ? _linkTap(point, selection, hit) : true;
   }
 
-  Future<bool> _imageTap(Offset point) async {
+  Future<bool> _contentLongPress(Offset point) async {
+    if (ref.read(imageViewingGestureProvider) !=
+            ImageViewingGesture.longPress ||
+        !_window.isReady ||
+        !_window.controller.hasClients ||
+        ReaderDisplayTransition.isCovering(context)) {
+      return false;
+    }
+    return _openImageAt(point, tap: false);
+  }
+
+  Future<bool> _openImageAt(Offset point, {required bool tap}) async {
     if (!mounted) return true;
     final viewImages =
-        ref.read(readingControlsProvider).value?.imageViewing != false;
+        !tap ||
+        ref.read(imageViewingGestureProvider) == ImageViewingGesture.tap;
     var before = -_window.controller.offset;
     for (final entry in _window.entries) {
       final layout = entry.layout;
@@ -40,28 +52,34 @@ mixin _SimplifiedScrollTap on ConsumerState<SimplifiedScrollArea> {
         final local = point - origin;
         for (final visual in cell.positionedInlineImages) {
           if (!visual.rect.contains(local)) continue;
-          if (await _imageNote(
-            visual.image.noteLink,
-            visual.image.noteText,
-            origin + visual.rect.center,
-          )) {
+          if (RemotePicture.isResource(visual.image.resourcePath)) {
+            if (!mounted) return true;
+            return handleRemotePicture(context, ref, widget.bookId, widget.session.book.contentVersion,
+                visual.image.resourcePath, viewImages: viewImages);
+          }
+          if (tap &&
+              await _imageNote(
+                visual.image.noteLink,
+                visual.image.noteText,
+                origin + visual.rect.center,
+                layout,
+                cell.block.id,
+                sourceImage: visual.image,
+                sourceOffset: cell.offset,
+              )) {
             return true;
           }
           if (!mounted) return true;
           if (!viewImages) return false;
-          await _session.beginManualReading();
+          if (tap) await _session.beginManualReading();
           if (!mounted) return true;
-          final image = visual.image, path = image.resourcePath;
-          final file = File(_resources.resolve(path));
-          if (path.toLowerCase().endsWith('.svg')) {
-            await showReaderSvg(
-              context,
-              SvgFileLoader(file),
-              formula: image.formula != null,
-            );
-          } else {
-            await showReaderImage(context, FileImage(file));
-          }
+          final image = visual.image;
+          await showReaderFileImage(
+            context,
+            image.resourcePath,
+            _resources.resolve,
+            formula: image.formula != null,
+          );
           return true;
         }
         final image = cell
@@ -70,19 +88,26 @@ mixin _SimplifiedScrollTap on ConsumerState<SimplifiedScrollArea> {
             .lastOrNull;
         final path = image?.block.resourcePath;
         if (image != null && path != null) {
-          if (await _imageNote(
-            image.block.noteLink,
-            image.block.noteText,
-            origin + image.rect.center,
-          )) {
+          if (RemotePicture.isResource(path)) {
+            if (!mounted) return true;
+            return handleRemotePicture(context, ref, widget.bookId, widget.session.book.contentVersion,
+                path, viewImages: viewImages);
+          }
+          if (tap &&
+              await _imageNote(
+                image.block.noteLink,
+                image.block.noteText,
+                origin + image.rect.center,
+                layout,
+                image.block.blockId,
+              )) {
             return true;
           }
           if (!mounted) return true;
           if (!viewImages) return false;
           final blockId = image.block.blockId;
-          await _session.beginManualReading();
+          if (tap) await _session.beginManualReading();
           if (!mounted) return true;
-          final file = File(_resources.resolve(path));
           if (await tryReaderImageGallery(
             context,
             ref,
@@ -95,11 +120,7 @@ mixin _SimplifiedScrollTap on ConsumerState<SimplifiedScrollArea> {
             return true;
           }
           if (!mounted) return true;
-          if (path.toLowerCase().endsWith('.svg')) {
-            await showReaderSvg(context, SvgFileLoader(file));
-          } else {
-            await showReaderImage(context, FileImage(file));
-          }
+          await showReaderFileImage(context, path, _resources.resolve);
           return true;
         }
       }
@@ -108,7 +129,15 @@ mixin _SimplifiedScrollTap on ConsumerState<SimplifiedScrollArea> {
     return false;
   }
 
-  Future<bool> _imageNote(String? link, String? noteText, Offset point) {
+  Future<bool> _imageNote(
+    String? link,
+    String? noteText,
+    Offset point,
+    ScrollChapter layout,
+    String blockId, {
+    InlineImagePlacement? sourceImage,
+    int sourceOffset = 0,
+  }) {
     if (!mounted) return Future.value(true);
     return openReaderImageNote(
       _scrollViewportKey.currentContext!,
@@ -117,17 +146,27 @@ mixin _SimplifiedScrollTap on ConsumerState<SimplifiedScrollArea> {
       chapters: widget.session.chapters,
       link: link,
       noteText: noteText,
+      readingOptions: layout.options ?? _window.options,
+      imageChapter: layout.content,
+      imageBlockId: blockId,
+      sourceImage: sourceImage,
+      sourceOffset: sourceOffset,
       point: point,
       theme: widget.settings.theme,
     );
   }
 
-  Future<bool> _linkTap(Offset point, ScrollSelection? selection, ReaderLinkHit? link) async {
+  Future<bool> _linkTap(
+    Offset point,
+    ScrollSelection? selection,
+    ReaderLinkHit? link,
+  ) async {
     if (!widget.session.book.format.usesOriginalWebView) return false;
     if (selection == null) return false;
     if (link != null) {
       if (!mounted) return true;
-      final box = _scrollViewportKey.currentContext!.findRenderObject()! as RenderBox;
+      final box =
+          _scrollViewportKey.currentContext!.findRenderObject()! as RenderBox;
       final shown = await openReaderLink(
         context,
         ref: ref,
@@ -135,6 +174,8 @@ mixin _SimplifiedScrollTap on ConsumerState<SimplifiedScrollArea> {
         chapters: widget.session.chapters,
         link: link.link!,
         footnote: link.footnote,
+        numberedNote: link.numberedNote,
+        readingOptions: _window.options,
         anchor: box.localToGlobal(link.anchor),
         theme: widget.settings.theme,
       );

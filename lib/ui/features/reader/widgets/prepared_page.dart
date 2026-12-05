@@ -15,6 +15,10 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../../../../domain/models/book_document.dart';
 import '../../../../core/diagnostics/app_errors.dart';
 import 'page_canvas.dart';
+import '../../../../core/io/remote_picture.dart';
+import 'remote_picture_page.dart';
+import 'remote_picture_view.dart';
+import '../../../core/widgets/taletin_loading_art.dart';
 import '../../../../engine/layout/chapter_paginator.dart'
     show PageFragment, backgroundFrames;
 import '../../../../engine/layout/math_typesetting.dart';
@@ -26,6 +30,9 @@ import 'book_colors.dart';
 import 'background_image_color.dart';
 import 'book_svg_picture.dart';
 import 'book_raster_size.dart';
+import '../../../core/theme/reading_theme.dart';
+import '../../../core/theme/paper_bar_colors.dart';
+part 'prepared_paper_surface.dart';
 
 /// 一页内容的绘制材料。准备正文及书内背景图片，不对整页抓图。
 /// 调用方须等 load 完成再展示，并在替换或丢弃过期结果时 dispose。
@@ -33,9 +40,11 @@ class PreparedPage {
   PreparedPage._(
     this.page,
     this._images, {
+    Map<String, File>? pictureFiles,
     ui.Image? background,
     Color? backdrop,
-  }) : backgroundImage = background ?? page.theme.texture?.image.clone(),
+  }) : _pictureFiles = pictureFiles ?? {},
+       backgroundImage = background ?? page.theme.texture?.image.clone(),
        backdrop =
            backdrop ??
            adaptSurface(
@@ -51,11 +60,17 @@ class PreparedPage {
 
   // 页图、邻页缓存各自持有图片句柄，切换背景释放设置层引用时不影响在途绘制。
   final ui.Image? backgroundImage;
+  ui.Picture? _edgePicture;
+  Object? _edgeKey;
 
+  final Map<String, File> _pictureFiles;
   final PageCanvas page;
   final Map<String, ImageInfo?> _images;
   bool get hasBookImages => _images.values.any((image) => image != null);
   bool get hasFailedImages => _images.values.any((image) => image == null);
+
+  ui.Image? pictureFrame(String key, File file) =>
+      identical(_pictureFiles[key], file) ? _images[key]?.image : null;
 
   /// 相邻页常使用同一张纸纹。独立句柄指向同一份解码像素时只占一份预算。
   int countImageBytes(Map<String, List<ui.Image>> seen) {
@@ -85,7 +100,8 @@ class PreparedPage {
   /// 动画交给静态页时共享已解码图片，各自持有可独立释放的引用。
   PreparedPage clone() => PreparedPage._(
     page,
-    {for (final entry in _images.entries) entry.key: entry.value?.clone()},
+    _cloneLocalImages(),
+    pictureFiles: Map.of(_pictureFiles),
     background: backgroundImage?.clone(),
     backdrop: backdrop,
   );
@@ -93,10 +109,32 @@ class PreparedPage {
   /// 复用图片像素，重新绑定本次翻页的外观；不能把预取时的信息行一起冻住。
   PreparedPage cloneFor(PageCanvas appearance) => PreparedPage._(
     appearance,
-    {for (final entry in _images.entries) entry.key: entry.value?.clone()},
+    _cloneLocalImages(),
+    pictureFiles: Map.of(_pictureFiles),
     backdrop: appearance.cssBackground?.backgroundImage == null
         ? null
         : backdrop,
+  );
+
+  // 下载状态会在两次翻页之间变化。每次动画从正在显示的图片重新取帧。
+  Map<String, ImageInfo?> _cloneLocalImages() => {
+    for (final entry in _images.entries)
+      if (!RemotePicture.isResource(entry.key) ||
+          identical(_pictureFiles[entry.key], page.cachedPicture(entry.key)) &&
+              _pictureFiles.containsKey(entry.key))
+        entry.key: entry.value?.clone(),
+  };
+
+  static bool _available(PageCanvas page, String path) {
+    if (!RemotePicture.isResource(path)) return true;
+    final book = page.pictures?.call();
+    return book != null && (!book.opened || book.cachedFile(path) != null);
+  }
+
+  // 邻页可能在下载结束前就已准备。命中旧材料时核对这一页的文件身份。
+  bool picturesCurrent(PageCanvas appearance) => pictureSlots(appearance).every(
+    (slot) =>
+        identical(appearance.cachedPicture(slot.key), _pictureFiles[slot.key]),
   );
 
   static bool needsImages(PageCanvas page) =>
@@ -106,16 +144,27 @@ class PreparedPage {
               ?.paintFragments
               .any(
                 (f) =>
-                    (f.imageSize != null && f.block.resourcePath != null) ||
+                    (f.imageSize != null &&
+                        f.block.resourcePath != null &&
+                        _available(page, f.block.resourcePath!)) ||
                     f.block
                         .inlineImagesInLines(f.lineFrom, f.lineTo)
-                        .isNotEmpty,
+                        .any((i) => _available(page, i.resourcePath)),
               ) ==
           true;
 
   /// 纯文字页同步就绪，翻页时不插入一帧加载画面。
-  static PreparedPage? textOnly(PageCanvas page) =>
-      needsImages(page) ? null : PreparedPage._(page, {});
+  static PreparedPage? textOnly(PageCanvas page) {
+    if (needsImages(page)) return null;
+    final slots = pictureSlots(page);
+    if (slots.isNotEmpty) {
+      page.pictures?.call().prioritizeNearby(slots.map((s) => s.key));
+    }
+    final ready = PreparedPage._(page, {});
+    if (ready.hasBarColors(page)) return ready;
+    ready.dispose();
+    return null;
+  }
 
   static Future<PreparedPage> load(
     PageCanvas page,
@@ -145,6 +194,17 @@ class PreparedPage {
           image.resourcePath,
       },
     };
+    if (paths.any(RemotePicture.isResource)) {
+      await page.pictures?.call().prepareNearby(paths);
+    }
+    final pictureFiles = <String, File>{
+      for (final path in paths.where(RemotePicture.isResource))
+        path: ?page.cachedPicture(path),
+    };
+    paths.removeWhere(
+      (path) =>
+          RemotePicture.isResource(path) && !pictureFiles.containsKey(path),
+    );
     final formulaSizes = <String, Size>{};
     final rasterSizes = BookRasterSizes();
     for (final fragment in slice?.paintedImages ?? const <PageFragment>[]) {
@@ -188,32 +248,51 @@ class PreparedPage {
             return traceTurnStep(
               '$label image=$index '
               'svg=${path.toLowerCase().endsWith('.svg')}',
-              () => _loadPageImage(
-                File(page.resolveResource(path)),
-                configuration,
-                formulaColor: path.startsWith(MathTypesetting.resourcePrefix)
-                    ? page.theme.primary
-                    : null,
-                targetSize: formulaSizes[path],
-                rasterSize: raster.pixels,
-                cover: raster.cover,
-                backgroundSize: backgrounds.contains(path)
-                    ? page.layout.contentSize
-                    : null,
-              ),
+              () => pictureFiles.containsKey(path)
+                  ? _loadImage(
+                      cachedPictureProvider(pictureFiles[path]!, raster.pixels),
+                      configuration,
+                    )
+                  : _loadPageImage(
+                      File(page.resolveResource(path)),
+                      configuration,
+                      formulaColor:
+                          path.startsWith(MathTypesetting.resourcePrefix)
+                          ? page.theme.primary
+                          : null,
+                      targetSize: formulaSizes[path],
+                      rasterSize: raster.pixels,
+                      cover: raster.cover,
+                      backgroundSize: backgrounds.contains(path)
+                          ? page.layout.contentSize
+                          : null,
+                    ),
             );
           }),
         ),
       );
-      return PreparedPage._(
+      final ready = PreparedPage._(
         page,
         Map.fromIterables(paths, images),
+        pictureFiles: pictureFiles,
         background: background,
         backdrop: await _backgroundColor(
           page,
           Map.fromIterables(paths, images),
         ),
       );
+      final cache = page.barCache;
+      if (cache != null && !ready.hasBarColors(page)) {
+        try {
+          await ready.surfaceFor(page).prepareColors(cache);
+        } catch (_) {
+          for (final info in ready._images.values) {
+            info?.dispose();
+          }
+          rethrow;
+        }
+      }
+      return ready;
     } catch (_) {
       background?.dispose();
       rethrow;
@@ -364,13 +443,13 @@ class PreparedPage {
   }
 
   /// 章末补纸仅重画纸面的书内配色和纹理。正文图片与文字仍只画在原页。
-  void paintChapterPaper(Canvas canvas, Size size, [PageCanvas? appearance]) {
+  void paintChapterPaper(Canvas canvas, Rect bounds, [PageCanvas? appearance]) {
     final page = appearance ?? this.page;
     final box = page.cssBackground;
     if (box == null) return;
     paintBookBoxRect(
       canvas,
-      Offset.zero & size,
+      bounds,
       box,
       page.theme,
       images: (path) => _images[path],
@@ -390,44 +469,39 @@ class PreparedPage {
     Size size, {
     PageCanvas? appearance,
     bool paintBackground = true,
+    bool paintRemote = true,
   }) {
     final page = appearance ?? this.page;
     final content = page.layout.contentSize;
     final background = identical(page.theme.texture, this.page.theme.texture)
         ? backgroundImage
         : page.theme.texture?.image;
+    final side = page.information?.spreadSide;
+    final edges = page.information?.bookEdges ?? false;
+    final paper = side == null
+        ? readingPaperBounds(size, edges: edges)
+        : spreadLeafBounds(size, side, edges: edges);
+    // 双页共用同一份排版，图随实际纸面居中，正文仍留在原来的列内。
+    final artworkShift = side == null
+        ? 0.0
+        : spreadArtworkShift(size, side, edges: edges);
     canvas.save();
-    canvas.clipRect(Offset.zero & size);
+    canvas.clipRect(paper, doAntiAlias: false);
     if (paintBackground) {
-      paintReadingBackground(canvas, size, page.theme.background, background);
-    }
-    if (paintBackground &&
-        page.information?.bookEdges == true &&
-        page.information?.spreadSide == null) {
-      paintBookPaper(
+      paintReadingBackground(
         canvas,
-        size,
+        paper.size,
         page.theme.background,
-        backgroundImage: background,
+        background,
+        origin: paper.topLeft,
       );
     }
-    if (page.cssBackground != null) {
-      paintChapterPaper(canvas, size, page);
-      if (page.information?.bookEdges == true &&
-          page.information?.spreadSide == null) {
-        BookPaperPainter(
-          backdrop,
-          decorationOnly: true,
-          preserveBackground: true,
-        ).paint(canvas, size);
-      }
-    }
+    paintChapterPaper(canvas, paper, page);
     final information = page.cssBackground == null
         ? page.information
         : page.information?.withColor(
             paperInformationColor(page.theme.secondary),
           );
-    final bleed = page.hasBleedingArtwork;
     canvas.save();
     final infoTop = information?.top ?? 0;
     final origin = Offset(
@@ -451,7 +525,10 @@ class PreparedPage {
       final path = fragment.block.resourcePath;
       if (path == null) continue;
       final block = fragment.block;
-      final rect = fragment.imageRectIn(page.layout.contentSize.width)!;
+      final rect = fragment.imageRectIn(
+        content.width,
+        artworkShift: artworkShift,
+      )!;
       if (block.box case final box?) {
         paintImageBox(
           canvas,
@@ -462,7 +539,14 @@ class PreparedPage {
           paintShadows: page.paintShadows,
         );
       }
-      _paintPageImage(canvas, rect, path, block.alt, block.imageFit);
+      _paintPageImage(
+        canvas,
+        rect,
+        path,
+        block.alt,
+        block.imageFit,
+        paintRemote,
+      );
     }
     // 行内图片：位置来自测量结果（行号、行内横坐标、行内纵坐标），
     // 文字层已经按分段画好，这里只补图片。
@@ -493,20 +577,11 @@ class PreparedPage {
           image.resourcePath,
           image.alt,
           image.imageFit,
+          paintRemote,
         );
       }
     }
     canvas.restore();
-    if (bleed) {
-      if (page.information?.bookEdges == true &&
-          page.information?.spreadSide == null) {
-        BookPaperPainter(
-          backdrop,
-          decorationOnly: true,
-          preserveBackground: true,
-        ).paint(canvas, size);
-      }
-    }
     if (information != null) {
       Color? chapterInk;
       if (information.visible && information.spreadSide != 1) {
@@ -549,6 +624,16 @@ class PreparedPage {
       );
     }
     canvas.restore();
+    if (paintBackground && edges && side == null) {
+      final surface = PaperSurface(
+        size,
+        page.theme,
+        background,
+        true,
+        left: this,
+      );
+      paintEdges(canvas, surface);
+    }
     page.information?.searchMenu?.paint(canvas, size);
   }
 
@@ -559,7 +644,36 @@ class PreparedPage {
     String path,
     String? alt,
     BookImageFit? fit,
+    bool paintRemote,
   ) {
+    if (RemotePicture.isResource(path)) {
+      if (!paintRemote) return;
+      final file = page.cachedPicture(path);
+      final frame = file == null
+          ? null
+          : (identical(_pictureFiles[path], file)
+                    ? _images[path]?.image
+                    : null) ??
+                (_frozenPictures ? null : visiblePictureFrame(file));
+      if (frame != null) {
+        paintImage(
+          canvas: canvas,
+          rect: rect,
+          image: frame,
+          fit: BoxFit.contain,
+        );
+      } else {
+        final size = math.min(52.0, rect.shortestSide);
+        canvas.save();
+        canvas.translate(rect.center.dx - size / 2, rect.center.dy - size / 2);
+        TaleTinLoadingPainter(
+          const AlwaysStoppedAnimation(.5),
+          page.theme.secondary,
+        ).paint(canvas, Size.square(size));
+        canvas.restore();
+      }
+      return;
+    }
     final image = _images[path];
     if (image != null) {
       if (fit != null) {
@@ -604,7 +718,25 @@ class PreparedPage {
     label.dispose();
   }
 
+  bool _frozenPictures = false;
+  void freezeRemotePictures() {
+    if (_frozenPictures) return;
+    _frozenPictures = true;
+    for (final slot in pictureSlots(page)) {
+      final file = page.cachedPicture(slot.key);
+      if (file == null) continue;
+      final frame = visiblePictureFrame(file);
+      if (frame != null &&
+          !(_images[slot.key]?.image.isCloneOf(frame) ?? false)) {
+        _images[slot.key]?.dispose();
+        _pictureFiles[slot.key] = file;
+        _images[slot.key] = ImageInfo(image: frame.clone());
+      }
+    }
+  }
+
   void dispose() {
+    _edgePicture?.dispose();
     backgroundImage?.dispose();
     for (final image in _images.values) {
       image?.dispose();

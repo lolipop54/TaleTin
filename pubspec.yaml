@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.2.7+62
+version: 1.2.8+63
 
 environment:
   sdk: ^3.13.2
@@ -60,9 +60,9 @@ dependencies:
   characters: 1.4.1
   # 只在显示层分析英文断字，原文及 Locator 的偏移保持不变。
   hyphen: 0.4.0
-  # 原书排版模式的 WebView 容器（docs/原书排版模式实现计划.md）
+  # 原书排版模式的 WebView 容器。
   flutter_inappwebview: 6.1.5
-  # 离线听书的后台媒体服务与音频焦点（docs/离线听书实现计划.md 第 4 节）。
+  # 离线听书的后台媒体服务与音频焦点。
   # 只承载前台服务、MediaSession 与通知；正文队列在应用级 Dart 控制器里。
   audio_service: 0.18.19
   audio_session: 0.2.4
@@ -79,6 +79,8 @@ dependencies:
   flutter_markdown_plus: 1.0.12
   markdown: 7.3.1
   url_launcher: 6.3.3
+  csslib: 1.0.2
+  flutter_widget_from_html_core: 0.17.4
 
 # Android 实现包打了一行 AGP 9 兼容补丁后放在 third_party/，
 # 原因与移除时机见 third_party/flutter_inappwebview_android/README.gt.md
@@ -121,42 +123,128 @@ flutter:
   uses-material-design: true
   shaders:
     - assets/shaders/page_curl.frag
+    - assets/shaders/ink_wash.frag
+    - assets/shaders/ink_wash_paper.frag
+    - assets/shaders/ink_wash_page_copy.frag
+    - assets/shaders/ink_wash_scorch.frag
  
   assets:
     - assets/更新日志.md
-    - assets/changelog_images/
-    - assets/dictionary/chinese-offline-20261111-v1.sqlite.gz
-    - assets/dictionary/english-offline-20261111-v1.sqlite.gz
-    - assets/licenses/Offline-dictionary-sources.txt
+    # 运行时图片逐个登记，目录里的备用素材不会随应用发布。
+    - assets/changelog_images/v1.2.1-font-settings.png
+    - assets/changelog_images/v1.2.2-reading-background.png
+    - assets/changelog_images/burning_book.jpg
+    - assets/dictionary/chinese-offline-20261204-v1.sqlite.gz
+    - assets/dictionary/english-offline-20261204-v1.sqlite.gz
     - assets/licenses/Wiktionary-CC-BY-SA-4.0.txt
+    - assets/licenses/Offline-dictionary-sources.txt
     - assets/flutter_tex.js
     - assets/flutter_tex.css
-    - assets/covers/
+    - assets/covers/botanical.webp
+    - assets/covers/cloth.webp
+    - assets/covers/geometry.webp
+    - assets/covers/kraft_paper.webp
+    - assets/covers/mountains.webp
+    - assets/covers/ocean.webp
+    - assets/covers/stars.webp
     - assets/pics/loading_icon.png
+    - assets/pics/阅读背景/旧报纸.jpg
+    - assets/pics/阅读背景/羊皮纸.jpg
+    - assets/pics/阅读背景/孤舟.jpg
+    - assets/pics/阅读背景/山水.png
     - tools/mobi_native/third_party/libmobi/COPYING
     - tools/mobi_native/third_party/COPYING-GPL-3.0
     - tools/mobi_native/third_party/MINIZ-LICENSE
-    - assets/icons/
-    - assets/icons_used/
+    - assets/icons/alert-circle.svg
+    - assets/icons/arrow-back.svg
+    - assets/icons/arrow-up.svg
+    - assets/icons/auto-read.svg
+    - assets/icons/book-details.svg
+    - assets/icons/bookmark-filled.svg
+    - assets/icons/bookmark.svg
+    - assets/icons/brightness.svg
+    - assets/icons/caret-down.svg
+    - assets/icons/check-circle.svg
+    - assets/icons/check.svg
+    - assets/icons/checkbox-selected.svg
+    - assets/icons/checkbox.svg
+    - assets/icons/chevron-down.svg
+    - assets/icons/chevron-left.svg
+    - assets/icons/chevron-right.svg
+    - assets/icons/circle.svg
+    - assets/icons/close.svg
+    - assets/icons/copy.svg
+    - assets/icons/custom-cover.svg
+    - assets/icons/cycle.svg
+    - assets/icons/deselect-all.svg
+    - assets/icons/document-check-filled.svg
+    - assets/icons/document-check.svg
+    - assets/icons/document-text.svg
+    - assets/icons/filter.svg
+    - assets/icons/folder-input.svg
+    - assets/icons/folder-plus.svg
+    - assets/icons/folder-up.svg
+    - assets/icons/folder.svg
+    - assets/icons/grid.svg
+    - assets/icons/headphones.svg
+    - assets/icons/highlight.svg
+    - assets/icons/list.svg
+    - assets/icons/lock.svg
+    - assets/icons/lookup.svg
+    - assets/icons/more-vertical.svg
+    - assets/icons/note.svg
+    - assets/icons/open-book.svg
+    - assets/icons/palette.svg
+    - assets/icons/pause.svg
+    - assets/icons/pencil.svg
+    - assets/icons/pin-off.svg
+    - assets/icons/pin.svg
+    - assets/icons/play.svg
+    - assets/icons/reader-search.svg
+    - assets/icons/reorder.svg
+    - assets/icons/search.svg
+    - assets/icons/select-all.svg
+    - assets/icons/settings.svg
+    - assets/icons/skip-next.svg
+    - assets/icons/skip-previous.svg
+    - assets/icons/thought.svg
+    - assets/icons/toc.svg
+    - assets/icons/trash.svg
+    - assets/icons_used/书架tab.webp
+    - assets/icons_used/亮度+.webp
+    - assets/icons_used/亮度-.webp
+    - assets/icons_used/统计tab.webp
+    - assets/icons_used/设置tab.webp
     - assets/pics/无动画.webp
     - assets/pics/平移翻页.webp
     - assets/pics/覆盖翻页.webp
     - assets/pics/仿真翻页.webp
     - assets/pics/滚动.webp
-    - assets/pics/阅读背景/旧报纸.jpg
-    - assets/pics/阅读背景/羊皮纸.jpg
-    - assets/pics/阅读背景/孤舟.jpg
-    - assets/pics/阅读背景/山水.png
-    - assets/achievements/
+    - assets/pics/焚书坑儒.webp
+    - assets/achievements/books_10.webp
+    - assets/achievements/books_100.webp
+    - assets/achievements/books_20.webp
+    - assets/achievements/books_50.webp
+    - assets/achievements/days_100.webp
+    - assets/achievements/days_1000.webp
+    - assets/achievements/days_200.webp
+    - assets/achievements/days_365.webp
+    - assets/achievements/hours_100.webp
+    - assets/achievements/hours_1000.webp
+    - assets/achievements/hours_3000.webp
+    - assets/achievements/hours_500.webp
+    - assets/achievements/streak_180.webp
+    - assets/achievements/streak_30.webp
+    - assets/achievements/streak_365.webp
+    - assets/achievements/streak_90.webp
     - assets/hyphenation/
     - assets/licenses/
     - assets/fonts/reading_quote/OFL.txt
     # 原书排版模式的框架页（host.css / host.js），由 WebView 拦截器按虚拟地址提供
     - assets/webview/
 
-
   fonts:
-    # 数学运算符使用同一字体，避免系统字体回退改变大小和对齐。
+    # 数学运算符使用同一字体，避免系统 serif/emoji 回退改变大小和数学轴。
     - family: ReaderMath
       fonts:
         - asset: assets/fonts/math/ReaderMath.otf

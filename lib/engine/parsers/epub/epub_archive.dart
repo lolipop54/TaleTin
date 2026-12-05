@@ -35,6 +35,7 @@ abstract interface class BatchedPublicationEntries
 
 abstract interface class MobiRendition {
   int get mobiVersion;
+  bool? splitContainsAnchor(String path, String fragment);
 }
 
 class EpubArchive {
@@ -63,6 +64,13 @@ class EpubArchive {
   }
 
   final String? mobiSource;
+
+  /// 有分段索引的 MOBI 可直接核对锚点，无需再解压和遍历目标正文。
+  bool? mobiSplitContainsAnchor(String path, String fragment) =>
+      switch (_entries) {
+        MobiRendition source => source.splitContainsAnchor(path, fragment),
+        _ => null,
+      };
 
   EpubArchive._(this._archive, this._input)
     : mobiSource = null,

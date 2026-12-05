@@ -14,7 +14,7 @@ class ReaderTurnChoices extends StatelessWidget {
     required this.selected,
     required this.onSelect,
     this.curlOnly = false,
-    this.effects = PageTurnEffect.values,
+    this.effects = PageTurnEffect.simplifiedEffects,
   });
   final PageTurnEffect selected;
   final bool curlOnly;
@@ -29,7 +29,7 @@ class ReaderTurnChoices extends StatelessWidget {
 
   static Future<void> prepare(
     BuildContext context, {
-    List<PageTurnEffect> effects = PageTurnEffect.values,
+    List<PageTurnEffect> effects = PageTurnEffect.simplifiedEffects,
   }) => Future.wait([
     for (final effect in effects)
       precacheImage(

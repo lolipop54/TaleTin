@@ -63,8 +63,9 @@ extension _ExplicitBlankLines on BlockMeasurer {
   List<TextStyle> styles,
   int prefixLength,
   double remaining,
-  TextScaler scaler,
-) {
+  TextScaler scaler, {
+  required bool addLetterSpacing,
+}) {
   final gains = <double>[];
   for (final segment in segments) {
     double widthAt(double spacing) {
@@ -77,6 +78,7 @@ extension _ExplicitBlankLines on BlockMeasurer {
             segment.end,
             fixedPrefixLength: prefixLength,
             letterSpacing: spacing,
+            addLetterSpacing: addLetterSpacing,
           ),
         ),
         textScaler: scaler,
@@ -124,6 +126,7 @@ extension _ExplicitBlankLines on BlockMeasurer {
           left: old.left + shift,
           width: old.width + gains[i] * spacing,
           letterSpacing: old.ruby == null ? spacing : 0,
+          addLetterSpacing: addLetterSpacing && spacing > 0,
           baseline: old.baseline,
           top: old.top,
           ruby: old.ruby,

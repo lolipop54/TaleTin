@@ -21,6 +21,7 @@ import '../../domain/models/locator.dart';
 import '../../engine/normalization/content_fingerprint.dart';
 import '../../engine/parsers/epub/locator_dom_point.dart';
 import '../../engine/parsers/epub/anchor_locator.dart';
+import '../../engine/parsers/epub/footnote_typography.dart';
 import '../../platform/channels/original_resources.dart';
 import 'original_preparation_cache.dart';
 
@@ -157,7 +158,12 @@ class EpubSourceRepository {
     if (_closed) throw StateError('原书服务已关闭');
     if (_changing.contains(bookId)) throw StateError('这本书正在更新正文');
     // 打开期间也保护缓存与源文件，恢复/重导入必须等待后台归档关闭。
-    final opening = _open(bookId, contentVersion, chapters, fontsOnly: fontsOnly);
+    final opening = _open(
+      bookId,
+      contentVersion,
+      chapters,
+      fontsOnly: fontsOnly,
+    );
     _opening[opening] = bookId;
     return opening.whenComplete(() => _opening.remove(opening));
   }
@@ -443,6 +449,20 @@ class EpubSourceSession {
   Future<String?> chapterDocument(int ordinal) async {
     return _read(() => _worker.document(_worker.entries[ordinal]));
   }
+
+  Future<StyledFootnote?> styledFootnote(
+    int ordinal,
+    String fragment,
+    String? numberedNote,
+    FootnoteEnvironment environment,
+  ) => _read(
+    () => _worker.styledFootnote(
+      _worker.entries[ordinal],
+      fragment,
+      numberedNote,
+      environment,
+    ),
+  );
 
   /// Resolve only TOC metadata in the existing background worker. This does not
   /// transfer a full DOM or generate a whole-book HTML cache on first opening.

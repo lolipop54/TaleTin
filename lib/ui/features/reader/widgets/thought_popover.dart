@@ -16,6 +16,7 @@ Future<void> showThoughtPopover(
   String title = '想法',
   String? actionLabel,
   VoidCallback? onAction,
+  TextSpan Function(TextStyle)? buildBody,
 }) {
   final media = MediaQuery.of(context);
   final width = math.min(340.0, media.size.width - 32);
@@ -28,8 +29,9 @@ Future<void> showThoughtPopover(
     color: theme.primary,
     fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
   );
+  final styledBody = buildBody?.call(style);
   final painter = TextPainter(
-    text: TextSpan(text: body, style: style),
+    text: styledBody ?? TextSpan(text: body, style: style),
     textDirection: Directionality.of(context),
     textScaler: media.textScaler,
   )..layout(maxWidth: width - 32);
@@ -66,6 +68,7 @@ Future<void> showThoughtPopover(
           height: height,
           child: ThoughtPopover(
             body: body,
+            styledBody: styledBody,
             style: style,
             theme: theme,
             tip: tip,
@@ -91,8 +94,10 @@ class ThoughtPopover extends StatelessWidget {
     this.title = '想法',
     this.actionLabel,
     this.onAction,
+    this.styledBody,
   });
   final String body;
+  final TextSpan? styledBody;
   final TextStyle style;
   final ReadingTheme theme;
   final double tip;
@@ -139,7 +144,9 @@ class ThoughtPopover extends StatelessWidget {
             child: SingleChildScrollView(
               primary: false,
               physics: const ClampingScrollPhysics(),
-              child: Text(body, style: style),
+              child: styledBody == null
+                  ? Text(body, style: style)
+                  : Text.rich(styledBody!, style: styledBody!.style),
             ),
           ),
           if (actionLabel != null && onAction != null)

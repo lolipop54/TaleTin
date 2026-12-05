@@ -25,6 +25,7 @@ extension LineTextGeometry on MeasuredBlock {
         start: s.start,
         end: s.end,
         letterSpacing: s.letterSpacing,
+        addLetterSpacing: s.addLetterSpacing,
         textScaler: scaler,
       );
 

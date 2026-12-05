@@ -16,6 +16,7 @@ class DriftReadingControlsRepository implements ReadingControlsRepository {
     if (row == null) return const ReadingControls();
     final value =
         jsonDecode(row.read<String>('value_json')) as Map<String, dynamic>;
+    final shortcuts = value['desktopShortcuts'];
     return ReadingControls(
       progressStyle: value['progressStyle'] == ReadingProgressStyle.pages.name
           ? ReadingProgressStyle.pages
@@ -25,9 +26,25 @@ class DriftReadingControlsRepository implements ReadingControlsRepository {
       swipeUpToExit: value['swipeUpToExit'] == true,
       statusBar: value['statusBar'] != false,
       navigationBar: value['navigationBar'] != false,
-      imageViewing: value['imageViewing'] != false,
+      // 旧开关关闭时，保留轻点图片走普通阅读操作的习惯。
+      imageViewingGesture: switch (value['imageViewingGesture']) {
+        'tap' => ImageViewingGesture.tap,
+        'longPress' => ImageViewingGesture.longPress,
+        _ when value['imageViewing'] == false => ImageViewingGesture.longPress,
+        _ => ImageViewingGesture.tap,
+      },
       pdfFixedViewMode:
           (value['pdfFixedViewMode'] ?? value['pdfFixedViewMenu']) == true,
+      pageTurnDurationMs: PageTurnTiming.read(value['pageTurnDurationMs']),
+      leftTapNextPage: value['leftTapNextPage'] == true,
+      desktopEdgeContents: value['desktopEdgeContents'] == true,
+      desktopContentsPinned: value['desktopContentsPinned'] == true,
+      desktopShortcuts: shortcuts is Map<String, dynamic>
+          ? Map.unmodifiable({
+              for (final entry in shortcuts.entries)
+                if (entry.value case final int keyId) entry.key: keyId,
+            })
+          : const {},
     );
   }
 
@@ -44,8 +61,14 @@ class DriftReadingControlsRepository implements ReadingControlsRepository {
         'swipeUpToExit': value.swipeUpToExit,
         'statusBar': value.statusBar,
         'navigationBar': value.navigationBar,
-        'imageViewing': value.imageViewing,
+        'imageViewingGesture': value.imageViewingGesture.name,
         'pdfFixedViewMode': value.pdfFixedViewMode,
+        'pageTurnDurationMs': value.pageTurnDurationMs,
+        'leftTapNextPage': value.leftTapNextPage,
+        'desktopEdgeContents': value.desktopEdgeContents,
+        'desktopContentsPinned': value.desktopContentsPinned,
+        if (value.desktopShortcuts.isNotEmpty)
+          'desktopShortcuts': value.desktopShortcuts,
       }),
       DateTime.now().toUtc().toIso8601String(),
     ],

@@ -14,6 +14,13 @@ use super::value::{
     Shadow,
 };
 
+#[derive(Clone, Debug)]
+pub(super) struct LinkInk {
+    pub color: Option<Color>,
+    pub reader_text: bool,
+    pub vars: HashMap<String, String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Computed {
     pub font_size: Option<FontSize>,
@@ -27,8 +34,9 @@ pub struct Computed {
     pub font_style: Option<&'static str>,
     pub font_family: Option<Vec<String>>,
     pub language: Option<String>,
-    pub visited_ink: Option<Color>,
-    pub active_ink: Option<Color>,
+    pub link_node: Option<usize>,
+    pub reader_text_ink: bool,
+    pub(super) link_ink: [Option<LinkInk>; 2],
     pub emphasis: Option<String>,
     pub emphasis_position: Option<String>,
     pub emphasis_color: Option<Color>,
@@ -145,11 +153,20 @@ impl Computed {
         if let Some(value) = self.font_style {
             out.insert("fy".to_owned(), json!(value));
         }
-        if let Some(v) = &self.visited_ink {
-            out.insert("vi".into(), v.to_json());
+        if self.reader_text_ink {
+            out.insert("lr".into(), json!(true));
         }
-        if let Some(v) = &self.active_ink {
-            out.insert("ai".into(), v.to_json());
+        for (key, ink) in ["vi", "ai"].into_iter().zip(&self.link_ink) {
+            if let Some(ink) = ink
+                && (ink.color != self.color || ink.reader_text != self.reader_text_ink)
+            {
+                let value = match &ink.color {
+                    Some(color) => color.to_json(),
+                    None if ink.reader_text => json!("text"),
+                    None => json!("link"),
+                };
+                out.insert(key.into(), value);
+            }
         }
         if let Some(v) = &self.language {
             out.insert("lang".into(), json!(v));

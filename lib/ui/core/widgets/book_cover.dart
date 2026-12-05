@@ -118,6 +118,10 @@ class BookCover extends StatelessWidget {
       fontWeight: FontWeight.w600,
       letterSpacing: 0.4,
     );
+    final labelCorners = BorderRadius.only(
+      topLeft: Radius.circular(radius),
+      bottomRight: Radius.circular(radius),
+    );
     final path = imagePath;
     final Widget cover;
     if (preset case final preset?) {
@@ -170,9 +174,31 @@ class BookCover extends StatelessWidget {
         cover,
         if (pinned)
           Positioned(
-            top: GtSpacing.s1,
-            left: GtSpacing.s1,
-            child: _PinBadge(size: (w * .24).clamp(18.0, 24.0)),
+            top: 0,
+            left: 0,
+            child: IgnorePointer(
+              child: Semantics(
+                label: '已置顶',
+                child: DecoratedBox(
+                  // 小号白色线稿需要稳定的底色，避免亮色封面吞掉线条。
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF757570),
+                    borderRadius: labelCorners,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 2,
+                    ),
+                    child: GtIcon(
+                      GtIcons.pin,
+                      size: (w * .15).clamp(12.0, 15.0),
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
         if (format case final format?)
           Positioned(
@@ -184,10 +210,7 @@ class BookCover extends StatelessWidget {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: const Color(0xFF9B9B96),
-                  borderRadius: BorderRadius.only(
-                    topLeft: Radius.circular(radius),
-                    bottomRight: Radius.circular(radius),
-                  ),
+                  borderRadius: labelCorners,
                 ),
                 child: Padding(
                   padding: EdgeInsets.symmetric(
@@ -409,33 +432,6 @@ class _DeletableCoverImage extends FileImage {
   Future<ui.Codec> _decode(File file, ImageDecoderCallback decode) async {
     final bytes = await file.readAsBytes();
     return decode(await ui.ImmutableBuffer.fromUint8List(bytes));
-  }
-}
-
-class _PinBadge extends StatelessWidget {
-  const _PinBadge({required this.size});
-
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.gtColors;
-    return IgnorePointer(
-      child: Semantics(
-        label: '已置顶',
-        child: Container(
-          width: size,
-          height: size,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: colors.actionPrimary,
-            shape: BoxShape.circle,
-            border: Border.all(color: colors.onPrimary.withValues(alpha: .6)),
-          ),
-          child: GtIcon(GtIcons.pin, size: size * .68, color: colors.onPrimary),
-        ),
-      ),
-    );
   }
 }
 

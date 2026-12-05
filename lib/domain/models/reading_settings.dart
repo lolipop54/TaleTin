@@ -6,6 +6,7 @@
 library;
 
 import 'book.dart';
+import 'custom_reading_theme.dart';
 
 /// 排版模式（设计文档 2.4「排版模式」）。
 ///
@@ -48,19 +49,24 @@ enum PageTurnEffect {
   slide('平移翻页'),
   cover('覆盖翻页'),
   curl('仿真翻页'),
-  scroll('滚动');
+  scroll('滚动'),
+  inkWash('焚书坑儒');
 
   const PageTurnEffect(this.label);
   final String label;
   static const pdfFreeViewEffects = [slide, scroll];
+  static const basicEffects = [none, slide, cover, curl, scroll];
+  // 安卓和 Windows 的简化排版在仿真之后提供焚书坑儒，沿用已保存的 inkWash 值。
+  static const simplifiedEffects = [none, slide, cover, curl, inkWash, scroll];
 
   PageTurnEffect forPdfFreeView() =>
       this == PageTurnEffect.scroll ? this : PageTurnEffect.slide;
 
-  static PageTurnEffect fromCode(Object? code) => values.firstWhere(
-    (value) => value.name == code,
-    orElse: () => PageTurnEffect.curl,
-  );
+  static PageTurnEffect fromCode(
+    Object? code, {
+    PageTurnEffect fallback = PageTurnEffect.curl,
+  }) =>
+      values.firstWhere((value) => value.name == code, orElse: () => fallback);
 }
 
 /// 参数取值范围与默认值（设计文档 9.3 Token 表）。
@@ -119,6 +125,7 @@ class ReadingSettings {
     this.layoutMode = ReadingLayoutMode.simplified,
     this.pdfLayoutMode = ReadingLayoutMode.original,
     this.pageTurnEffect = PageTurnEffect.curl,
+    this.pdfPageTurnEffect = PageTurnEffect.curl,
     this.autoScrollSpeed = 24,
     this.autoScanSeconds = 8,
     this.bookEdges = false,
@@ -186,6 +193,9 @@ class ReadingSettings {
 
   final PageTurnEffect pageTurnEffect;
 
+  /// PDF 原页的选择，自由视图和固定视图共用；电子书模式使用 pageTurnEffect。
+  final PageTurnEffect pdfPageTurnEffect;
+
   /// 滚动速度用逻辑像素/秒；扫描耗时单独保存，互不换算。
   final double autoScrollSpeed;
   final int autoScanSeconds;
@@ -224,6 +234,7 @@ class ReadingSettings {
     ReadingLayoutMode? layoutMode,
     ReadingLayoutMode? pdfLayoutMode,
     PageTurnEffect? pageTurnEffect,
+    PageTurnEffect? pdfPageTurnEffect,
     double? autoScrollSpeed,
     int? autoScanSeconds,
     bool? bookEdges,
@@ -257,6 +268,7 @@ class ReadingSettings {
     layoutMode: layoutMode ?? this.layoutMode,
     pdfLayoutMode: pdfLayoutMode ?? this.pdfLayoutMode,
     pageTurnEffect: pageTurnEffect ?? this.pageTurnEffect,
+    pdfPageTurnEffect: pdfPageTurnEffect ?? this.pdfPageTurnEffect,
     autoScrollSpeed: (autoScrollSpeed ?? this.autoScrollSpeed).clamp(12, 80),
     autoScanSeconds: (autoScanSeconds ?? this.autoScanSeconds).clamp(2, 30),
     bookEdges: bookEdges ?? this.bookEdges,
@@ -283,6 +295,7 @@ class ReadingSettings {
         layoutMode: overrides.layoutMode ?? layoutMode,
         pdfLayoutMode: pdfLayoutMode,
         pageTurnEffect: overrides.pageTurnEffect ?? pageTurnEffect,
+        pdfPageTurnEffect: pdfPageTurnEffect,
         autoScrollSpeed: overrides.autoScrollSpeed ?? autoScrollSpeed,
         autoScanSeconds: overrides.autoScanSeconds ?? autoScanSeconds,
         bookEdges: overrides.bookEdges ?? bookEdges,
@@ -306,6 +319,7 @@ class ReadingSettings {
     'layoutMode': layoutMode.code,
     'pdfLayoutMode': pdfLayoutMode.code,
     'pageTurnEffect': pageTurnEffect.name,
+    'pdfPageTurnEffect': pdfPageTurnEffect.name,
     'autoScrollSpeed': autoScrollSpeed,
     'autoScanSeconds': autoScanSeconds,
     'bookEdges': bookEdges,
@@ -324,6 +338,7 @@ class ReadingSettings {
     final padding = (json['horizontalPadding'] as num?)?.toDouble();
     final indent = json['indent'];
     final family = json['fontFamily'];
+    final turn = PageTurnEffect.fromCode(json['pageTurnEffect']);
     return ReadingSettings(
       fontSize: size == null
           ? base.fontSize
@@ -359,7 +374,12 @@ class ReadingSettings {
         json['pdfLayoutMode'],
         fallback: base.pdfLayoutMode,
       ),
-      pageTurnEffect: PageTurnEffect.fromCode(json['pageTurnEffect']),
+      pageTurnEffect: turn,
+      // 兼容旧设置和备份。下次保存时两项同时落库，之后可独立修改。
+      pdfPageTurnEffect: PageTurnEffect.fromCode(
+        json['pdfPageTurnEffect'],
+        fallback: turn,
+      ),
       autoScrollSpeed:
           (json['autoScrollSpeed'] as num?)?.toDouble().clamp(12, 80) ?? 24,
       autoScanSeconds:
@@ -387,6 +407,7 @@ class ReadingSettings {
       other.layoutMode == layoutMode &&
       other.pdfLayoutMode == pdfLayoutMode &&
       other.pageTurnEffect == pageTurnEffect &&
+      other.pdfPageTurnEffect == pdfPageTurnEffect &&
       other.autoScrollSpeed == autoScrollSpeed &&
       other.autoScanSeconds == autoScanSeconds &&
       other.bookEdges == bookEdges &&
@@ -409,6 +430,7 @@ class ReadingSettings {
     layoutMode,
     pdfLayoutMode,
     pageTurnEffect,
+    pdfPageTurnEffect,
     bookEdges,
     landscape,
     landscapeSpread,
@@ -598,7 +620,10 @@ class GlobalReadingPreferences {
   const GlobalReadingPreferences({
     this.typography = kBuiltinReadingSettings,
     this.themeId,
+    this.customThemes = const [],
   });
+
+  final List<CustomReadingTheme> customThemes;
 
   /// 库里没有任何设置时使用（内置默认值）
   static const defaults = GlobalReadingPreferences();
@@ -612,8 +637,9 @@ class GlobalReadingPreferences {
   bool operator ==(Object other) =>
       other is GlobalReadingPreferences &&
       other.typography == typography &&
-      other.themeId == themeId;
+      other.themeId == themeId &&
+      other.customThemes == customThemes;
 
   @override
-  int get hashCode => Object.hash(typography, themeId);
+  int get hashCode => Object.hash(typography, themeId, customThemes);
 }

@@ -20,7 +20,13 @@ import 'note_tab.dart';
 
 /// 书签页签：按摘录或章节名搜索，可跳回原位置或删除。
 class BookmarkTab extends ConsumerStatefulWidget {
-  const BookmarkTab({super.key, required this.bookId, required this.query});
+  const BookmarkTab({
+    super.key,
+    required this.bookId,
+    required this.query,
+    this.onJumped,
+  });
+  final VoidCallback? onJumped;
 
   final String bookId;
   final String query;
@@ -93,8 +99,9 @@ class _BookmarkTabState extends ConsumerState<BookmarkTab> {
                         .value
                         ?.holdPageDuringJump
                   : null;
+              final onJumped = widget.onJumped;
               Future<void> jump() async {
-                vm.closePanel(collapseControls: true);
+                if (onJumped == null) vm.closePanel(collapseControls: true);
                 if (hold != null) {
                   await hold(() => notifier.goToBookmark(bookmark));
                 } else {
@@ -107,6 +114,7 @@ class _BookmarkTabState extends ConsumerState<BookmarkTab> {
                 await ref
                     .read(readerProgressReturnProvider(bookId).notifier)
                     .jump(jump);
+                if (mounted) onJumped?.call();
                 // 面板此时已关闭，不再读取页面的ref；实际落点由会话上报日志记录。
                 traceBookmark('jump-complete', {'id': bookmark.id});
               } catch (appError, appStack) {

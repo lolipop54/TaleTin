@@ -22,6 +22,9 @@ import '../view_models/backup_view_model.dart';
 import '../../achievements/view_models/notes_providers.dart';
 import '../../../core/widgets/state_views.dart';
 import 'global_typography_view.dart';
+import 'dictionary_settings_view.dart';
+import '../../../../data/services/dictionary_library.dart';
+import '../../../../data/services/offline_dictionary.dart';
 import 'reading_more_settings_view.dart';
 import '../widgets/reading_controls_options.dart';
 import '../view_models/reading_backgrounds.dart';
@@ -72,7 +75,7 @@ class SettingsView extends ConsumerWidget {
             GtSpacing.s6 + MediaQuery.paddingOf(context).bottom,
           ),
           children: [
-            const SettingsHeader(titleSize: 25),
+            settingsHeading,
             for (final category in SettingsCategory.values) ...[
               const SizedBox(height: GtSpacing.s4),
               _sectionHeader(context, category.label),
@@ -134,6 +137,15 @@ class SettingsView extends ConsumerWidget {
           ready: globalTypographyReadyProvider.future,
         ),
       ),
+      if (offlineDictionaryIncluded)
+        SettingsRow(
+          label: '词典',
+          onTap: () => openSettingsPage(
+            context,
+            const DictionarySettingsView(),
+            ready: dictionarySourcesProvider.future,
+          ),
+        ),
       SettingsRow(
         label: '更多设置',
         onTap: () => openSettingsPage(

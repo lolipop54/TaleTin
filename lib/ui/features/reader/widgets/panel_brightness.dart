@@ -17,7 +17,7 @@ import '../view_models/pdf_book_provider.dart';
 import '../../settings/widgets/settings_slider.dart';
 
 /// 亮度面板（参考图 03-2）。
-/// 跟随系统开关与带百分比的应用窗口亮度滑块。
+/// 带百分比的应用窗口亮度滑块，右侧为「随系统」开关。
 ///
 /// 亮度、主题和背景全局保存；跟随系统时保留上一次自定义值，
 /// 拖动滑块就保存全局亮度并立刻作用到窗口；离开阅读页窗口恢复原亮度（S14）。
@@ -56,29 +56,10 @@ class PanelBrightness extends ConsumerWidget {
           children: [
             const SizedBox(height: GtSpacing.s2),
             if (!readerUsesDesktopPanels) ...[
-              // 跟随系统亮度
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      '跟随系统亮度',
-                      style: GtText.body(colors.textPrimary),
-                    ),
-                  ),
-                  GtSwitch(
-                    value: followSystem,
-                    onChanged: (follow) =>
-                        vm.setBrightness(follow ? null : shown),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '阅读时屏幕常亮',
-                      style: GtText.body(colors.textPrimary),
-                    ),
+                    child: Text('屏幕常亮', style: GtText.body(colors.textPrimary)),
                   ),
                   GtSwitch(
                     value: controls.keepAwake,
@@ -92,33 +73,59 @@ class PanelBrightness extends ConsumerWidget {
                 ],
               ),
               const SizedBox(height: GtSpacing.s3),
-              SettingsSlider(
-                trackThickness: GtSliderSize.trackThicknessLarge,
-                thumbRadius: GtSliderSize.thumbRadiusLarge,
-                compact: true,
-                backgroundColor: ReaderSheet.backgroundOf(context),
-                label: '',
-                value: shown,
-                min: 0,
-                max: 1,
-                divisions: 100,
-                format: (v) => '${(v * 100).round()}%',
-                save: vm.setBrightness,
-                onPreview: ref
-                    .read(brightnessPreviewProvider(bookId).notifier)
-                    .set,
-                leading: Image.asset(
-                  'assets/icons_used/亮度-.webp',
-                  width: 24,
-                  height: 24,
-                  color: colors.textSecondary,
-                ),
-                trailing: Image.asset(
-                  'assets/icons_used/亮度+.webp',
-                  width: 24,
-                  height: 24,
-                  color: colors.textSecondary,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: SettingsSlider(
+                      trackThickness: GtSliderSize.trackThicknessLarge,
+                      thumbRadius: GtSliderSize.thumbRadiusLarge,
+                      compact: true,
+                      backgroundColor: ReaderSheet.backgroundOf(context),
+                      label: '',
+                      value: shown,
+                      min: 0,
+                      max: 1,
+                      divisions: 100,
+                      format: (v) => '${(v * 100).round()}%',
+                      save: vm.setBrightness,
+                      onPreview: ref
+                          .read(brightnessPreviewProvider(bookId).notifier)
+                          .set,
+                      leading: Image.asset(
+                        'assets/icons_used/亮度-.webp',
+                        width: 24,
+                        height: 24,
+                        color: colors.textSecondary,
+                      ),
+                      trailing: Image.asset(
+                        'assets/icons_used/亮度+.webp',
+                        width: 24,
+                        height: 24,
+                        color: colors.textSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: GtSpacing.s3),
+                  MergeSemantics(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '随系统',
+                          style: GtText.body(colors.textPrimary)
+                              .copyWith(fontSize: 13),
+                        ),
+                        // 只缩小开关外观，保留完整的触摸范围。
+                        GtSwitch(
+                          scale: 0.65,
+                          value: followSystem,
+                          onChanged: (follow) =>
+                              vm.setBrightness(follow ? null : shown),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: GtSpacing.s4),
               Container(height: 1, color: colors.borderSubtle),

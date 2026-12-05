@@ -104,7 +104,7 @@ Princeton University and LICENSEE agrees to preserve same.
 CC-CEDICT
 © CC-CEDICT contributors. 原版 CEDICT 由 Paul Denisowski 发起。
 来源及版本：https://www.mdbg.net/chinese/dictionary?page=cc-cedict
-数据快照：2026-11-11 02:50:39 UTC。
+数据快照：2026-12-02 23:34:53 UTC。
 从 CC-CEDICT 提取简繁词头和拼音。已有英文释义使用 Helsinki-NLP OPUS-MT 英译中模型生成简体中文译文，经规则检查和抽样校对。
 CC-CEDICT 词条及译文依据 Creative Commons 署名—相同方式共享 4.0 国际许可分发。
 https://creativecommons.org/licenses/by-sa/4.0/deed.zh-hans

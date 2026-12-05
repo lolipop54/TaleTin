@@ -5,6 +5,9 @@ typedef struct GtScanResult {
   uint8_t *data;
   size_t length;
 } GtScanResult;
+// A dictionary operation owns its result until close. Status 0 is success.
+void *gt_mdict_read(const uint8_t *request, size_t length, GtScanResult *result, uint32_t *status);
+void gt_mdict_close(void *handle);
 // Result views belong to the handle until its next call/close. Legacy free is a no-op.
 // The caller owns bounds[2]. Both offsets and hit use UTF-16 code units.
 uint32_t gt_chinese_word_at(const uint16_t *text, size_t length, size_t hit, uint32_t *bounds);

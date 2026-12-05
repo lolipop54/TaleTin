@@ -7,12 +7,13 @@ import '../../../../core/diagnostics/app_errors.dart';
 import '../../../../domain/models/reading_background.dart';
 import '../../../../platform/channels/system_toast.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/theme/reading_theme.dart';
 import '../view_models/global_reading_settings.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_button.dart';
-import '../../../core/widgets/gt_dialog_action.dart';
-import '../../../core/widgets/gt_icon.dart';
+import '../../../core/widgets/reading_delete_confirmation.dart';
+import '../../../core/widgets/reading_color_swatch.dart';
+import '../../../../app/di/theme_providers.dart';
+import '../../reader/view_models/reader_settings_mapper.dart';
 import '../../reader/view_models/reader_settings_view_model.dart';
 import '../view_models/reading_backgrounds.dart';
 
@@ -88,24 +89,7 @@ class _ReadingBackgroundChoicesState
   });
 
   Future<void> _delete(ReadingBackground item) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.gtColors.surface,
-        title: Text('删除${item.label}？'),
-        actions: [
-          GtDialogAction(
-            label: '取消',
-            onPressed: () => Navigator.pop(context, false),
-          ),
-          GtDialogAction(
-            label: '删除',
-            role: GtDialogActionRole.danger,
-            onPressed: () => Navigator.pop(context, true),
-          ),
-        ],
-      ),
-    );
+    final confirmed = await confirmReadingItemDeletion(context, item.label);
     if (confirmed == true && mounted) {
       await _run(
         () => ref.read(readingBackgroundsProvider.notifier).remove(item.id),
@@ -125,16 +109,16 @@ class _ReadingBackgroundChoicesState
         ? catalog.globalId
         : settings?.theme.backgroundId;
     final colors = context.gtColors;
-    final globalThemeId = bookId == null
-        ? ref.watch(globalSettingsProvider).value?.themeId
+    final global = bookId == null
+        ? ref.watch(globalSettingsProvider).value
         : null;
     final solid =
         settings?.theme.background ??
-        (ReadingTheme.values
-                    .where((t) => t.name == globalThemeId)
-                    .firstOrNull ??
-                kDefaultReadingTheme)
-            .background;
+        readingThemeOf(
+          global?.themeId,
+          custom: global?.customThemes ?? const [],
+          dark: ref.watch(appDarkAppearanceProvider),
+        ).background;
     final root = ref.watch(libraryRootPathProvider);
     return LayoutBuilder(
       builder: (context, box) {
@@ -163,39 +147,11 @@ class _ReadingBackgroundChoicesState
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
+                ReadingColorSwatch(
                   height: bookId == null ? 48 : 44,
-                  decoration: BoxDecoration(
-                    color: solid,
-                    borderRadius: BorderRadius.circular(GtRadius.control),
-                  ),
-                  // 图片先按外轮廓裁切，边框最后绘制，避免方形缩略图盖住圆角。
-                  foregroundDecoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(GtRadius.control),
-                    border: Border.all(
-                      color: chosen
-                          ? colors.actionPrimary
-                          : colors.borderSubtle,
-                      width: chosen ? 2 : 1,
-                    ),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      preview,
-                      if (chosen)
-                        Positioned(
-                          right: 3,
-                          bottom: 3,
-                          child: GtIcon(
-                            GtIcons.checkCircle,
-                            size: 16,
-                            color: colors.actionPrimary,
-                          ),
-                        ),
-                    ],
-                  ),
+                  background: solid,
+                  selected: chosen,
+                  child: preview,
                 ),
                 const SizedBox(height: GtSpacing.s1),
                 Text(

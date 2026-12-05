@@ -22,6 +22,7 @@ import '../../engine/parsers/epub/epub_archive.dart';
 import '../../core/io/publication_cache_path.dart';
 import '../../engine/parsers/epub/epub_sanitizer.dart';
 import '../../engine/parsers/epub/epub_source_reader.dart';
+import '../../engine/parsers/epub/footnote_typography.dart';
 import '../../engine/parsers/epub/xhtml_blocks.dart';
 import 'book_source_path.dart';
 import 'indexed_chapter_reader.dart';
@@ -138,6 +139,18 @@ class EpubSourceWorker {
 
   Future<String?> document(String entry) async =>
       await _request('document', entry) as String?;
+
+  Future<StyledFootnote?> styledFootnote(
+    String entry,
+    String fragment,
+    String? numberedNote,
+    FootnoteEnvironment environment,
+  ) async => await _request('styled_footnote', (
+    entry,
+    fragment,
+    numberedNote,
+    environment,
+  )) as StyledFootnote?;
 
   Future<({Uint8List bytes, String digest})?> fontResource(
     String entry, {
@@ -262,6 +275,8 @@ Future<void> _run(_Start start) async {
       },
     );
     start.reply.send((0, (commands.sendPort, store.entries), null, null));
+    final footnotes =
+        <(String, String, String?, FootnoteEnvironment), StyledFootnote>{};
     // 不同资源的磁盘 I/O 可并行；同步解压和 DOM 处理只占用本 isolate。
     // 同一条目由 _Resources 合并，close 由主线程等全部应答后才发送。
     commands.listen((dynamic message) async {
@@ -281,6 +296,7 @@ Future<void> _run(_Start start) async {
         if (operation == 'resource' ||
             operation == 'font_resource' ||
             operation == 'document' ||
+            operation == 'styled_footnote' ||
             operation == 'toc_positions' ||
             operation == 'toc_index' ||
             operation == 'toc_headings' ||
@@ -331,14 +347,46 @@ Future<void> _run(_Start start) async {
             }
             final bytes = await store.load(entry);
             if (bytes != null) {
-              result = (
-                TransferableTypedData.fromList([bytes]),
-                sha256.convert(bytes).toString(),
-              );
+              // Keep the same SHA-256 alias without scanning a large font in Dart.
+              final hash = NativeSha256();
+              try {
+                hash.add(bytes);
+                result = (
+                  TransferableTypedData.fromList([bytes]),
+                  hash.finish(),
+                );
+              } finally {
+                hash.close();
+              }
             }
           case 'document':
             final bytes = await store.load(entry!);
             result = bytes == null ? null : decodeTextBytes(bytes);
+          case 'styled_footnote':
+            final key =
+                argument as (String, String, String?, FootnoteEnvironment);
+            final (name, fragment, numbered, environment) = key;
+            result = footnotes.remove(key);
+            if (result == null) {
+              final bytes = await store.load(name);
+              if (bytes == null) break;
+              result =
+                  footnotes.remove(key) ??
+                  readStyledFootnote(
+                    decodeTextBytes(bytes),
+                    name,
+                    fragment,
+                    numbered,
+                    environment,
+                    (path) {
+                      final css = store.reader.readEntry(path);
+                      return css == null ? null : decodeTextBytes(css);
+                    },
+                  );
+            }
+            // Keep only the most recently opened notes, never the processed DOM.
+            footnotes[key] = result as StyledFootnote;
+            if (footnotes.length > 16) footnotes.remove(footnotes.keys.first);
           case 'toc_positions':
             final (name, fragments) = argument as (String, List<String>);
             final chapterId = start.chapters[store.entries.indexOf(name)].id;
@@ -547,7 +595,8 @@ class _Resources {
         ),
       );
       final cached = _cached(entry);
-      if ((cache == null || persistentImages.contains(entry)) && await imported.exists()) {
+      if ((cache == null || persistentImages.contains(entry)) &&
+          await imported.exists()) {
         try {
           trace?.details['hit'] = 'imported';
           return await imported.readAsBytes();

@@ -10,6 +10,26 @@ impl Builder {
             return;
         }
         let mut block = resolved;
+        // Reserve geometry from this occurrence, including when the same URL has two sizes.
+        // Downloaded pixels never feed back into pagination.
+        if block["resource"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("remote-pictures/"))
+        {
+            let pixels = |name| {
+                attr(n, name)
+                    .and_then(|s| s.trim().trim_end_matches("px").parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0 && *v <= 65535.0)
+            };
+            let width = pixels("width")
+                .or_else(|| pixels("data-w"))
+                .unwrap_or(640.0);
+            let height = pixels("height")
+                .or_else(|| pixels("data-ratio").map(|ratio| width * ratio))
+                .unwrap_or(width * 0.75);
+            block["width"] = json!(width.round().clamp(1.0, 65535.0) as u32);
+            block["height"] = json!(height.round().clamp(1.0, 65535.0) as u32);
+        }
         if let Some(alt) = attr(n, "alt") {
             // 多看也把注释全文放在无链接图标的 alt 中。同名图片可重复使用，
             // 只标记当前元素，已有链接继续按原来的目标处理。

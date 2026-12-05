@@ -10,6 +10,8 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+tempfile = "=3.27.0"
+mdictlib = { version = "=0.2.8", features = ["lzo"] }
 html5ever = "=0.40.1"
 serde_json = "=1.0.151"
 serde = { version = "1", features = ["derive", "rc"] }

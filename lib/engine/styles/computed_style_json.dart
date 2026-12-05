@@ -35,8 +35,9 @@ Map<String, Object?> textSpecToJson(TextStyleSpec spec) => {
   if (spec.textTransform != null) 'tt': spec.textTransform!.name,
   if (spec.verticalAlign != null) 'va': spec.verticalAlign!.toJson(),
   if (spec.whiteSpace != null) 'wsp': spec.whiteSpace!.name,
-  'vi': ?spec.visitedInk?.toJson(),
-  'ai': ?spec.activeInk?.toJson(),
+  'vi': ?_linkInkJson(spec.visitedInk, spec.visitedDefaultInk),
+  'ai': ?_linkInkJson(spec.activeInk, spec.activeDefaultInk),
+  if (spec.usesReaderTextInk) 'lr': true,
   'lang': ?spec.language,
   'em': ?spec.emphasis,
   'ep': ?spec.emphasisPosition,
@@ -67,12 +68,29 @@ TextStyleSpec textSpecFromJson(Object? json) {
     hyphens: json['hy'] as String?,
     visitedInk: ColorValue.fromJson(json['vi']),
     activeInk: ColorValue.fromJson(json['ai']),
+    visitedDefaultInk: _defaultLinkInk(json['vi']),
+    activeDefaultInk: _defaultLinkInk(json['ai']),
+    usesReaderTextInk: json['lr'] == true,
     language: json['lang'] as String?,
     emphasis: json['em'] as String?,
     emphasisPosition: json['ep'] as String?,
     emphasisColor: ColorValue.fromJson(json['ec']),
   );
 }
+
+Object? _linkInkJson(ColorValue? color, bool? defaultsToText) =>
+    color?.toJson() ??
+    switch (defaultsToText) {
+      true => 'text',
+      false => 'link',
+      null => null,
+    };
+
+bool? _defaultLinkInk(Object? value) => switch (value) {
+  'text' => true,
+  'link' => false,
+  _ => null,
+};
 
 /// 盒子外观。键：p 内边距、b 边框、bg 背景、r 圆角、sh 阴影、o overflow。
 Map<String, Object?> boxSpecToJson(BoxStyleSpec spec) => {

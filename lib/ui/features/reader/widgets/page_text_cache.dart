@@ -23,7 +23,7 @@ class PageTextCache {
 
   final _pictures =
       <
-        (Object, int, int, ui.Color, ui.Color, ui.Color, ui.Color?),
+        (Object, int, int, ui.Color, ui.Color, ui.Color, ui.Color, ui.Color?),
         ui.Picture
       >{};
 
@@ -50,6 +50,7 @@ class PageTextCache {
       theme.primary,
       theme.secondary,
       theme.background,
+      readingLinkColor(theme),
       // 表格和页眉在这一份文字指令之外绘制，仍使用实际纸面底色。
       ReaderTextPainter.usesBackdropForInk(theme) ? backdrop : null,
     );

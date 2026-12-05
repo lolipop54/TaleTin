@@ -8,6 +8,7 @@ import '../../../../engine/layout/scroll_chapter.dart';
 import '../../../core/theme/reading_theme.dart';
 import '../view_models/scroll_window.dart';
 import 'book_box_paint.dart';
+import 'book_paper.dart';
 import 'scroll_resources.dart';
 import 'page_information.dart';
 import 'book_colors.dart';
@@ -73,6 +74,7 @@ class ScrollCssBackgroundPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final options = window.options;
     if (options == null || window.entries.isEmpty) return;
+    final paper = readingPaperBounds(size, edges: options.settings.bookEdges);
     final offset = window.controller.hasClients
         ? window.controller.offset
         : 0.0;
@@ -81,15 +83,15 @@ class ScrollCssBackgroundPainter extends CustomPainter {
       final chapter = window.entries[i].layout;
       final after = before + chapter.height;
       final chapterArea = Rect.fromLTWH(
-        0,
+        paper.left,
         contentTop + before - offset,
-        size.width,
+        paper.width,
         chapter.height,
       );
       final viewport = Rect.fromLTWH(
-        0,
+        paper.left,
         contentTop,
-        size.width,
+        paper.width,
         options.contentHeight,
       );
       final visible = chapterArea.intersect(viewport);
@@ -120,6 +122,26 @@ class ScrollCssBackgroundPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(ScrollCssBackgroundPainter old) => true;
+}
+
+/// 只有章纸实际滚动时才重新画外沿。当前上下两章同屏时沿用
+/// 各章自己的裁切和偏移，不从正文截图取样，也不把两章画成同一种纸。
+class ScrollBookEdgePainter extends CustomPainter {
+  ScrollBookEdgePainter(this.theme, this.chapter) : super(repaint: chapter);
+  final ReadingTheme theme;
+  final ScrollCssBackgroundPainter? chapter;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paper = readingPaperBounds(size, edges: true);
+    paintBookPaper(canvas, size, theme.background, paintPaper: false,
+      edgePaper: theme.texture == null && chapter == null ? null : (canvas, left) {
+        paintReadingEdge(canvas, paper, left, theme.background, theme.texture?.image);
+        chapter?.paint(canvas, size);
+      });
+  }
+  @override
+  bool shouldRepaint(ScrollBookEdgePainter old) => old.theme != theme || old.chapter != chapter;
 }
 
 /// 每章只有一个背景原点。纹理是否平铺由 CSS 绘制器决定；

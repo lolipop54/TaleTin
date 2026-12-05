@@ -1,6 +1,10 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
+
+import 'paper_bar_colors.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -10,10 +14,13 @@ import '../../../domain/models/reading_background.dart';
 /// 一次准备的图片同时供 Flutter 画纸面、WebView 的本地图片请求使用。
 /// WebView 只收到短地址，不在每次排版、主题签名中重复传输整张图片。
 class ReadingBackgroundTexture {
-  ReadingBackgroundTexture._(this.id, this.image, this._bytes) {
+  ReadingBackgroundTexture._(this.id, this.image, this._bytes, this.barBands) {
     (_registered[id] ??= <ReadingBackgroundTexture>[]).add(this);
   }
   final String id;
+  // 栏色缓存只需要区分本次解码，不应因缓存一个颜色而留住旧图和原始字节。
+  final Object sampleKey = Object();
+  final TexturePaperBands? barBands;
   final ui.Image image;
   bool disposed = false;
   final Uint8List _bytes;
@@ -32,7 +39,15 @@ class ReadingBackgroundTexture {
         ? (await rootBundle.load(background.asset!)).buffer.asUint8List()
         : await File(p.join(root, background.path!)).readAsBytes();
     final image = await decodeBackground(bytes);
-    return ReadingBackgroundTexture._(background.id, image, bytes);
+    try {
+      final bands = defaultTargetPlatform == TargetPlatform.android
+          ? await TexturePaperBands.load(image)
+          : null;
+      return ReadingBackgroundTexture._(background.id, image, bytes, bands);
+    } catch (_) {
+      image.dispose();
+      rethrow;
+    }
   }
 
   void dispose() {
@@ -71,14 +86,16 @@ void paintReadingBackground(
   Canvas canvas,
   Size size,
   Color color,
-  ui.Image? image,
-) {
-  canvas.drawRect(Offset.zero & size, Paint()..color = color);
+  ui.Image? image, {
+  Offset origin = Offset.zero,
+}) {
+  final bounds = origin & size;
+  canvas.drawRect(bounds, Paint()..color = color);
   if (image != null) {
     canvas.drawImageRect(
       image,
       Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-      Offset.zero & size,
+      bounds,
       Paint()..filterQuality = FilterQuality.low,
     );
   }

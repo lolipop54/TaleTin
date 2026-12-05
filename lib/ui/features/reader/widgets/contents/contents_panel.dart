@@ -18,7 +18,18 @@ import '../../view_models/pdf_book_provider.dart';
 
 /// 目录、书签与笔记的综合面板装配入口。
 class PanelContents extends ConsumerStatefulWidget {
-  const PanelContents({super.key, required this.state, required this.bookId});
+  const PanelContents({
+    super.key,
+    required this.state,
+    required this.bookId,
+    this.pinButton,
+    this.listFocus,
+    this.onJumped,
+  });
+
+  final Widget? pinButton;
+  final FocusNode? listFocus;
+  final VoidCallback? onJumped;
 
   final ReaderState state;
   final String bookId;
@@ -31,8 +42,9 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
   final _searchController = TextEditingController();
   final _pagerKey = GlobalKey();
   late final _tabPosition = ValueNotifier<double>(
-    widget.state.contentsTab.clamp(0,
-      ref.read(pdfModeProvider(widget.bookId)) ? 1 : 2).toDouble(),
+    widget.state.contentsTab
+        .clamp(0, ref.read(pdfModeProvider(widget.bookId)) ? 1 : 2)
+        .toDouble(),
   );
 
   @override
@@ -48,62 +60,72 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
     final vm = ref.read(readerProvider.notifier);
     final colors = context.gtColors;
     final pdf = ref.watch(pdfModeProvider(widget.bookId));
-    final titles = ['目录', '书签', if (!pdf) '笔记'];
+    final inDrawer = widget.pinButton != null;
+    final titles = ['目录', '书签', if (!pdf) inDrawer ? '想法' : '笔记'];
     final tab = state.contentsTab.clamp(0, titles.length - 1);
 
-    return ReaderSheet(
-      title: titles[tab],
-      maxHeightFactor: readerUsesDesktopPanels ? 1 : 0.85,
-      onClose: vm.closePanel,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: colors.borderSubtle)),
-            ),
-            child: Stack(
-              children: [
-                Row(
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: colors.borderSubtle)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Stack(
                   children: [
-                    _tab(context, ref, 0, '目录'),
-                    _tab(context, ref, 1, '书签'),
-                    if (!pdf) _tab(context, ref, 2, '笔记'),
+                    Row(
+                      children: [
+                        _tab(context, ref, 0, '目录'),
+                        _tab(context, ref, 1, '书签'),
+                        if (!pdf) _tab(context, ref, 2, titles[2]),
+                      ],
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final tabWidth = constraints.maxWidth / titles.length;
+                          final lineWidth = inDrawer
+                              ? (tabWidth - 8).clamp(0.0, 64.0)
+                              : 64.0;
+                          return ValueListenableBuilder<double>(
+                            valueListenable: _tabPosition,
+                            builder: (_, position, _) => SizedBox(
+                              height: 3,
+                              child: Stack(
+                                children: [
+                                  Positioned(
+                                    left:
+                                        tabWidth * position +
+                                        (tabWidth - lineWidth) / 2,
+                                    width: lineWidth,
+                                    height: 3,
+                                    child: ColoredBox(
+                                      key: const Key('contents-tab-indicator'),
+                                      color: colors.actionPrimary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                   ],
                 ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: LayoutBuilder(
-                    builder: (context, constraints) =>
-                        ValueListenableBuilder<double>(
-                          valueListenable: _tabPosition,
-                          builder: (_, position, _) => SizedBox(
-                            height: 3,
-                            child: Stack(
-                              children: [
-                                Positioned(
-                                  left:
-                                      constraints.maxWidth / titles.length * position +
-                                      (constraints.maxWidth / titles.length - 64) / 2,
-                                  width: 64,
-                                  height: 3,
-                                  child: ColoredBox(
-                                    key: const Key('contents-tab-indicator'),
-                                    color: colors.actionPrimary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                  ),
-                ),
-              ],
-            ),
+              ),
+              ?widget.pinButton,
+            ],
           ),
-          if (!pdf) Padding(
+        ),
+        if (!pdf)
+          Padding(
             padding: const EdgeInsets.fromLTRB(
               GtSpacing.s5,
               GtSpacing.s3,
@@ -118,7 +140,7 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
                 hintText: switch (state.contentsTab) {
                   0 => '搜索章节',
                   1 => '搜索书签',
-                  _ => '搜索章节或笔记',
+                  _ => inDrawer ? '搜索章节或想法' : '搜索章节或笔记',
                 },
                 hintStyle: GtText.body(colors.textMuted).copyWith(fontSize: 13),
                 prefixIcon: Padding(
@@ -151,7 +173,10 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
               ),
             ),
           ),
-          Flexible(
+        Flexible(
+          child: Focus(
+            focusNode: widget.listFocus,
+            canRequestFocus: widget.listFocus != null,
             child: ContentsScrollArea(
               child: ContentsPager(
                 key: _pagerKey,
@@ -159,28 +184,49 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
                 onChanged: vm.setContentsTab,
                 onPositionChanged: (position) => _tabPosition.value = position,
                 children: [
-                  pdf ? PdfTocTab(bookId: widget.bookId) : TocTab(bookId: widget.bookId, query: _searchController.text),
+                  pdf
+                      ? PdfTocTab(bookId: widget.bookId)
+                      : TocTab(
+                          bookId: widget.bookId,
+                          query: _searchController.text,
+                          onJumped: widget.onJumped,
+                        ),
                   BookmarkTab(
+                    onJumped: widget.onJumped,
                     bookId: widget.bookId,
                     query: _searchController.text,
                   ),
-                  if (!pdf) BookNotesTab(
-                    bookId: widget.bookId,
-                    query: _searchController.text,
-                  ),
+                  if (!pdf)
+                    BookNotesTab(
+                      onJumped: widget.onJumped,
+                      bookId: widget.bookId,
+                      query: _searchController.text,
+                    ),
                 ],
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
+    return inDrawer
+        ? content
+        : ReaderSheet(
+            title: titles[tab],
+            maxHeightFactor: readerUsesDesktopPanels ? 1 : 0.85,
+            onClose: vm.closePanel,
+            child: content,
+          );
   }
 
   Widget _tab(BuildContext context, WidgetRef ref, int index, String label) {
     final colors = context.gtColors;
-    final selected = widget.state.contentsTab.clamp(0,
-      ref.watch(pdfModeProvider(widget.bookId)) ? 1 : 2) == index;
+    final selected =
+        widget.state.contentsTab.clamp(
+          0,
+          ref.watch(pdfModeProvider(widget.bookId)) ? 1 : 2,
+        ) ==
+        index;
     return Expanded(
       child: GtButton.raw(
         onPressed: () {

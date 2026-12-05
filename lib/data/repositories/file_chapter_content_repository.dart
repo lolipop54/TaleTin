@@ -21,6 +21,7 @@ import '../../domain/models/locator.dart';
 import '../../engine/normalization/source_position_matcher.dart';
 import '../../engine/styles/chapter_styler.dart';
 import '../../engine/layout/math_typesetting.dart';
+import '../../engine/layout/book_background.dart';
 import '../../domain/repositories/chapter_content_repository.dart';
 import '../../domain/services/text_preparation.dart';
 import '../services/refresh_legacy_publication_styles.dart';
@@ -33,6 +34,7 @@ import '../services/toc_progress_cache.dart';
 import '../services/chapter_content_worker.dart';
 import '../services/chapter_manifest.dart';
 import '../services/publication_cache.dart';
+import '../../core/io/remote_picture.dart';
 import '../../engine/parsers/epub/publication_spread_chapters.dart';
 import '../../engine/parsers/pdf/pdf_file.dart';
 import '../../engine/parsers/pdf/pdf_page_pictures.dart';
@@ -44,6 +46,7 @@ import '../../engine/parsers/epub/publication_section_store.dart';
 part '../services/pdf_chapter_reading.dart';
 part '../services/chapter_position_lookup.dart';
 part '../services/chapter_toc_reading.dart';
+part '../services/chapter_image_resources.dart';
 
 class FileChapterContentRepository implements ChapterContentRepository {
   @override
@@ -85,6 +88,7 @@ class FileChapterContentRepository implements ChapterContentRepository {
   ) => _retainPdfChapters(bookId, owner, chapters);
   final _manifests = <String, Future<ChapterManifest?>>{};
   final _publicationResources = <String, (String, Set<String>)>{};
+  final _legacySvgPaths = <String, Map<String, String>>{};
   final _pendingChapters = <String, Future<ChapterContent>>{};
   final _migrations = <String, Future<void>>{};
   final _migrationCancellations = <String, void Function()>{};
@@ -150,10 +154,12 @@ class FileChapterContentRepository implements ChapterContentRepository {
       if (index.format == 'pdf') _pdfBooks.add(bookId);
       if (index.format != 'txt') {
         _publicationResources['$bookId/${p.basename(directory)}'] = (
-          PublicationCache.assets(
-            PublicationCache.effectiveRoot(libraryRoot, cacheRoot),
-            bookId,
-            index.sourceDigest,
+          p.dirname(
+            PublicationCache.assets(
+              PublicationCache.effectiveRoot(libraryRoot, cacheRoot),
+              bookId,
+              index.sourceDigest,
+            ),
           ),
           {
             for (final entry in index.images.entries)
@@ -487,6 +493,7 @@ class FileChapterContentRepository implements ChapterContentRepository {
       // 命中后移到队尾，LRU 淘汰的是最久未用的那一章
       _chapters.remove(key);
       _chapters[key] = cached;
+      await _prepareLegacySvgs(bookId, chapter, cached);
       return cached;
     }
     var content = await _readChapterFile(bookId, chapter);
@@ -548,6 +555,7 @@ class FileChapterContentRepository implements ChapterContentRepository {
             await _legacyKindleSource(bookId, content),
       );
     }
+    await _prepareLegacySvgs(bookId, chapter, content);
     _chapters[key] = content;
     while (_chapters.length > cacheCapacity) {
       _chapters.remove(_chapters.keys.first);
@@ -675,25 +683,7 @@ class FileChapterContentRepository implements ChapterContentRepository {
     String bookId,
     int contentVersion,
     String resourcePath,
-  ) {
-    final formula = MathTypesetting.resourceFile(resourcePath);
-    if (formula != null) return formula;
-    final store = _publicationResources['$bookId/$contentVersion'];
-    if (store != null &&
-        resourcePath.startsWith('res/') &&
-        !store.$2.contains(resourcePath)) {
-      return p.join(store.$1, publicationCachePath(resourcePath.substring(4)));
-    }
-    return p.join(
-      libraryRoot,
-      bookId,
-      'content',
-      '$contentVersion',
-      resourcePath.startsWith('res/')
-          ? 'res/${publicationCachePath(resourcePath.substring(4))}'
-          : resourcePath,
-    );
-  }
+  ) => _imagePath(bookId, contentVersion, resourcePath);
 
   @override
   String chapterAbsolutePath(String bookId, Chapter chapter) =>
@@ -701,6 +691,9 @@ class FileChapterContentRepository implements ChapterContentRepository {
 
   @override
   void invalidate([String? bookId]) {
+    _legacySvgPaths.removeWhere(
+      (key, _) => bookId == null || key.startsWith('$bookId/'),
+    );
     if (bookId == null || _draftToWrite?.$1 == bookId) {
       _draftWriteTimer?.cancel();
       _draftToWrite = null;

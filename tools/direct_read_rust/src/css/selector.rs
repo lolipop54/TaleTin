@@ -98,24 +98,30 @@ impl AsRef<str> for AttrVal {
     }
 }
 
-/// 交互伪类不在正式书内样式里求值：遇到 `:hover` 等整条规则跳过，
-/// 与当前生产行为一致，也不偷偷承诺浏览器状态。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum NeverPseudoClass {}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkPseudoClass {
+    Link,
+    Visited,
+    Active,
+}
 
-impl ToCss for NeverPseudoClass {
-    fn to_css<W: fmt::Write>(&self, _: &mut W) -> fmt::Result {
-        match *self {}
+impl ToCss for LinkPseudoClass {
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        dest.write_str(match self {
+            Self::Link => ":link",
+            Self::Visited => ":visited",
+            Self::Active => ":active",
+        })
     }
 }
 
-impl NonTSPseudoClass for NeverPseudoClass {
+impl NonTSPseudoClass for LinkPseudoClass {
     fn is_active_or_hover(&self) -> bool {
-        match *self {}
+        *self == Self::Active
     }
 
     fn is_user_action_state(&self) -> bool {
-        match *self {}
+        self.is_active_or_hover()
     }
 }
 
@@ -134,7 +140,7 @@ impl PseudoElement for NeverPseudoElement {}
 pub struct CssSelectorImpl;
 
 impl SelectorImpl for CssSelectorImpl {
-    type ExtraMatchingData<'a> = ();
+    type ExtraMatchingData<'a> = Option<(usize, LinkPseudoClass)>;
     type AttrValue = AttrVal;
     type Identifier = Atom;
     type LocalName = Atom;
@@ -142,7 +148,7 @@ impl SelectorImpl for CssSelectorImpl {
     type NamespacePrefix = Ns;
     type BorrowedNamespaceUrl = str;
     type BorrowedLocalName = str;
-    type NonTSPseudoClass = NeverPseudoClass;
+    type NonTSPseudoClass = LinkPseudoClass;
     type PseudoElement = NeverPseudoElement;
 }
 
@@ -158,6 +164,20 @@ impl<'i> SelectorParser<'i> for CssSelectorParser {
 
     fn parse_nth_child_of(&self) -> bool {
         true
+    }
+
+    fn parse_non_ts_pseudo_class(
+        &self,
+        name: CowRcStr<'i>,
+    ) -> Result<LinkPseudoClass, ParseError<Self::Error>> {
+        match name.to_ascii_lowercase().as_str() {
+            "link" => Ok(LinkPseudoClass::Link),
+            "visited" => Ok(LinkPseudoClass::Visited),
+            "active" => Ok(LinkPseudoClass::Active),
+            _ => Err(ParseError::custom(
+                SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
+            )),
+        }
     }
 }
 
@@ -294,10 +314,17 @@ impl Element for ElementRef {
 
     fn match_non_ts_pseudo_class(
         &self,
-        _: &<Self::Impl as SelectorImpl>::NonTSPseudoClass,
-        _: &mut MatchingContext<Self::Impl>,
+        class: &LinkPseudoClass,
+        context: &mut MatchingContext<Self::Impl>,
     ) -> bool {
-        false
+        let state = context.extra_data.filter(|(node, _)| *node == self.0.id);
+        self.is_link()
+            && match class {
+                LinkPseudoClass::Link => {
+                    state.is_none_or(|(_, mode)| mode != LinkPseudoClass::Visited)
+                }
+                _ => state.is_some_and(|(_, mode)| mode == *class),
+            }
     }
 
     fn match_pseudo_element(
@@ -383,16 +410,10 @@ pub fn parse_selector_list<'i>(
     SelectorList::parse(&CssSelectorParser, input, ParseRelative::No)
 }
 
-pub fn matches_selector_list(
-    selectors: &SelectorList<CssSelectorImpl>,
-    element: &ElementRef,
-) -> Option<u32> {
-    matching_specificity(selectors.slice().iter(), element)
-}
-
 pub(super) fn matching_specificity<'a>(
     branches: impl Iterator<Item = &'a selectors::parser::Selector<CssSelectorImpl>>,
     element: &ElementRef,
+    state: Option<(usize, LinkPseudoClass)>,
 ) -> Option<u32> {
     let mut caches = selectors::context::SelectorCaches::default();
     let mut context = MatchingContext::new(
@@ -403,6 +424,7 @@ pub(super) fn matching_specificity<'a>(
         selectors::context::NeedsSelectorFlags::No,
         selectors::context::MatchingForInvalidation::No,
     );
+    context.extra_data = state;
     let mut best: Option<u32> = None;
     for selector in branches {
         if selectors::matching::matches_selector(selector, 0, None, element, &mut context) {

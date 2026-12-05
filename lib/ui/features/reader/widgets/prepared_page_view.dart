@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'page_canvas.dart';
 import 'prepared_page.dart';
+import 'remote_picture_page.dart';
 
 class PreparedPageTransfer extends InheritedWidget {
   const PreparedPageTransfer({
@@ -32,6 +33,11 @@ class _PreparedPageViewState extends State<PreparedPageView> {
   int _request = 0;
 
   void _reportReady(PageCanvas page) {
+    final cache = page.barCache;
+    if (cache != null && page.onPrepared != null) {
+      final colors = _ready!.surfaceFor(page).colors(cache);
+      if (colors != null) cache.show(colors);
+    }
     page.onPrepared?.call(_ready!);
     page.onReady?.call();
   }
@@ -64,9 +70,14 @@ class _PreparedPageViewState extends State<PreparedPageView> {
     final canReceive =
         _sameContent(transfer?.page, page) && !_sameContent(_ready?.page, page);
     if (_sameContent(_requested, page) &&
+        _requested?.theme == page.theme &&
+        _requested?.barCache == page.barCache &&
+        _requested?.barViewport == page.barViewport &&
         configuration == _configuration &&
         !canReceive) {
-      if (_sameContent(_ready?.page, page)) _reportReady(page);
+      if (_sameContent(_ready?.page, page) && _ready!.hasBarColors(page)) {
+        _reportReady(page);
+      }
       return;
     }
     _requested = page;
@@ -77,8 +88,11 @@ class _PreparedPageViewState extends State<PreparedPageView> {
       _ready?.dispose();
       _ready = null;
     }
-    final text = _sameContent(transfer?.page, page)
-        ? transfer!.clone()
+    final text =
+        _sameContent(transfer?.page, page) && transfer!.hasBarColors(page) && transfer.picturesCurrent(page)
+        ? (transfer.page.theme == page.theme
+              ? transfer.clone()
+              : transfer.cloneFor(page))
         : PreparedPage.textOnly(page);
     if (text != null) {
       _ready?.dispose();
@@ -113,13 +127,14 @@ class _PreparedPageViewState extends State<PreparedPageView> {
   Widget build(BuildContext context) {
     final ready = _ready;
     if (ready == null) return const Center(child: SizedBox.shrink());
-    final appearance = _sameContent(ready.page, widget.page)
+    final appearance =
+        _sameContent(ready.page, widget.page) && ready.hasBarColors(widget.page)
         ? widget.page
         : ready.page;
-    return CustomPaint(
+    return pageWithRemotePictures(CustomPaint(
       painter: _PreparedPainter(ready, appearance),
       size: Size.infinite,
-    );
+    ), [appearance], materials: [ready]);
   }
 }
 
@@ -136,7 +151,7 @@ class _PreparedPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) =>
-      page.paint(canvas, size, appearance: appearance);
+      page.paint(canvas, size, appearance: appearance, paintRemote: false);
 
   @override
   bool shouldRepaint(_PreparedPainter old) =>

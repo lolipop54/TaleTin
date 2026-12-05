@@ -122,6 +122,17 @@ class GtButton extends StatelessWidget {
     ),
   );
 
+  // 相邻标题栏文字各留 6dp，最后一项再补到距面板右边 16dp。
+  static const _headerActionPadding = 6.0;
+  static const headerActionEndGap = 16.0 - _headerActionPadding;
+  static const headerActionStyle = ButtonStyle(
+    minimumSize: WidgetStatePropertyAll(Size(0, 48)),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    padding: WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: _headerActionPadding, vertical: 8),
+    ),
+  );
+
   /// 工具栏图标按钮（如阅读页顶部栏的书签、全文搜索、已读）。
   /// 默认图标按钮的触摸容器是 48×48，比图标本身大一圈；工具栏一行里并排放几个时
   /// 显得空、也容易误触。传这个样式后触摸范围就是下面的 minimumSize

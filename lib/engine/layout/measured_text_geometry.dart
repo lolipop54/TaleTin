@@ -12,6 +12,7 @@ class MeasuredSegment {
     required this.left,
     required this.width,
     this.letterSpacing = 0,
+    this.addLetterSpacing = false,
     this.top = 0,
     this.baseline = 0,
     this.ruby,
@@ -27,6 +28,9 @@ class MeasuredSegment {
   /// 这一段文字自身宽度（像素）
   final double width;
   final double letterSpacing;
+
+  /// 标点补偿在原有字距上增加间隔；普通两端对齐沿用原有计算。
+  final bool addLetterSpacing;
   final double top, baseline;
   final RubyLabel? ruby;
 }
@@ -116,6 +120,7 @@ class MeasuredLine {
     required this.end,
     required this.height,
     required this.width,
+    this.punctuationTargetWidth,
     this.hyphenated = false,
     this.hardBreak = false,
     this.left = 0,
@@ -140,6 +145,10 @@ class MeasuredLine {
   /// 不到一个字的空档，标点避头尾时还会多出一个字的空档——绘制时按这个差值
   /// 拉开字距，行就能顶到右边（见 `createFragmentPainter` 的说明）。
   final double width;
+
+  /// 避头尾补偿后普通文字行占满的可用宽度，用于绘制和命中。
+  /// 混排行已在测量时分摊补偿，直接保存补偿后的片段坐标。
+  final double? punctuationTargetWidth;
 
   /// 显示层的英文断字连字符，不计入原文范围。
   final bool hyphenated;

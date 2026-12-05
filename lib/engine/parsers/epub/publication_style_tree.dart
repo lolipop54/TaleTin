@@ -26,7 +26,7 @@ class PublicationStyleTree {
   int _nextInline = 0;
 
   static File file(String directory, String digest) =>
-      File(p.join(directory, 'css-tree-2-$digest.json'));
+      File(p.join(directory, 'css-tree-3-$digest.json'));
 
   final _openingChapters = <String, List<String>>{};
   void chapter(String path, List<dynamic> tags, [List<dynamic>? opening]) {

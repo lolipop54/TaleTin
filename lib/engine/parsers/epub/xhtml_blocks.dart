@@ -9,6 +9,7 @@ import 'package:html/dom.dart';
 
 import '../../../core/diagnostics/import_timing.dart';
 import '../../../core/diagnostics/reader_work_trace.dart';
+import '../../../core/io/remote_picture.dart';
 import '../../../domain/models/book_document.dart';
 import '../../../domain/models/content_table.dart';
 import '../../../domain/services/toc_entry_index.dart';
@@ -23,18 +24,12 @@ export 'xhtml_models.dart';
 export 'style_references.dart';
 export 'book_styles.dart';
 
-// 这里只找需要读入的文件，语法校验、条件及实际展开由 Rust tokenizer 负责。
-// 注释和普通字符串整段跳过，带引号的 URL 保留内部空格。
-final _cssImportTokens = RegExp(
-  r'''/\*[\s\S]*?\*/|@import\b(?:\s|/\*[\s\S]*?\*/)*(?:url\(\s*)?(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^"')\s;]+))|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' '''
-      .trimRight(),
-  caseSensitive: false,
-);
-
 class XhtmlBlockBuilder {
   XhtmlBlockBuilder({
     required this.basePath,
     required this.resolveImage,
+    this.allowRemoteImages = true,
+    this.remoteCatalog,
     this.containsResource,
     this.legacyMobi = false,
     this.importTiming,
@@ -50,6 +45,8 @@ class XhtmlBlockBuilder {
   final bool legacyMobi;
   final String basePath;
   final ImageResolver resolveImage;
+  final bool allowRemoteImages;
+  final Set<String>? remoteCatalog;
 
   /// 核对样式表中的书内资源，只查归档目录，不解压图片。
   final bool Function(String entryPath)? containsResource;
@@ -123,62 +120,6 @@ class XhtmlBlockBuilder {
     styleResolver: styleResolver,
   );
 
-  /// 按 HTML 里 `<link>`／`<style>` 的真实顺序读出全部原始 CSS。
-  ///
-  /// 外链文本同时放进 [cssFiles]，让 Rust 在规则原位置展开 `@import`；调用方
-  /// 还可以额外提供书内其它 CSS（导入/读章时从归档列一次）。
-  ({List<Map<String, Object>> sources, Map<String, String> files})
-  _resolveCssSources(List<dynamic> tags) {
-    String? resolver(String path) =>
-        cssFiles[path] ?? styleTextResolver?.call(path);
-    final files = Map<String, String>.from(cssFiles);
-    final sources = <Map<String, Object>>[];
-    final seenImports = <String>{};
-    void addImports(String path, String text) {
-      // 只递归读取本章真正会展开的 @import，不把全书 CSS 都塞进每次转换的元数据。
-      for (final match in _cssImportTokens.allMatches(text)) {
-        final target = match.group(1) ?? match.group(2) ?? match.group(3);
-        if (target == null) continue;
-        final entry = resolveEntryPath(path, target);
-        if (entry == null || !seenImports.add(entry)) continue;
-        final imported = resolver(entry);
-        if (imported == null) continue;
-        files[entry] = imported;
-        addImports(entry, imported);
-      }
-    }
-
-    for (final raw in tags) {
-      final tag = (raw as Map).cast<String, dynamic>();
-      final value = tag['value'] as String;
-      final media = (tag['media'] as String? ?? '').trim();
-      String conditioned(String text) =>
-          media.isEmpty ? text : '@media $media {$text}';
-      if (tag['inline'] == true) {
-        if (value.trim().isEmpty) continue;
-        sources.add({
-          'path': basePath,
-          'text': conditioned(value),
-          'inline': true,
-        });
-        addImports(basePath, value);
-      } else {
-        final entry = resolveEntryPath(basePath, value);
-        if (entry == null) continue;
-        final text = resolver(entry);
-        if (text == null) continue;
-        files[entry] = text;
-        sources.add({
-          'path': entry,
-          'text': conditioned(text),
-          'inline': false,
-        });
-        addImports(entry, text);
-      }
-    }
-    return (sources: sources, files: files);
-  }
-
   /// TOC-only source mapping. Keep the full DOM and source pieces native and
   /// transfer only target blocks; grapheme snapping remains the Locator rule.
   static Map<String, double?>? anchorPositions(
@@ -226,7 +167,13 @@ class XhtmlBlockBuilder {
         trace.details['imageRefs'] = (references['images'] as List).length;
         trace.details['linkRefs'] = (references['links'] as List).length;
       }
-      final metadata = _metadata(references, basePath, resolveImage);
+      final metadata = _metadata(
+        references,
+        basePath,
+        resolveImage,
+        allowRemote: allowRemoteImages && !legacyMobi,
+        catalog: remoteCatalog,
+      );
       metadata['documentPath'] = basePath;
       if (legacyMobi) metadata['legacyMobi'] = true;
       if (trace != null) metadata['cssDiagnostics'] = true;
@@ -240,8 +187,11 @@ class XhtmlBlockBuilder {
       } else if (!statisticsOnly &&
           (styleTextResolver != null ||
               (styles == null && styleResolver == null))) {
-        final resolved = _resolveCssSources(
+        final resolved = resolvePublicationCssSources(
+          basePath,
           references['css'] as List? ?? const [],
+          styleTextResolver: styleTextResolver,
+          cssFiles: cssFiles,
         );
         if (resolved.sources.isNotEmpty) {
           metadata['cssSources'] = resolved.sources;
@@ -363,6 +313,8 @@ class XhtmlBlockBuilder {
     ImageResolver resolver, {
     ImportTiming? timing,
     List<Uint8List>? rawSources,
+    bool allowRemoteImages = true,
+    Set<String>? remoteCatalog,
     void Function(String, List<dynamic>, List<dynamic>?)? onStyleSources,
     bool statisticsOnly = true,
     bool legacyMobi = false,
@@ -391,6 +343,8 @@ class XhtmlBlockBuilder {
             (refs[i] as Map).cast<String, dynamic>(),
             paths[i],
             resolver,
+            allowRemote: allowRemoteImages && !legacyMobi,
+            catalog: remoteCatalog,
           ),
       ];
       final input = timing?.detail('resource_metadata', metadata) ?? metadata();
@@ -462,12 +416,25 @@ class XhtmlBlockBuilder {
 Map<String, Object> _metadata(
   Map<String, dynamic> refs,
   String base,
-  ImageResolver resolve,
-) {
+  ImageResolver resolve, {
+  bool allowRemote = true,
+  Set<String>? catalog,
+}) {
   final images = <String, Object>{}, links = <String, Object>{};
   for (final src in refs['images'] as List) {
     if (images.containsKey(src)) continue;
-    final path = resolveEntryPath(base, src as String);
+    final raw = src as String;
+    final remote = allowRemote ? RemotePicture.address(raw) : null;
+    if (remote != null) {
+      catalog?.add(remote.toString());
+      images[src] = {
+        'resource': RemotePicture.resource(remote),
+        'width': 640,
+        'height': 480,
+      };
+      continue;
+    }
+    final path = resolveEntryPath(base, raw);
     final image = path == null ? null : resolve(path);
     if (image != null) {
       images[src] = {

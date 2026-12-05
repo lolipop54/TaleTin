@@ -1,7 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+
+import 'mdict_definition.dart';
 
 import '../../../../data/services/offline_dictionary.dart';
 import '../../../core/theme/gt_tokens.dart';
@@ -146,11 +147,14 @@ class _DictionaryContentState extends State<_DictionaryContent> {
   @override
   Widget build(BuildContext context) {
     final primary = widget.theme.primary;
-    final accent = readingLinkColor(widget.theme);
+    final accent = widget.theme.controlsColors.actionPrimary;
     final base = TextStyle(color: primary, fontSize: 15, height: 1.55);
-    final bySource = <(String, Uri), List<DictionaryEntry>>{};
+    final bySource = <String, Map<String, List<DictionaryEntry>>>{};
     for (final entry in _entries) {
-      bySource.putIfAbsent((entry.word, entry.source), () => []).add(entry);
+      bySource
+          .putIfAbsent(entry.groupId, () => {})
+          .putIfAbsent(entry.word, () => [])
+          .add(entry);
     }
     final firstEntry = _entries.firstOrNull;
     final title = firstEntry != null && firstEntry.language == 'zh'
@@ -238,13 +242,26 @@ class _DictionaryContentState extends State<_DictionaryContent> {
                       ),
                     if (_characterError) Text('暂时无法查词，请重试', style: base),
                   ],
-                  for (final group in bySource.values)
-                    _WordDefinitions(
-                      term: title,
-                      entries: group,
-                      base: base,
-                      accent: accent,
+                  for (final words in bySource.values) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        words.values.first.first.sourceLabel,
+                        style: base.copyWith(
+                          color: accent,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
+                    for (final group in words.values)
+                      _WordDefinitions(
+                        term: title,
+                        entries: group,
+                        base: base,
+                        accent: accent,
+                      ),
+                  ],
                 ],
               ),
             ),
@@ -327,6 +344,7 @@ class _WordDefinitions extends StatelessWidget {
                 ),
             ],
           ),
+          if (entry.article case final article?) MdictDefinition(article, base),
           for (final (index, gloss) in entry.glosses.indexed)
             Padding(
               padding: const EdgeInsets.only(top: GtSpacing.s1),
@@ -347,29 +365,11 @@ class _WordDefinitions extends StatelessWidget {
             ),
           const SizedBox(height: GtSpacing.s2),
         ],
-        if (entries.every((entry) => entry.glosses.isEmpty))
+        if (entries.every(
+          (entry) => entry.glosses.isEmpty && entry.article == null,
+        ))
           Text('来源词库未提供释义', style: base),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: GtButton.raw(
-            onPressed: () => launchUrl(
-              entries.first.source,
-              mode: LaunchMode.externalApplication,
-            ),
-            borderRadius: BorderRadius.circular(GtRadius.control),
-            child: SizedBox(
-              height: 48,
-              child: Align(
-                widthFactor: 1,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  entries.first.sourceLabel,
-                  style: base.copyWith(color: accent, fontSize: 12),
-                ),
-              ),
-            ),
-          ),
-        ),
+        const SizedBox(height: 8),
       ],
     );
   }

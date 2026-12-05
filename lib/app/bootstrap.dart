@@ -65,6 +65,7 @@ import '../domain/services/achievement_service.dart';
 import '../domain/services/reading_statistics_service.dart';
 import '../data/repositories/drift_reading_statistics_repository.dart';
 import '../data/repositories/drift_statistics_settings_repository.dart';
+import '../data/repositories/drift_windows_window_repository.dart';
 
 /// 启动准备的超时时间：超过后进入错误与重试，不无限停在加载态。
 const Duration kStartupTimeout = Duration(seconds: 15);
@@ -213,6 +214,7 @@ Future<BootstrapResult> prepareApp({
     final globalPreferences = GlobalReadingPreferences(
       typography: await settings.loadGlobal() ?? kBuiltinReadingSettings,
       themeId: await settings.loadThemeId(),
+      customThemes: await settings.loadCustomThemes(),
     );
 
     // 听书的后台媒体服务：这里初始化一次，之后重试启动、重建页面都复用它
@@ -358,6 +360,20 @@ class _StartupGateState extends State<StartupGate> {
   Future<BootstrapResult> _start() async {
     try {
     final result = await bootstrapApp().timeout(kStartupTimeout);
+    if (Platform.isWindows && _holdingFirstFrame) {
+      try {
+        final placement = await DriftWindowsWindowRepository(result.database).load();
+        if (placement != null && _holdingFirstFrame) {
+          // The runner sizes the window before Flutter's first frame can show it.
+          await const MethodChannel('taletin/window_close').invokeMethod<void>(
+            'restorePlacement',
+            [placement.width, placement.height, placement.maximized],
+          );
+        }
+      } catch (error, stack) {
+        AppErrors.report(error, stack, operation: '恢复 Windows 窗口大小失败');
+      }
+    }
     // 保存的全局方向在首帧放行前应用，冷启动不先显示竖屏书架再旋转。
     await SystemChrome.setPreferredOrientations(
       ReadingWindow.orientations(result.globalPreferences.typography.landscape),

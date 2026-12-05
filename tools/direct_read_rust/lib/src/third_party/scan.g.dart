@@ -10,6 +10,24 @@ library;
 import 'dart:ffi' as ffi;
 
 @ffi.Native<
+  ffi.Pointer<ffi.Void> Function(
+    ffi.Pointer<ffi.Uint8>,
+    ffi.Size,
+    ffi.Pointer<GtScanResult>,
+    ffi.Pointer<ffi.Uint32>,
+  )
+>()
+external ffi.Pointer<ffi.Void> gt_mdict_read(
+  ffi.Pointer<ffi.Uint8> request,
+  int length,
+  ffi.Pointer<GtScanResult> result,
+  ffi.Pointer<ffi.Uint32> status,
+);
+
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>)>()
+external void gt_mdict_close(ffi.Pointer<ffi.Void> handle);
+
+@ffi.Native<
   ffi.Uint32 Function(
     ffi.Pointer<ffi.Uint16>,
     ffi.Size,

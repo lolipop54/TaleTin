@@ -25,6 +25,7 @@ class PublicationFontLoader {
   final Future<Object?> Function(String, Book?)? sourceIdentity;
   final _localSources = Expando<Object>();
   final _pending = <Object, Future<PublicationFontSet>>{};
+  final _pendingResources = <(Object, String), Future<String?>>{};
   // null 表示该版归档缺少文件或文件头不是字体。临时读取或注册失败仍会重试。
   final _aliases = <(Object, String), String?>{};
   final _reading = <String, _FontBookWindow>{};
@@ -59,21 +60,47 @@ class PublicationFontLoader {
         for (final name in style.text.fontFamilies ?? const <String>[])
           name.toLowerCase(),
     };
+    final fonts = await prepareForFamilies(
+      bookId,
+      declarations,
+      used,
+      source: content,
+    );
+    return fonts == PublicationFontSet.empty
+        ? options
+        : options.withPublicationFonts(fonts);
+  }
+
+  /// A footnote and a page can request different face lists from the same book.
+  /// Both use the same archive and content-based font registration.
+  Future<PublicationFontSet> prepareForFamilies(
+    String bookId,
+    List<Object?> declarations,
+    Iterable<String> requested, {
+    required Object source,
+  }) async {
+    if (declarations.isEmpty) return PublicationFontSet.empty;
+    final names = requested.map((name) => name.toLowerCase()).toSet();
     final faces = [
       for (final raw in declarations.whereType<Map>())
         if (raw['family'] case final String name)
-          if (used.contains(name.toLowerCase())) raw,
+          if (names.contains(name.toLowerCase())) raw,
     ];
-    if (faces.isEmpty) return options;
+    if (faces.isEmpty) return PublicationFontSet.empty;
     final identity = (
       bookId,
       await sourceIdentity?.call(bookId, _reading[bookId]?.book) ??
-          (_localSources[content] ??= Object()),
+          (_localSources[source] ??= Object()),
     );
     final key = (identity, jsonEncode(faces));
-    final task = _pending[key] ??= _load(bookId, identity, faces);
+    final task = _pending[key] ??= _load(
+      bookId,
+      identity,
+      faces,
+      source is EpubSourceSession ? source : null,
+    );
     try {
-      return options.withPublicationFonts(await task);
+      return await task;
     } finally {
       if (identical(_pending[key], task)) _pending.remove(key);
     }
@@ -83,6 +110,7 @@ class PublicationFontLoader {
     String bookId,
     Object sourceKey,
     List<Map> faces,
+    EpubSourceSession? borrowedSource,
   ) async {
     EpubSourceSession? source;
     final window = _reading[bookId];
@@ -114,19 +142,34 @@ class PublicationFontLoader {
           } else if (loadedPaths.containsKey(entry)) {
             alias = loadedPaths[entry];
           } else {
-            source ??= window?.take(sourceKey) ?? await _openSource(bookId);
-            if (source == null) return PublicationFontSet.empty;
-            var unusable = false;
-            alias = await _registerResource(
-              source,
-              entry,
-              () => unusable = true,
-            );
-            loadedPaths[entry] = alias;
-            if (alias != null || unusable) {
-              _aliases[key] = alias;
-              if (_aliases.length > 128) _aliases.remove(_aliases.keys.first);
+            final task = _pendingResources[key] ??= () async {
+              // The popup already holds its chapter session until it opens.
+              // Borrow it without closing or parking it in the font window.
+              final archive =
+                  borrowedSource ??
+                  (source ??=
+                      window?.take(sourceKey) ?? await _openSource(bookId));
+              if (archive == null) return null;
+              var unusable = false;
+              final value = await _registerResource(
+                archive,
+                entry,
+                () => unusable = true,
+              );
+              if (value != null || unusable) {
+                _aliases[key] = value;
+                if (_aliases.length > 128) _aliases.remove(_aliases.keys.first);
+              }
+              return value;
+            }();
+            try {
+              alias = await task;
+            } finally {
+              if (identical(_pendingResources[key], task)) {
+                _pendingResources.remove(key);
+              }
             }
+            loadedPaths[entry] = alias;
           }
           if (alias != null) break;
         }
@@ -146,12 +189,13 @@ class PublicationFontLoader {
       }
       AppErrors.report(error, stack, operation: '读取原书字体失败', notify: false);
     } finally {
-      if (source != null &&
+      final archive = source;
+      if (archive != null &&
           window != null &&
           identical(_reading[bookId], window)) {
-        window.put(sourceKey, source);
+        window.put(sourceKey, archive);
       } else {
-        await source?.close();
+        await archive?.close();
       }
     }
     if (families.isEmpty) return PublicationFontSet.empty;
@@ -215,7 +259,9 @@ class PublicationFontLoader {
   }
 
   Future<String?> _register(String alias, Uint8List bytes) async {
-    final trace = ReaderWorkTrace.start('font.register', {'bytes': bytes.length});
+    final trace = ReaderWorkTrace.start('font.register', {
+      'bytes': bytes.length,
+    });
     try {
       if (Platform.isAndroid) {
         await const MethodChannel('gtreader/reading_fonts')

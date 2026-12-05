@@ -38,27 +38,7 @@ import '../services/import_storage.dart';
 import '../services/book_content_change.dart';
 import '../services/text_preparation.dart';
 
-/// 单本文件的导入结果。
-class ImportResult {
-  const ImportResult({
-    required this.key,
-    required this.stage,
-    this.bookId,
-    this.failure,
-    this.note,
-  });
-
-  /// 与 [ImportProgress.key] 对应，界面用它更新队列条目
-  final String key;
-  final ImportStage stage;
-
-  /// 提交后可见的书籍 ID（done / duplicate 有值）
-  final String? bookId;
-  final ImportFailure? failure;
-
-  /// 非致命提示（如「文件容器不完全符合 EPUB 规范」）
-  final String? note;
-}
+part 'import_result.dart';
 
 /// TXT 导入前由用户在预览里确认的编码与章节规则。
 class TxtImportChoice {
@@ -436,9 +416,10 @@ class ImportBooksUseCase {
           ? txtChoice?.charset ??
                 _textPreparation.detectEncoding(header).charset
           : null;
-      String rulesFor({bool indented = false, bool combined = false}) =>
+      String rulesFor({bool indented = false, bool combined = false, bool remote = false}) =>
           sourcePositionRules(
             format.code,
+            hasRemotePictures: remote,
             charset: positionCharset,
             chapterPattern: txtChoice?.chapterPattern,
             forceSections: txtChoice?.forceSectionFallback ?? false,
@@ -458,7 +439,7 @@ class ImportBooksUseCase {
           (automaticTxt
               ? oldRules == rulesFor(combined: true) ||
                     oldRules == rulesFor(combined: true, indented: true)
-              : oldRules == rulesFor());
+              : oldRules == rulesFor(remote: format == BookFormat.epub));
       final anchors = [
         for (final point in oldPositions.anchors)
           if (!unchangedStamp || point.needsRelocation)
@@ -552,6 +533,7 @@ class ImportBooksUseCase {
           : SourcePositionProof(
               index.sourceDigest,
               rulesFor(
+                remote: index.remotePictures?.isNotEmpty == true,
                 indented: document.usesIndentedTxtHeadings,
                 combined: document.usesCombinedTxtHeadings,
               ),

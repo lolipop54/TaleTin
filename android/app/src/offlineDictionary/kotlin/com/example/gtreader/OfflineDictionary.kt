@@ -18,8 +18,8 @@ internal fun registerOfflineDictionary(context: Context, engine: FlutterEngine) 
 
 /** Opens only the language being queried, on the channel's serial worker. */
 private object OfflineDictionary {
-    private const val chineseVersion = "chinese-offline-20261111-v1"
-    private const val englishVersion = "english-offline-20261111-v1"
+    private const val chineseVersion = "chinese-offline-20261204-v1"
+    private const val englishVersion = "english-offline-20261204-v1"
     private val whitespace = Regex("[\\p{Z}\\s]+")
     private val databases = mutableMapOf<String, SQLiteDatabase>()
 
@@ -42,10 +42,7 @@ private object OfflineDictionary {
                 val version = if (key.codePoints().anyMatch(::isHan)) chineseVersion else englishVersion
                 val (db, extracted) = open(context, version)
                 val opened = SystemClock.elapsedRealtime()
-                val entries = query(db, key).ifEmpty {
-                    val lowercase = key.lowercase(Locale.ROOT)
-                    if (lowercase == key) emptyList() else query(db, lowercase)
-                }
+                val entries = query(db, key)
                 if (trace) Log.i("GT_DICTIONARY", "extracted=$extracted open_ms=${opened - start} " +
                     "query_ms=${SystemClock.elapsedRealtime() - opened}")
                 result.success(entries)
@@ -82,6 +79,7 @@ private object OfflineDictionary {
         databases[version] = opened
         File(directory, "wiktionary-20261101-v1.sqlite").delete()
         File(directory, "wiktionary-20261101-v2.sqlite").delete()
+        File(directory, version.substringBefore("-offline") + "-offline-20261111-v1.sqlite").delete()
         return opened to extracted
     }
 
@@ -95,10 +93,13 @@ private object OfflineDictionary {
 
     private fun query(db: SQLiteDatabase, key: String): List<String> =
         db.rawQuery("""
-            SELECT e.payload FROM lookup l JOIN entry e ON e.id=l.entry
-            WHERE l.key=? AND l.priority=(SELECT MIN(priority) FROM lookup WHERE key=?)
-            ORDER BY e.word,e.id
-        """.trimIndent(), arrayOf(key, key)).use { cursor ->
+            WITH hits AS (
+          SELECT e.id,e.word,e.source,e.payload,MIN(l.priority + CASE WHEN l.key=?1 THEN 0 ELSE 8 END) AS rank
+          FROM lookup l JOIN entry e ON e.id=l.entry
+          WHERE l.key IN (?1,?2) GROUP BY e.id
+        ), best AS (SELECT source,MIN(rank) AS rank FROM hits GROUP BY source)
+        SELECT hits.payload FROM hits JOIN best USING(source,rank) ORDER BY hits.word,hits.id
+        """.trimIndent(), arrayOf(key, key.lowercase(Locale.ROOT))).use { cursor ->
             buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
         }
 }

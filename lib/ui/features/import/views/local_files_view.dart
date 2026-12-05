@@ -43,7 +43,13 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
   bool _searching = false, _submitting = false;
   bool get _fonts => widget.purpose == LocalFilePurpose.fonts;
   NotifierProvider<LocalFilesViewModel, LocalFilesState> get _filesProvider =>
-      _fonts ? localFontFilesProvider : localFilesProvider;
+      switch (widget.purpose) {
+        LocalFilePurpose.dictionaries => localDictionaryFilesProvider,
+        LocalFilePurpose.dictionaryResources =>
+          localDictionaryResourcesProvider,
+        LocalFilePurpose.fonts => localFontFilesProvider,
+        LocalFilePurpose.books => localFilesProvider,
+      };
   @override
   void initState() {
     super.initState();
@@ -72,7 +78,7 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
   Widget build(BuildContext context) {
     final state = ref.watch(_filesProvider);
     final vm = ref.read(_filesProvider.notifier);
-    if (!_fonts) {
+    if (widget.purpose == LocalFilePurpose.books) {
       ref.listen(libraryBooksProvider, (_, next) {
         if (next.hasValue) vm.refreshImported();
       });
@@ -203,7 +209,7 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
                           )
                         : LocalFileList(
                             state: state,
-                            importing: _fonts
+                            importing: widget.purpose != LocalFilePurpose.books
                                 ? const {}
                                 : {
                                     for (final item
@@ -231,9 +237,14 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
             allSelected: vm.allSelected,
             busy: (state.busy && state.scanning) || _submitting,
             onAll: vm.toggleAll,
-            onDelete: _fonts ? null : _delete,
+            onDelete: widget.purpose == LocalFilePurpose.books ? _delete : null,
             onImport: () => _import(),
-            importLabel: _fonts ? '导入字体' : '加入书架',
+            importLabel: switch (widget.purpose) {
+              LocalFilePurpose.books => '加入书架',
+              LocalFilePurpose.fonts => '导入字体',
+              LocalFilePurpose.dictionaries => '导入 MDX',
+              LocalFilePurpose.dictionaryResources => '选择资源',
+            },
           ),
         ),
       ),
@@ -270,6 +281,25 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
   }
 
   Future<void> _import({LocalBookEntry? single}) async {
+    if (widget.purpose == LocalFilePurpose.dictionaries ||
+        widget.purpose == LocalFilePurpose.dictionaryResources) {
+      final state = ref.read(_filesProvider);
+      if (state.busy || _submitting) return;
+      setState(() => _submitting = true);
+      try {
+        final files = await ref
+            .read(_filesProvider.notifier)
+            .validateForImport(
+              single == null ? state.selected.values.toList() : [single],
+            );
+        if (mounted && files.isNotEmpty) {
+          Navigator.pop(context, [for (final f in files) f.path]);
+        }
+      } finally {
+        if (mounted) setState(() => _submitting = false);
+      }
+      return;
+    }
     if (_fonts) {
       await _importFonts(single);
       return;
@@ -330,7 +360,10 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
       failed = selected.length - entries.length;
       final store = ref.read(importedFontStoreProvider);
       // 这里只更新可选名单，不调用全局设置或单书设置的写入入口。
-      failed += await ReadingFonts.importFiles(store, entries.map((entry) => entry.path));
+      failed += await ReadingFonts.importFiles(
+        store,
+        entries.map((entry) => entry.path),
+      );
       if (!mounted) return;
       ref.invalidate(fontFamilyNamesProvider);
       ref.invalidate(currentTypographyFontsProvider);

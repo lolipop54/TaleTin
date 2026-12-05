@@ -101,12 +101,14 @@ class _PageAreaState extends ConsumerState<_PageArea> {
     super.dispose();
   }
 
-  Future<void> volumeTurn(bool forward) async {
+  Future<void> volumeTurn(bool forward, {bool allowRapid = false}) async {
     await ref.read(automaticReadingProvider(widget.bookId).notifier).discard();
     await ref
         .read(readerSessionProvider(widget.bookId).notifier)
         .beginManualReading();
-    if (mounted) await PageTurnArea.turn(_inputKey, forward);
+    if (mounted) {
+      await PageTurnArea.turn(_inputKey, forward, allowRapid: allowRapid);
+    }
   }
 
   /// 上一次提交给引擎的参数签名，用于判断是否会触发重排
@@ -115,7 +117,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
   /// 翻页期间暂停菜单与静止手柄的触摸；手柄外观始终随书页移动。
   bool _pageTurning = false;
   bool? _draggedSelectionEnd;
-  Future<void>? _startingSelection;
+  Future<bool>? _startingSelection;
   int _selectionRequest = 0;
 
   /// 键盘没弹出时的正文区高度。
@@ -192,6 +194,11 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                 ReadingLimits.verticalPadding * 2,
           ),
         );
+        final paper = readingPaperBounds(
+          constraints.biggest,
+          edges: settings.bookEdges,
+        );
+        final leftInset = (constraints.maxWidth - contentSize.width) / 2;
         final options = LayoutOptions(
           cssDark: widget.settings.theme.isNight,
           pageInk: (
@@ -201,7 +208,10 @@ class _PageAreaState extends ConsumerState<_PageArea> {
           settings: settings,
           contentSize: contentSize,
           paperBottomInset: info.bottom + ReadingLimits.verticalPadding,
-          paperInset: Offset((constraints.maxWidth - contentSize.width) / 2, info.top + ReadingLimits.verticalPadding),
+          paperInset: Offset(leftInset, info.top + ReadingLimits.verticalPadding),
+          paperRightInset: settings.bookEdges
+              ? paper.right - leftInset - contentSize.width
+              : null,
           textScaler: MediaQuery.textScalerOf(context),
           // 只有 TXT 补章题和短横线；EPUB／MOBI／AZW3 按原书内容与样式排。
           insertChapterTitle: session.book.format == BookFormat.txt,
@@ -224,6 +234,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                       details.localPosition,
                       constraints,
                       options.contentSize,
+                      viewportContext: context,
                     );
                   },
                   onLongPressMoveUpdate: (details) {
@@ -237,6 +248,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                       details.localPosition,
                       constraints,
                       options.contentSize,
+                      viewportContext: context,
                       extend: true,
                     );
                   },

@@ -3,6 +3,8 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
+#include <algorithm>
+
 #include "resource.h"
 
 namespace {
@@ -35,6 +37,32 @@ using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 // scale factor
 int Scale(int source, double scale_factor) {
   return static_cast<int>(source * scale_factor);
+}
+
+RECT FitToWorkArea(HMONITOR monitor, POINT origin,
+                   const Win32Window::Size& size, UINT dpi) {
+  LONG width = MulDiv(size.width, dpi, USER_DEFAULT_SCREEN_DPI);
+  LONG height = MulDiv(size.height, dpi, USER_DEFAULT_SCREEN_DPI);
+  MONITORINFO info{sizeof(info)};
+  if (GetMonitorInfo(monitor, &info)) {
+    const RECT& work = info.rcWork;
+    width = std::min(width, work.right - work.left);
+    height = std::min(height, work.bottom - work.top);
+    origin.x = std::clamp(origin.x, work.left, work.right - width);
+    origin.y = std::clamp(origin.y, work.top, work.bottom - height);
+  }
+  return {origin.x, origin.y, origin.x + width, origin.y + height};
+}
+
+Win32Window::Size LogicalSize(const RECT& rect, UINT dpi) {
+  return {static_cast<unsigned int>(MulDiv(rect.right - rect.left,
+                                           USER_DEFAULT_SCREEN_DPI, dpi)),
+          static_cast<unsigned int>(MulDiv(rect.bottom - rect.top,
+                                           USER_DEFAULT_SCREEN_DPI, dpi))};
+}
+
+HRESULT SetWindowCloaked(HWND window, BOOL cloaked) {
+  return DwmSetWindowAttribute(window, DWMWA_CLOAK, &cloaked, sizeof(cloaked));
 }
 
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
@@ -133,11 +161,13 @@ bool Win32Window::Create(const std::wstring& title,
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
+  const RECT bounds = FitToWorkArea(
+      monitor, {Scale(origin.x, scale_factor), Scale(origin.y, scale_factor)},
+      size, dpi);
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, bounds.left, bounds.top,
+      bounds.right - bounds.left, bounds.bottom - bounds.top,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
@@ -150,7 +180,65 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  if (startup_cloaked_) {
+    startup_cloaked_ = false;
+    return SUCCEEDED(SetWindowCloaked(window_handle_, FALSE));
+  }
+  return ShowWindow(window_handle_, show_maximized_ ? SW_SHOWMAXIMIZED
+                                                   : SW_SHOWNORMAL);
+}
+
+bool Win32Window::RestorePlacement(const Size& size, bool maximized) {
+  // A startup retry can run after the error page is already visible.
+  if (IsWindowVisible(window_handle_)) return true;
+
+  RECT current;
+  if (!GetWindowRect(window_handle_, &current)) return false;
+  const HMONITOR monitor =
+      MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST);
+  const UINT dpi = GetDpiForWindow(window_handle_);
+  if (dpi == 0) return false;
+  const RECT bounds = FitToWorkArea(monitor, {current.left, current.top}, size, dpi);
+  if (!SetWindowPos(window_handle_, nullptr, bounds.left, bounds.top,
+                    bounds.right - bounds.left, bounds.bottom - bounds.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE)) {
+    return false;
+  }
+
+  const Size actual = LogicalSize(bounds, dpi);
+  if (actual.width < size.width || actual.height < size.height) {
+    // An automatic fit on a smaller screen should not replace the saved size.
+    clamped_startup_size_ = ClampedStartupSize{size, actual};
+  }
+
+  show_maximized_ = maximized;
+  if (maximized && SUCCEEDED(SetWindowCloaked(window_handle_, TRUE))) {
+    // Let Windows lay out the maximized client area behind the compositor's
+    // cloak, then reveal it only after Flutter draws that first frame.
+    startup_cloaked_ = true;
+    ShowWindow(window_handle_, SW_SHOWMAXIMIZED);
+    if (!IsZoomed(window_handle_)) ShowWindow(window_handle_, SW_SHOWMAXIMIZED);
+  }
+  return true;
+}
+
+std::optional<Win32Window::Placement> Win32Window::ReadPlacement() const {
+  const UINT dpi = GetDpiForWindow(window_handle_);
+  WINDOWPLACEMENT placement{sizeof(placement)};
+  if (dpi == 0 || !GetWindowPlacement(window_handle_, &placement)) {
+    return std::nullopt;
+  }
+  RECT normal = placement.rcNormalPosition;
+  if (placement.showCmd == SW_SHOWNORMAL && !GetWindowRect(window_handle_, &normal)) {
+    return std::nullopt;
+  }
+  Size size = LogicalSize(normal, dpi);
+  if (clamped_startup_size_ &&
+      size.width == clamped_startup_size_->actual.width &&
+      size.height == clamped_startup_size_->actual.height) {
+    size = clamped_startup_size_->preferred;
+  }
+  return Placement{size, last_maximized_size_};
 }
 
 // static
@@ -198,6 +286,15 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_SIZE: {
+      if (wparam == SIZE_MAXIMIZED) {
+        RECT bounds;
+        const UINT dpi = GetDpiForWindow(hwnd);
+        if (dpi != 0 && GetWindowRect(hwnd, &bounds)) {
+          last_maximized_size_ = LogicalSize(bounds, dpi);
+        }
+      } else if (wparam == SIZE_RESTORED) {
+        last_maximized_size_.reset();
+      }
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
         // Size and position the child window.

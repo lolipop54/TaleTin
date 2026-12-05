@@ -237,6 +237,7 @@ void _writeManifest(ParseRequest request, BookDocument document) {
   }
   manifest['positionRules'] = sourcePositionRules(
     request.format.code,
+    hasRemotePictures: document.sourceIndex?.remotePictures?.isNotEmpty == true,
     charset: request.txt?.charset,
     chapterPattern: request.txt?.chapterPattern,
     forceSections: request.txt?.forceSectionFallback ?? false,

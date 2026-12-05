@@ -54,6 +54,8 @@ object ReadingWindow {
     }
     fun pause() { volumeKeys = false }
     fun register(activity: Activity, engine: FlutterEngine) {
+        // API 24–25 只有白色导航键，Flutter 的导航栏颜色接口从 API 26 起才生效。
+        var priorNavigationColor: Int? = null
         ReaderRecoveryLog.register(activity, engine)
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, "gtreader/reading_window")
         channel!!.setMethodCallHandler { call, result ->
@@ -179,10 +181,25 @@ object ReadingWindow {
                     "barInsets" -> {
                         val insets = ViewCompat.getRootWindowInsets(activity.window.decorView)
                         result.success(mapOf(
+                            "legacyNavigation" to (Build.VERSION.SDK_INT < Build.VERSION_CODES.O),
                             "status" to insetsRect(insets, WindowInsetsCompat.Type.statusBars(), true),
                             "navigation" to insetsRect(insets, WindowInsetsCompat.Type.navigationBars(), true),
                             "cutout" to insetsRect(insets, WindowInsetsCompat.Type.displayCutout(), false),
                         ))
+                    }
+                    "legacyNavigationColor" -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                            val color = (call.arguments as? Number)?.toInt()
+                            @Suppress("DEPRECATION")
+                            if (color != null) {
+                                if (priorNavigationColor == null) priorNavigationColor = activity.window.navigationBarColor
+                                activity.window.navigationBarColor = color
+                            } else {
+                                priorNavigationColor?.let { activity.window.navigationBarColor = it }
+                                priorNavigationColor = null
+                            }
+                        }
+                        result.success(null)
                     }
                     "keepAwake" -> {
                         if (call.arguments == true) activity.window.addFlags(flag)

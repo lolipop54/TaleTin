@@ -270,6 +270,7 @@ MeasuredSegment _moveSegment(MeasuredSegment segment, double down) =>
       top: segment.top + down,
       baseline: segment.baseline,
       letterSpacing: segment.letterSpacing,
+      addLetterSpacing: segment.addLetterSpacing,
       ruby: segment.ruby,
     );
 

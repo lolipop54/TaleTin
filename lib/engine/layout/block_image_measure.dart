@@ -5,7 +5,7 @@ extension BlockImageMeasurement on BlockMeasurer {
   /// 上下内边距计入块高度，盒子才会连续地包住图片。
   MeasuredBlock _measureImage(ContentBlock block) {
     if (normalFlow && block.id == displayTree?.coverBlockId) {
-      final width = options.contentWidth + 2 * options.paperInset.dx;
+      final width = options.paperWidth;
       final top = options.paperInset.dy;
       final height =
           options.contentHeight + top + (options.paperBottomInset ?? top);
@@ -57,7 +57,7 @@ extension BlockImageMeasurement on BlockMeasurer {
         ? options.paperInset.dx + spacing.left + left
         : 0.0;
     final rightBleed = edges & 4 != 0
-        ? options.paperInset.dx + spacing.rightSpace + right
+        ? options.rightPaperInset + spacing.rightSpace + right
         : 0.0;
     final topBleed = edges & 2 != 0 ? options.paperInset.dy : 0.0;
     final maxWidth = math.max(
@@ -77,15 +77,23 @@ extension BlockImageMeasurement on BlockMeasurer {
     final containerBoxes = _containerFramesOf(spacing, maxWidth);
     final bodyTop = (box?.insetTop ?? 0) + spacing.outerTop - topBleed;
     final bodyBottom = (box?.insetBottom ?? 0) + spacing.outerBottom;
-    // 原图等比量到纸边；顶部进入信息区的部分不重复占用正文高度。
-    final size = edges != 0 && options.paperInset != Offset.zero
+    final paperArtwork =
+        edges != 0 &&
+        (!paginated ||
+            options.paperInset != Offset.zero ||
+            options.paperRightInset != null);
+    // 滚动可以看完超过一屏的大图，只给分页和单独贴上沿的图保留高度上限。
+    final fillsPaperWidth = !paginated && edges & 5 != 0;
+    final size = paperArtwork
         ? Size(
                 block.resourceWidth!.toDouble(),
                 block.resourceHeight!.toDouble(),
               ) *
               math.min(
                 maxWidth / block.resourceWidth!,
-                maxHeight / block.resourceHeight!,
+                 fillsPaperWidth
+                     ? double.infinity
+                     : maxHeight / block.resourceHeight!,
               )
         : imageSizeIn(
             block,
@@ -117,7 +125,7 @@ extension BlockImageMeasurement on BlockMeasurer {
       blockId: block.id,
       kind: BlockKind.image,
       imageSize: size,
-      paperArtwork: edges != 0 && options.paperInset != Offset.zero,
+      paperArtwork: paperArtwork,
       imageFit: BookImageFit.of(
         style.computed.size.objectFit,
         block.resourceWidth,

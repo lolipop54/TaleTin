@@ -2,12 +2,36 @@ import 'document_platform.dart';
 
 enum LocalFilePurpose {
   books,
-  fonts;
+  fonts,
+  dictionaries,
+  dictionaryResources;
 
-  Set<String> get extensions => this == fonts
+  Set<String> get extensions => this == dictionaries
+      ? const {'mdx'}
+      : this == dictionaryResources
+      ? const {
+          'mdd',
+          'css',
+          'ttf',
+          'otf',
+          'woff',
+          'woff2',
+          'png',
+          'gif',
+          'jpg',
+          'jpeg',
+          'svg',
+          'webp',
+          'bmp',
+        }
+      : this == fonts
       ? const {'ttf', 'otf', 'ttc'}
       : const {'txt', 'epub', 'mobi', 'azw3', 'pdf'};
-  String get emptyMessage => this == fonts
+  String get emptyMessage => this == dictionaries
+      ? '没有找到 MDX 词典文件'
+      : this == dictionaryResources
+      ? '没有找到词典资源文件'
+      : this == fonts
       ? '没有找到 TTF、OTF、TTC 字体文件'
       : '没有找到 TXT、EPUB、MOBI、AZW3、PDF 文件';
 }

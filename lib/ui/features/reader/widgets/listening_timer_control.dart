@@ -106,7 +106,7 @@ class _TimerDialogState extends State<ListeningTimerDialog> {
   Widget build(BuildContext context) => ReaderOptionAutosave(
     save: _saveSelection,
     child: ReaderCompactOption(
-      title: '睡眠定时',
+      title: const Text('睡眠定时'),
       child: SafeArea(
         top: false,
         child: Padding(

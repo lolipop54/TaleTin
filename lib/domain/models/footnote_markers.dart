@@ -31,16 +31,26 @@ String? noteMarkerKey(String text) {
     return index < 0 ? c : '$index';
   }).join();
   return RegExp(
-        r'^(?:\d{1,4}|注[a-z]{1,3})$',
+        r'^(?:\d{1,4}|注(?:[a-z]{1,3}|\d{1,4}))$',
         caseSensitive: false,
       ).hasMatch(value)
       ? value.toLowerCase()
       : null;
 }
 
+/// 「注20」这样的上标链接需要到注释段核对编号；只识别独立编号。
+String? numberedChineseNoteKey(String text) {
+  final marker = noteMarkerKey(text);
+  return marker != null && _numberedChineseNote.hasMatch(marker)
+      ? marker
+      : null;
+}
+
+final _numberedChineseNote = RegExp(r'^注\d{1,4}$');
+
 /// 独立空锚点后只接紧邻的编号注释，不能跳到下一段找一个看似合适的编号。
 bool startsWithNoteMarker(String text) => RegExp(
-  r'^[\[（(【〔\s]*(?:[①-⑳㉑-㉟㊱-㊿❶-❿➀-➉⓵-⓾]|(?:\d{1,4}|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,4}|注[a-z]{1,3})(?:[\]）)】〕.、\s]|$))',
+  r'^[\[（(【〔\s]*(?:[①-⑳㉑-㉟㊱-㊿❶-❿➀-➉⓵-⓾]|(?:\d{1,4}|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,4}|注(?:[a-z]{1,3}|\d{1,4}))(?:[\]）)】〕.、\s]|$))',
   caseSensitive: false,
 ).hasMatch(text.trimLeft());
 
@@ -49,7 +59,7 @@ bool onlyNoteOpeningBrackets(String text) =>
 
 String stripLeadingBracketedNoteMarker(String text) {
   final prefix = RegExp(
-    r'^[\[（(【〔]+\s*(?:\d{1,4}|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,4}|注[a-z]{1,3})\s*[\]）)】〕]+\s*',
+    r'^[\[（(【〔]+\s*(?:\d{1,4}|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,4}|注(?:[a-z]{1,3}|\d{1,4}))\s*[\]）)】〕]+\s*',
     caseSensitive: false,
   ).firstMatch(text);
   return prefix != null && noteMarkerKey(prefix.group(0)!) != null

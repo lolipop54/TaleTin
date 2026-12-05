@@ -11,6 +11,7 @@ extension _ReaderPageContent on _PageAreaState {
     final resolve = ref.read(chapterContentRepositoryProvider);
     final bookId = widget.bookId;
     final version = session.book.contentVersion;
+    late final pictures = ref.read(remotePictureLibraryProvider).book(bookId, version);
     final pullingBookmark = BookmarkPullScope.activeOf(context);
 
     // 书页包括顶部信息、正文及底部状态，静态页与翻页共用完整画布。
@@ -108,11 +109,14 @@ extension _ReaderPageContent on _PageAreaState {
           PageThoughtMarker(
             id: mark.annotation.id,
             rect: thoughtMarkerRect(mark.rects.last, source.contentSize.width),
-            color: readingLinkColor(widget.settings.theme),
+            color: widget.settings.theme.controlsColors.actionPrimary,
           ),
     ];
 
+    final barCache = PaperBarScope.of(context);
     PageCanvas content(ChapterLayout source, int index) => PageCanvas(
+      barCache: barCache,
+      barViewport: pageSize,
       onPrepared: source.samePageAs(layout, index, session.pageIndex)
           ? (prepared) {
               _currentMaterial?.dispose();
@@ -182,6 +186,7 @@ extension _ReaderPageContent on _PageAreaState {
               from: unit.sentenceStart,
               to: unit.sentenceEnd,
             ),
+      pictures: () => pictures,
       resolveResource: (path) =>
           resolve.resourceAbsolutePath(bookId, version, path),
     );
@@ -209,7 +214,7 @@ extension _ReaderPageContent on _PageAreaState {
           try {
             return await ref
                 .read(readerSessionProvider(bookId).notifier)
-                .prepareAdjacent(forward);
+                .prepareAdjacentForTurn(forward);
           } catch (_) {
             // 找邻页失败时不会进入 prepareFold，下一次手势需要重新请求。
             adjacentTasks.remove(forward);
@@ -229,8 +234,13 @@ extension _ReaderPageContent on _PageAreaState {
     final manual = PageTurnArea(
       deferBookFontRefresh: true,
       key: _inputKey,
-      inputRevision: settings,
+      inputRevision: (settings, pageSize, session.book.contentVersion),
       effect: settings.pageTurnEffect,
+      animationDurationMs: ref.watch(pageTurnDurationProvider),
+      leftTapNextPage: ref.watch(leftTapNextPageProvider),
+      fastTurnAllowed: () =>
+          ref.read(readerProvider).allowsRapidPageTurns &&
+          !ReaderDisplayTransition.isCovering(context),
       onManualStart: () => unawaited(
         ref.read(automaticReadingProvider(bookId).notifier).discard(),
       ),
@@ -295,6 +305,8 @@ extension _ReaderPageContent on _PageAreaState {
             chapters: session.chapters,
             link: link.link!,
             footnote: link.footnote,
+            numberedNote: link.numberedNote,
+            readingOptions: layout.options,
             anchor: box.localToGlobal(origin + link.anchor),
             theme: widget.settings.theme,
           );
@@ -305,88 +317,19 @@ extension _ReaderPageContent on _PageAreaState {
           }
           return true;
         }
-        // 关闭大图时，保留上面的链接等操作，其余按普通书页点击处理。
-        final imagePoint = link?.image == true ? link!.anchor : localPoint;
-        final viewImages =
-            ref.read(readingControlsProvider).value?.imageViewing != false;
-        // 行内图片（生僻字）只做单张大图预览，不进入连续图片窗口：
-        // 它混在正文里，前后通常都是文字，不是漫画分页序列。
-        for (final fragment in layout.page(session.pageIndex)!.fragments) {
-          if (!mounted) return true;
-          final image = fragment.inlineImageAt(imagePoint);
-          if (image == null) continue;
-          if (await openReaderImageNote(
-            context,
-            ref: ref,
-            bookId: bookId,
-            chapters: session.chapters,
-            link: image.noteLink,
-            noteText: image.noteText,
-            point: origin + imagePoint,
-            theme: widget.settings.theme,
-          )) {
-            return true;
-          }
-          if (!mounted) return true;
-          if (!viewImages) return false;
-          final path = image.resourcePath;
-          final file = File(canvas.resolveResource(path));
-          if (path.toLowerCase().endsWith('.svg')) {
-            await showReaderSvg(
-              context,
-              SvgFileLoader(file),
-              formula: image.formula != null,
-            );
-          } else {
-            await showReaderImage(context, FileImage(file));
-          }
-          return true;
-        }
-        for (final fragment
-            in layout
-                .page(session.pageIndex)!
-                .paintedImages
-                .toList()
-                .reversed) {
-          if (!mounted) return true;
-          final path = fragment.block.resourcePath;
-          final rect = fragment.imageRectIn(layout.contentSize.width);
-          if (rect != null && path != null && rect.contains(imagePoint)) {
-            if (await openReaderImageNote(
-              context,
-              ref: ref,
-              bookId: bookId,
-              chapters: session.chapters,
-              link: fragment.block.noteLink,
-              noteText: fragment.block.noteText,
-              point: origin + imagePoint,
-              theme: widget.settings.theme,
-            )) {
-              return true;
-            }
-            if (!mounted) return true;
-            if (!viewImages) return false;
-            final file = File(canvas.resolveResource(path));
-            if (await tryReaderImageGallery(
-              context,
-              ref,
-              bookId,
-              path,
-              chapterId: session.chapter.id,
-              blockId: fragment.block.blockId,
-            )) {
-              return true;
-            }
-            if (!mounted) return true;
-            if (path.toLowerCase().endsWith('.svg')) {
-              await showReaderSvg(context, SvgFileLoader(file));
-            } else {
-              await showReaderImage(context, FileImage(file));
-            }
-            return true;
-          }
-        }
-        return false;
+        return openPagedReaderImage(
+          context,
+          ref,
+          session: session,
+          layout: layout,
+          pageIndex: session.pageIndex,
+          origin: origin,
+          point: link?.image == true ? link!.anchor : localPoint,
+          resolveResource: canvas.resolveResource,
+          theme: widget.settings.theme,
+          tap: true,
+          viewImages: ref.read(imageViewingGestureProvider) == ImageViewingGesture.tap,
+        );
       },
       resolvePage: (direction) async {
         final target = await adjacent(direction == PageTurnDirection.forward);
@@ -399,7 +342,9 @@ extension _ReaderPageContent on _PageAreaState {
       prepareFold: (direction) {
         final forward = direction == PageTurnDirection.forward;
         final target = forward ? peekNext : peekPrevious;
-        if (settings.pageTurnEffect == PageTurnEffect.curl && target != null) {
+        if ((settings.pageTurnEffect == PageTurnEffect.curl ||
+                settings.pageTurnEffect == PageTurnEffect.inkWash) &&
+            target != null) {
           final configuration = createLocalImageConfiguration(context);
           final to = _pageMaterials.find(
             content(target.layout, target.pageIndex),
@@ -474,6 +419,8 @@ extension _ReaderPageContent on _PageAreaState {
         switch (result) {
           case PageTurnResult.moved:
             return true;
+          case PageTurnResult.interrupted:
+            return false;
           case PageTurnResult.atBookStart:
             _showNotice('已经是第一页了');
             return false;
@@ -512,6 +459,7 @@ extension _ReaderPageContent on _PageAreaState {
                     .settings,
                 contentSize: layout.contentSize,
                 paperInset: layout.options.paperInset,
+                paperRightInset: layout.options.paperRightInset,
                 paperBottomInset: layout.options.paperBottomInset,
                 textScaler: layout.options.textScaler,
                 // 与当前排版用同一个「是否补章题」开关，签名才有可比性。

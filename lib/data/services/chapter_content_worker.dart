@@ -17,9 +17,11 @@ import '../../domain/services/text_preparation.dart';
 import '../../domain/services/txt_chapter_sections.dart';
 import '../../engine/normalization/content_fingerprint.dart';
 import '../../engine/parsers/epub/publication_section_store.dart';
+import 'book_source_path.dart';
 import 'chapter_disk_cache.dart';
 import 'chapter_manifest.dart';
 import 'indexed_chapter_reader.dart';
+import 'legacy_publication_svg.dart';
 import 'publication_cache.dart';
 
 part 'pdf_content_worker.dart';
@@ -287,6 +289,14 @@ class ChapterContentWorker {
   Future<Object?> pdf(String operation, Object? argument) =>
       _request('pdf', (operation, argument));
 
+  Future<Map<String, String>> legacySvgs(
+    String bookId,
+    Chapter chapter,
+    List<String> paths,
+  ) async =>
+      (await _request('legacySvgs', (bookId, chapter, paths)))
+          as Map<String, String>;
+
   Future<Uint8List> pdfThumbnail(
     String bookId,
     Chapter page,
@@ -411,6 +421,7 @@ Future<void> _run(
   ProcessingFeatures.configureExperiment(features);
   final commands = ReceivePort();
   final readers = <String, IndexedChapterReader>{};
+  final legacySvgStores = <String, PublicationCache>{};
   final memory = <String, ChapterContent>{};
   final layoutDigests = Expando<String>();
   final pdfCache = _PdfContentCache(libraryRoot, cacheRoot, cacheEpoch);
@@ -441,6 +452,11 @@ Future<void> _run(
 
   Future<void> invalidate(String? bookId) async {
     await pdfCache.close(bookId);
+    for (final key in legacySvgStores.keys.toList()) {
+      if (bookId == null || key.startsWith('$bookId/')) {
+        legacySvgStores.remove(key)!.close();
+      }
+    }
     for (final key in readers.keys.toList()) {
       if (bookId == null || key.startsWith('$bookId/')) {
         await readers.remove(key)!.close();
@@ -474,6 +490,36 @@ Future<void> _run(
     try {
       Object? result;
       switch (operation) {
+        case 'legacySvgs':
+          final (bookId, chapter, paths) =
+              argument as (String, Chapter, List<String>);
+          final book = p.join(libraryRoot, bookId);
+          final directory = p.dirname(p.join(book, chapter.contentPath));
+          final key = '$bookId/${p.basename(directory)}';
+          final recent = legacySvgStores.remove(key);
+          if (recent != null) legacySvgStores[key] = recent;
+          final store = legacySvgStores.putIfAbsent(key, () {
+            final stamp = File(p.join(directory, 'manifest.json'))
+                .statSync()
+                .modified
+                .microsecondsSinceEpoch;
+            return PublicationCache(
+              PublicationCache.effectiveRoot(libraryRoot, cacheRoot),
+              bookId,
+              'legacy-${p.basename(directory)}-$stamp',
+              epoch: cacheEpoch,
+            );
+          });
+          if (legacySvgStores.length > 2) {
+            legacySvgStores.remove(legacySvgStores.keys.first)!.close();
+          }
+          result = await prepareLegacyPublicationSvgs(
+            store,
+            directory,
+            book,
+            chapter.id,
+            paths,
+          );
         case 'pdf':
           result = await pdfCache.run(argument as (String, Object?));
         case 'manifest':
@@ -515,7 +561,17 @@ Future<void> _run(
           if (manifest != null) {
             // 当前目录无需旧书修复：章信息已从数据库读好，不能再复制和构造一遍。
             // 索引单独传已解析对象，避免原始JSON结构与转换结果同时跨isolate复制。
-            if (!needsTocRecovery(manifest)) {
+            final legacyFormat =
+                index == null && manifest['tocRevision'] == kTocRevision
+                ? p
+                      .extension(
+                        legacyKindleSourcePath(p.join(libraryRoot, bookId)) ??
+                            '',
+                      )
+                      .toLowerCase()
+                      .replaceFirst('.', '')
+                : null;
+            if (!needsTocRecovery(manifest, legacyFormat: legacyFormat)) {
               manifest.remove('chapters');
               manifest.remove('sourceIndex');
             }

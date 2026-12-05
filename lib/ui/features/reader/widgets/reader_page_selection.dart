@@ -12,22 +12,23 @@ extension _ReaderPageSelection on _PageAreaState {
     return 0;
   }
 
-  /// 长按/拖动：把页面坐标换算到正文盒子坐标，再问引擎落在哪个字上
-  Future<void> _onLongPress(
+  /// 长按命中图片时结束这次手势的选文流程，其余位置沿用选文。
+  Future<bool> _onLongPress(
     Offset localPosition,
     BoxConstraints area,
     Size contentSize, {
+    required BuildContext viewportContext,
     bool extend = false,
   }) async {
     final request = extend ? _selectionRequest : ++_selectionRequest;
     // 手指可能在分词完成前已经开始移动。先从最初按下的字起选，再扩选。
-    if (extend) await _startingSelection;
-    if (!mounted || request != _selectionRequest) return;
+    if (extend && await _startingSelection != true) return false;
+    if (!mounted || request != _selectionRequest) return false;
     await ref.read(automaticReadingProvider(widget.bookId).notifier).discard();
-    if (!mounted || request != _selectionRequest) return;
+    if (!mounted || request != _selectionRequest) return false;
     final session = widget.session;
     final layout = session.layout;
-    if (layout == null) return;
+    if (layout == null) return false;
     final info = readerInformation(
       context,
       ref,
@@ -46,10 +47,38 @@ extension _ReaderPageSelection on _PageAreaState {
     final point = localPosition - origin;
     final vm = ref.read(readerProvider.notifier);
     final state = ref.read(readerProvider);
+    if (!extend &&
+        session.isReady &&
+        !_pageTurning &&
+        !state.controlsVisible &&
+        state.selection == null &&
+        !ReaderDisplayTransition.isCovering(viewportContext) &&
+        ref.read(imageViewingGestureProvider) ==
+            ImageViewingGesture.longPress) {
+      final contents = ref.read(chapterContentRepositoryProvider);
+      final opened = await openPagedReaderImage(
+        viewportContext,
+        ref,
+        session: session,
+        layout: layout,
+        pageIndex: session.pageIndex,
+        origin: origin,
+        point: point,
+        resolveResource: (path) => contents.resourceAbsolutePath(
+          widget.bookId,
+          session.book.contentVersion,
+          path,
+        ),
+        theme: widget.settings.theme,
+        tap: false,
+        viewImages: true,
+      );
+      if (opened || !mounted || request != _selectionRequest) return false;
+    }
     // 还没起选，或现在这段选区是「点已有高亮」选出来的：都按新选文开始，
     // 不在旧高亮的范围上接着延伸（用户口径：改范围要重新选文字）
     if (state.selection == null || state.selectionFromMark) {
-      if (extend) return;
+      if (extend) return false;
       final range = await engine.initialSelectionAtPoint(
         layout,
         session.pageIndex,
@@ -63,10 +92,10 @@ extension _ReaderPageSelection on _PageAreaState {
           widget.session.pageIndex != session.pageIndex ||
           ref.read(readerProvider).controlsVisible ||
           ref.read(readerProvider).selection != state.selection) {
-        return;
+        return false;
       }
       vm.startSelection(range.start, range.end);
-      return;
+      return true;
     }
     // 拖出页面下沿/上沿：按拖出的距离整页整页地往后/往前选（原型口径）
     final beyond = _pageOffsetFor(point, contentSize);
@@ -80,11 +109,12 @@ extension _ReaderPageSelection on _PageAreaState {
         atEnd: beyond > 0,
       );
       if (edge != null) vm.extendSelection(edge);
-      return;
+      return true;
     }
     final locator = engine.locatorAtPoint(layout, session.pageIndex, point);
-    if (locator == null) return;
+    if (locator == null) return false;
     vm.extendSelection(locator);
+    return true;
   }
 
   void _showNotice(String message) =>

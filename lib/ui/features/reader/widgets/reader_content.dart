@@ -14,12 +14,21 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
   Timer? _controlsExitTimer;
   bool _keepOriginal = false;
   bool _swipeExiting = false;
+  bool _desktopListeningBusy = false;
   int _desktopPanelRequest = 0;
+  final _contentsWorkspace = GlobalKey<DesktopContentsWorkspaceState>();
   final _backgroundImporting = ValueNotifier(false);
+  final _paperBars = PaperBarCache();
   String get bookId => widget.bookId;
 
   Future<void> _openDesktopPanel(ReaderPanel panel) async {
     final request = ++_desktopPanelRequest;
+    final workspace = _contentsWorkspace.currentState;
+    if (panel == ReaderPanel.contents && workspace?.widget.enabled == true) {
+      await workspace!.open();
+      return;
+    }
+    workspace?.cancelPending();
     final vm = ref.read(readerProvider.notifier);
     final previous = ref.read(readerProvider).panel;
     if (previous == panel) {
@@ -48,6 +57,51 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
     }
   }
 
+  Future<void> _runDesktopShortcut(ReadingShortcutAction action) async {
+    try {
+      switch (action) {
+        case ReadingShortcutAction.contents:
+          await _contentsWorkspace.currentState?.toggleContentsShortcut(
+            () => _keyboardBodyIsCurrent(ref.read(readerProvider)),
+          );
+        case ReadingShortcutAction.listening:
+          await _toggleDesktopListening();
+        case ReadingShortcutAction.automatic:
+          final automatic = automaticReadingProvider(bookId);
+          if (ref.read(automatic).preparing) return;
+          final controller = ref.read(automatic.notifier);
+          await (controller.hasSession
+              ? controller.discard()
+              : controller.start());
+        case ReadingShortcutAction.exit:
+          _exitFromKeyboard();
+        default:
+          break;
+      }
+    } catch (error, stack) {
+      AppErrors.report(error, stack, operation: action.label, notify: false);
+      if (mounted) {
+        ref.read(readerProvider.notifier).showNotice('${action.label}失败，请重试');
+      }
+    }
+  }
+
+  Future<void> _toggleDesktopListening() async {
+    if (_desktopListeningBusy || ref.read(pdfModeProvider(bookId))) return;
+    _desktopListeningBusy = true;
+    // 直接按键时听书面板未打开，命令完成前仍需保留它的 Provider。
+    final subscription = ref.listenManual(
+      listeningPanelProvider(bookId),
+      (_, _) {},
+    );
+    try {
+      await subscription.read().toggle();
+    } finally {
+      subscription.close();
+      _desktopListeningBusy = false;
+    }
+  }
+
   Future<void> _exitBySwipe() async {
     if (_swipeExiting) return;
     _swipeExiting = true;
@@ -70,27 +124,27 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
     }
   }
 
-  void _exitByEscape() {
-    final state = ref.read(readerProvider);
-    if (_swipeExiting ||
-        ModalRoute.isCurrentOf(context) != true ||
-        ref.read(readingWindowProvider).exiting.value ||
-        ref.read(readerSourceChangeProvider(bookId)) ||
-        state.controlsVisible ||
-        state.panel != ReaderPanel.none ||
-        state.selection != null ||
-        state.note != null) {
-      return;
-    }
+  bool _keyboardBodyIsCurrent(ReaderState state) =>
+      !_swipeExiting &&
+      ModalRoute.isCurrentOf(context) == true &&
+      !ref.read(readingWindowProvider).exiting.value &&
+      !ref.read(readerSourceChangeProvider(bookId)) &&
+      !state.controlsVisible &&
+      state.panel == ReaderPanel.none &&
+      state.selection == null &&
+      state.note == null;
+
+  void _exitFromKeyboard({String source = 'shortcut'}) {
+    if (!_keyboardBodyIsCurrent(ref.read(readerProvider))) return;
     _swipeExiting = true;
     unawaited(
-      saveAndLeaveReader(context, ref, bookId, source: 'escape').catchError((
+      saveAndLeaveReader(context, ref, bookId, source: source).catchError((
         Object error,
         StackTrace stack,
       ) {
         if (!mounted) return;
         _swipeExiting = false;
-        AppErrors.report(error, stack, operation: '按 Esc 退出阅读失败');
+        AppErrors.report(error, stack, operation: '用快捷键退出阅读失败');
       }),
     );
   }
@@ -107,6 +161,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
     ReaderWorkTrace.start('reader.body.dispose', {'bookId': bookId})?.finish();
     _controlsExitTimer?.cancel();
     _backgroundImporting.dispose();
+    _paperBars.dispose();
     unawaited(OriginalHostController.setCaptureEnabled(false));
     super.dispose();
   }
@@ -123,7 +178,41 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
     });
     final state = ref.watch(readerProvider);
     final desktop = readerUsesDesktopPanels;
+    final controlsPreference = ref.watch(readingControlsProvider);
+    final edgePreference = controlsPreference.value;
+    final edgeContents =
+        desktop &&
+        edgePreference?.desktopEdgeContents == true &&
+        ref
+                .watch(readerSettingsProvider(bookId))
+                .value
+                ?.layoutMode
+                .isOriginal ==
+            false &&
+        !sourceChanged;
+    if (desktop) {
+      ref.listen(
+        readingControlsProvider.select(
+          (value) => value.value?.desktopContentsPinned,
+        ),
+        (old, next) {
+          if (old != null &&
+              old != next &&
+              ref
+                      .read(readerSettingsProvider(bookId))
+                      .value
+                      ?.layoutMode
+                      .isOriginal ==
+                  false) {
+            ref
+                .read(readerSessionProvider(bookId).notifier)
+                .rememberSidebarResizePosition();
+          }
+        },
+      );
+    }
     final toolPanelOpen =
+        !(edgeContents && state.panel == ReaderPanel.contents) &&
         state.panel != ReaderPanel.none &&
         state.panel != ReaderPanel.search &&
         !state.panelCovered;
@@ -227,9 +316,16 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
     final settings =
         loaded ??
         ReaderSettingsState.fromGlobal(
-          ref.watch(globalReadingPreferencesProvider),
+          ref.watch(globalSettingsProvider).value ??
+              ref.watch(globalReadingPreferencesProvider),
+          dark: ref.watch(appDarkAppearanceProvider),
+          format: session?.book.format,
         );
     final theme = settings.theme;
+    final usePaperBars =
+        defaultTargetPlatform == TargetPlatform.android &&
+        (!settings.layoutMode.isOriginal ||
+            session?.book.format == BookFormat.txt);
     // 保存当前显示配置快照，框架在构建子面板时抛错也能知道当时阅读方式。
     AppErrors.reporter.context = {
       'layout': settings.settings.layoutMode.name,
@@ -257,6 +353,9 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
         if (sourceChanged || _swipeExiting) return; // 已有退出流程时不重复保存和返回。
         if (didPop) {
           return;
+        }
+        if (_contentsWorkspace.currentState case final workspace?) {
+          if (await workspace.back() || !context.mounted) return;
         }
         // 返回结束自动任务，包含已暂停的扫描；撤图后再按普通阅读处理下一次返回。
         if (!state.controlsVisible &&
@@ -298,265 +397,313 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
           vm.toggleControls();
         }
       },
-      child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: theme.overlayBrightness == Brightness.dark
-            ? SystemUiOverlayStyle.light
-            : SystemUiOverlayStyle.dark,
-        // 安全区底色与正文同样在200ms内过渡，避免屏幕边缘先跳到新主题。
-        child: AnimatedContainer(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : pageFadeDuration,
-          color: theme.background,
+      child: AnimatedContainer(
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : pageFadeDuration,
+        color: theme.background,
+        child: ReaderPaperBars(
+          window: ref.read(readingWindowProvider),
+          cache: usePaperBars && (showStatusBar || showNavigationBar)
+              ? _paperBars
+              : null,
+          theme: theme,
+          status: showStatusBar,
+          navigation: showNavigationBar,
           child: Scaffold(
             backgroundColor: Colors.transparent,
             // 键盘不压缩阅读页：正文与上下信息区都不跟着动，
             // 面板自己按键盘高度让位（ReaderSheet 处理），也不会触发整章重排
             resizeToAvoidBottomInset: false,
-            body: ReaderTurnStateBoundary(
-              observeStalls:
-                  !settings.settings.layoutMode.isOriginal &&
-                  settings.settings.pageTurnEffect != PageTurnEffect.scroll,
-              details: {
-                'layout': settings.settings.layoutMode.name,
-                'effect': settings.settings.pageTurnEffect.name,
-                'spread': settings.settings.spreadEnabled,
-                'format': session?.book.format.name,
-                'background':
-                    [
-                      'solid',
-                      'newspaper',
-                      'parchment',
-                      'boat',
-                      'landscape',
-                    ].contains(theme.backgroundId)
-                    ? theme.backgroundId
-                    : 'custom',
-                'backgroundDisposed': theme.texture?.disposed,
-                'controls': state.controlsVisible,
-                'panel': state.panel.name,
-                'selection': state.selection != null,
-                'note': state.note != null,
-                'chapter': session?.chapterIndex,
-                'page': session?.pageIndex,
-                'settingsReady': loaded != null,
-                'sourceChanged': sourceChanged,
-              },
-              child: Stack(
-                children: [
-                  CompletionPromptHost(bookId: bookId),
-                  if (!ref.watch(pdfModeProvider(bookId)))
-                    BookSearchPageHost(
-                      key: ValueKey('search-host-$bookId'),
-                      bookId: bookId,
-                    ),
-                  ReaderContentViewport(
-                    settleWindowResize:
-                        desktop &&
-                        !settings.layoutMode.isOriginal &&
-                        settings.settings.pageTurnEffect != PageTurnEffect.scroll,
-                    child: Builder(
-                      builder: (context) => ReaderSwipeExitGesture(
-                        scrolling: scrolling,
-                        enabled:
-                            ref
-                                    .watch(readingControlsProvider)
-                                    .value
-                                    ?.swipeUpToExit ==
-                                true &&
-                            loaded != null &&
-                            session?.currentAnchor != null &&
-                            !sourceChanged &&
-                            controlsState == null &&
-                            state.panel == ReaderPanel.none &&
-                            state.selection == null &&
-                            state.note == null,
-                        canSwipe: () =>
-                            !_swipeExiting &&
-                            (!ref.read(pdfModeProvider(bookId)) ||
-                                ref
-                                    .read(pdfViewportProvider(bookId))
-                                    .canUseReadingGestures(
-                                      fixedView: ref.read(
-                                        pdfFixedViewModeProvider,
-                                      ),
-                                    )),
-                        onExit: _exitBySwipe,
-                        child: ReaderBookmarkLayer(
-                          bookId: bookId,
-                          paper: theme.background,
-                          backgroundImage: theme.texture?.image,
-                          navigationBar: showNavigationBar,
-                          allowPull:
-                              !scrolling &&
-                              !state.controlsVisible &&
+            body: _desktopWorkspace(
+              desktop,
+              edgeContents,
+              edgePreference?.desktopContentsPinned == true,
+              session?.currentAnchor != null && loaded != null,
+              ReaderTurnStateBoundary(
+                observeStalls:
+                    !settings.settings.layoutMode.isOriginal &&
+                    settings.settings.pageTurnEffect != PageTurnEffect.scroll,
+                details: {
+                  'layout': settings.settings.layoutMode.name,
+                  'effect': settings.settings.pageTurnEffect.name,
+                  'spread': settings.settings.spreadEnabled,
+                  'format': session?.book.format.name,
+                  'background':
+                      [
+                        'solid',
+                        'newspaper',
+                        'parchment',
+                        'boat',
+                        'landscape',
+                      ].contains(theme.backgroundId)
+                      ? theme.backgroundId
+                      : 'custom',
+                  'backgroundDisposed': theme.texture?.disposed,
+                  'controls': state.controlsVisible,
+                  'panel': state.panel.name,
+                  'selection': state.selection != null,
+                  'note': state.note != null,
+                  'chapter': session?.chapterIndex,
+                  'page': session?.pageIndex,
+                  'settingsReady': loaded != null,
+                  'sourceChanged': sourceChanged,
+                },
+                child: Stack(
+                  children: [
+                    CompletionPromptHost(bookId: bookId),
+                    if (!ref.watch(pdfModeProvider(bookId)))
+                      BookSearchPageHost(
+                        key: ValueKey('search-host-$bookId'),
+                        bookId: bookId,
+                      ),
+                    ReaderContentViewport(
+                      settleWindowResize:
+                          desktop &&
+                          !settings.layoutMode.isOriginal &&
+                          settings.settings.pageTurnEffect !=
+                              PageTurnEffect.scroll,
+                      child: Builder(
+                        builder: (context) => ReaderSwipeExitGesture(
+                          scrolling: scrolling,
+                          enabled:
+                              ref
+                                      .watch(readingControlsProvider)
+                                      .value
+                                      ?.swipeUpToExit ==
+                                  true &&
+                              loaded != null &&
+                              session?.currentAnchor != null &&
+                              !sourceChanged &&
+                              controlsState == null &&
+                              state.panel == ReaderPanel.none &&
                               state.selection == null &&
                               state.note == null,
-                          topInset: showStatusBar
-                              ? MediaQuery.paddingOf(context).top
-                              : 0,
-                          child: _ReadingContent(
-                            state: state,
+                          canSwipe: () =>
+                              !_swipeExiting &&
+                              (!ref.read(pdfModeProvider(bookId)) ||
+                                  ref
+                                      .read(pdfViewportProvider(bookId))
+                                      .canUseReadingGestures(
+                                        fixedView: ref.read(
+                                          pdfFixedViewModeProvider,
+                                        ),
+                                      )),
+                          onExit: _exitBySwipe,
+                          child: ReaderBookmarkLayer(
                             bookId: bookId,
-                            theme: theme,
-                            settings: settings,
-                            statusBar: showStatusBar,
+                            paper: theme.background,
+                            backgroundImage: theme.texture?.image,
                             navigationBar: showNavigationBar,
-                            settingsReady: loaded != null,
-                            noticeAboveControls:
-                                (desktop ||
-                                    controlsState?.panel == ReaderPanel.none) &&
-                                state.controlsVisible &&
-                                !progressTitles.isLoading,
+                            allowPull:
+                                !scrolling &&
+                                !state.controlsVisible &&
+                                state.selection == null &&
+                                state.note == null,
+                            topInset: showStatusBar
+                                ? MediaQuery.paddingOf(context).top
+                                : 0,
+                            child: _ReadingContent(
+                              state: state,
+                              bookId: bookId,
+                              theme: theme,
+                              settings: settings,
+                              statusBar: showStatusBar,
+                              navigationBar: showNavigationBar,
+                              settingsReady:
+                                  loaded != null &&
+                                  (!desktop ||
+                                      edgePreference != null ||
+                                      controlsPreference.hasError),
+                              sideContents: edgeContents,
+                              onDesktopShortcut: (action) =>
+                                  unawaited(_runDesktopShortcut(action)),
+                              noticeAboveControls:
+                                  (desktop ||
+                                      controlsState?.panel ==
+                                          ReaderPanel.none) &&
+                                  state.controlsVisible &&
+                                  !progressTitles.isLoading,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  if (state.panel == ReaderPanel.none && !state.controlsVisible)
-                    SearchReturnBar(
-                      bookId: bookId,
-                      theme: theme,
-                      statusBar: showStatusBar,
-                      navigationBar: showNavigationBar,
-                      paintMenu: scrolling,
-                    ),
-                  // 控制层：顶部栏 + 底部工具栏
-                  if (controlsState != null) ...[
-                    // 控制栏打开时，正文任意空白处只负责收起，不能把点击透传成翻页。
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () =>
-                            ref.read(readerProvider.notifier).toggleControls(),
-                      ),
-                    ),
-                    if (desktop || controlsState.panel == ReaderPanel.none)
-                      _TopBar(
-                        visible: state.controlsVisible,
-                        state: controlsState,
-                        theme: theme,
+                    if (state.panel == ReaderPanel.none &&
+                        !state.controlsVisible)
+                      SearchReturnBar(
                         bookId: bookId,
-                        onTool: desktop
-                            ? (panel) => unawaited(_openDesktopPanel(panel))
-                            : null,
-                      ),
-                    if (!progressTitles.isLoading)
-                      _BottomControls(
-                        key: const ValueKey('reader-bottom-controls'),
-                        visible: state.controlsVisible,
-                        state: controlsState,
                         theme: theme,
-                        bookId: bookId,
+                        statusBar: showStatusBar,
+                        navigationBar: showNavigationBar,
+                        paintMenu: scrolling,
                       ),
-                  ],
-                  // 笔记面板：贴在键盘上方的一层，选区留着方便对照着写
-                  if (state.note != null) ...[
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => ref
-                            .read(readerProvider.notifier)
-                            .requestCloseNoteEditor(),
-                      ),
-                    ),
-                    Align(
-                      alignment: Alignment.bottomCenter,
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          bottom: MediaQuery.viewInsetsOf(context).bottom,
+                    // 控制层：顶部栏 + 底部工具栏
+                    if (controlsState != null) ...[
+                      // 控制栏打开时，正文任意空白处只负责收起，不能把点击透传成翻页。
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => ref
+                              .read(readerProvider.notifier)
+                              .toggleControls(),
                         ),
-                        child: NoteEditorPanel(
+                      ),
+                      if (desktop || controlsState.panel == ReaderPanel.none)
+                        _TopBar(
+                          visible: state.controlsVisible,
+                          coverStatusBar: usePaperBars && showStatusBar,
+                          state: controlsState,
+                          theme: theme,
                           bookId: bookId,
-                          request: state.note!,
+                          onTool: desktop
+                              ? (panel) => unawaited(_openDesktopPanel(panel))
+                              : null,
+                        ),
+                      if (!progressTitles.isLoading)
+                        _BottomControls(
+                          key: const ValueKey('reader-bottom-controls'),
+                          visible: state.controlsVisible,
+                          state: controlsState,
+                          theme: theme,
+                          bookId: bookId,
+                        ),
+                    ],
+                    // 笔记面板：贴在键盘上方的一层，选区留着方便对照着写
+                    if (state.note != null) ...[
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => ref
+                              .read(readerProvider.notifier)
+                              .requestCloseNoteEditor(),
                         ),
                       ),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            bottom: MediaQuery.viewInsetsOf(context).bottom,
+                          ),
+                          child: NoteEditorPanel(
+                            bookId: bookId,
+                            request: state.note!,
+                          ),
+                        ),
+                      ),
+                    ],
+                    // 子面板和遮罩共用当前阅读主题。
+                    if (toolPanelOpen)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        top: desktop ? readerDesktopHeaderHeight : 0,
+                        bottom: desktop
+                            ? readerDesktopProgressHeight
+                            : readerPanelBottom(context),
+                        child: desktop && state.panel == ReaderPanel.brightness
+                            ? ValueListenableBuilder<bool>(
+                                valueListenable: _backgroundImporting,
+                                builder: (context, importing, _) =>
+                                    GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      // 双击确认选图后可能只收到鼠标的一半手势；
+                                      // 只有应用内单独完成的一次空白点击才收起。
+                                      onTap: importing
+                                          ? null
+                                          : () => ref
+                                                .read(readerProvider.notifier)
+                                                .closePanel(),
+                                    ),
+                              )
+                            : desktop
+                            ? Listener(
+                                key: const ValueKey(
+                                  'windows-reader-panel-dismiss',
+                                ),
+                                behavior: HitTestBehavior.opaque,
+                                onPointerDown: (event) {
+                                  if (event.buttons != kPrimaryButton) return;
+                                  ref
+                                      .read(readerProvider.notifier)
+                                      .closePanel();
+                                },
+                              )
+                            : GestureDetector(
+                                onTap: () => ref
+                                    .read(readerProvider.notifier)
+                                    .closePanel(),
+                                child: ColoredBox(
+                                  color: ReaderSheet.scrimOf(context),
+                                ),
+                              ),
+                      ),
+                    ReaderPanelViewport(
+                      child: ReaderPanelMotion(
+                        panel: toolPanelOpen ? state.panel : null,
+                        delayOpening: !desktop && !state.panelCovered,
+                        child: !toolPanelOpen
+                            ? null
+                            : ReaderPanelSurface(
+                                child: _buildPanel(ref, state),
+                              ),
+                      ),
                     ),
+                    // 保留已有正文树，更新期间阻止继续翻页或编辑旧正文。
+                    if (sourceChanged)
+                      Positioned.fill(
+                        child: ReaderSourceChangedPage(bookId: bookId),
+                      ),
                   ],
-                  // 子面板和遮罩共用当前阅读主题。
-                  if (toolPanelOpen)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      top: desktop ? readerDesktopHeaderHeight : 0,
-                      bottom: desktop
-                          ? readerDesktopProgressHeight
-                          : readerPanelBottom(context),
-                      child: desktop && state.panel == ReaderPanel.brightness
-                          ? ValueListenableBuilder<bool>(
-                              valueListenable: _backgroundImporting,
-                              builder: (context, importing, _) =>
-                                  GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    // 双击确认选图后可能只收到鼠标的一半手势；
-                                    // 只有应用内单独完成的一次空白点击才收起。
-                                    onTap: importing
-                                        ? null
-                                        : () => ref
-                                              .read(readerProvider.notifier)
-                                              .closePanel(),
-                                  ),
-                            )
-                          : desktop
-                          ? Listener(
-                              key: const ValueKey(
-                                'windows-reader-panel-dismiss',
-                              ),
-                              behavior: HitTestBehavior.opaque,
-                              onPointerDown: (event) {
-                                if (event.buttons != kPrimaryButton) return;
-                                ref.read(readerProvider.notifier).closePanel();
-                              },
-                            )
-                          : GestureDetector(
-                              onTap: () => ref
-                                  .read(readerProvider.notifier)
-                                  .closePanel(),
-                              child: ColoredBox(
-                                color: ReaderSheet.scrimOf(context),
-                              ),
-                            ),
-                    ),
-                  ReaderPanelViewport(
-                    child: ReaderPanelMotion(
-                      panel: toolPanelOpen ? state.panel : null,
-                      delayOpening: !desktop && !state.panelCovered,
-                      child: !toolPanelOpen
-                          ? null
-                          : ReaderPanelSurface(
-                              child: _buildPanel(ref, state),
-                            ),
-                    ),
-                  ),
-                  // 保留已有正文树，更新期间阻止继续翻页或编辑旧正文。
-                  if (sourceChanged)
-                    Positioned.fill(
-                      child: ReaderSourceChangedPage(bookId: bookId),
-                    ),
-                ],
+                ),
               ),
             ),
           ),
         ),
       ),
     );
-    return desktop
+    // 原书排版兼容版沿用原来的 Esc。简化排版和 PDF 的键盘输入统一在正文层处理。
+    return desktop &&
+            settings.settings.layoutMode.isOriginal &&
+            session?.book.format.usesOriginalWebView == true
         ? CallbackShortcuts(
             bindings: {
               const SingleActivator(
                 LogicalKeyboardKey.escape,
                 includeRepeats: false,
-              ): _exitByEscape,
+              ): () =>
+                  _exitFromKeyboard(source: 'escape'),
             },
             child: reader,
           )
         : reader;
   }
 
+  Widget _desktopWorkspace(
+    bool desktop,
+    bool enabled,
+    bool pinned,
+    bool ready,
+    Widget reader,
+  ) => desktop
+      ? DesktopContentsWorkspace(
+          key: _contentsWorkspace,
+          bookId: bookId,
+          enabled: enabled,
+          pinned: pinned,
+          ready: ready,
+          child: reader,
+        )
+      : reader;
+
   Widget _buildPanel(WidgetRef ref, ReaderState state) {
     switch (state.panel) {
       case ReaderPanel.contents:
-        return PanelContents(state: state, bookId: bookId);
+        return PanelContents(
+          state: state,
+          bookId: bookId,
+          listFocus: _contentsWorkspace.currentState?.rightShortcutListFocus,
+        );
       case ReaderPanel.brightness:
         return PanelBrightness(
           bookId: bookId,

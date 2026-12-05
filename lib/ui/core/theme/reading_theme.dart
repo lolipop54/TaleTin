@@ -3,9 +3,12 @@ import 'reading_background_texture.dart';
 import 'package:flutter/material.dart';
 
 import '../../../domain/models/annotation.dart';
+import '../../../domain/models/custom_reading_theme.dart';
 import 'gt_tokens.dart';
 
-/// 阅读主题：独立于 App 主题，不随系统深色自动覆盖单书选择。
+part 'reading_theme_presets.dart';
+
+/// 阅读主题：内置纸色固定，自定义纸色按应用外观解析。
 /// 值来源：设计文档 9.2 阅读主题表。
 class ReadingTheme {
   const ReadingTheme(
@@ -15,6 +18,9 @@ class ReadingTheme {
     this.primary,
     this.secondary, {
     this.texture,
+    this.isNight = false,
+    this.link,
+    this._base,
   });
   static const paper = ReadingTheme(
     'paper',
@@ -43,13 +49,33 @@ class ReadingTheme {
     Color(0xFF121314),
     Color(0xFFEFEBE6),
     Color(0xFF9EA1A4),
+    isNight: true,
   );
-  static const values = [paper, white, green, night];
+  static const values = [...readingThemePresets, paper, white, green, night];
+  static bool reservedLabel(String label) =>
+      label == '柔和' || values.any((t) => t.label == label.trim());
+
+  factory ReadingTheme.custom(CustomReadingTheme item, {required bool dark}) {
+    final colors = dark ? item.dark : item.light;
+    Color rgb(int value) => Color(0xff000000 | value);
+    final ink = rgb(colors.text), background = rgb(colors.background);
+    return ReadingTheme(
+      item.id,
+      item.label,
+      background,
+      ink,
+      Color.lerp(ink, background, .23)!,
+      isNight: dark,
+      link: rgb(colors.link),
+    );
+  }
+  final Color? link;
+  final bool isNight;
+  final ReadingTheme? _base;
   final String name;
   final ReadingBackgroundTexture? texture;
   String get backgroundId => texture?.id ?? 'solid';
-  bool get isNight => name == night.name;
-  ReadingTheme get base => values.firstWhere((value) => value.name == name);
+  ReadingTheme get base => _base ?? this;
   ReadingTheme withBackground(ReadingBackgroundTexture? image) => image == null
       ? base
       : ReadingTheme(
@@ -59,21 +85,39 @@ class ReadingTheme {
           primary,
           secondary,
           texture: image,
+          base: base,
+          link: link,
+          isNight: isNight,
         );
   @override
   bool operator ==(Object other) =>
       other is ReadingTheme &&
       other.name == name &&
+      other.label == label &&
+      other.background == background &&
+      other.primary == primary &&
+      other.secondary == secondary &&
+      other.link == link &&
+      other.isNight == isNight &&
       identical(other.texture, texture);
   @override
-  int get hashCode => Object.hash(name, texture);
+  int get hashCode => Object.hash(
+    name,
+    label,
+    background,
+    primary,
+    secondary,
+    link,
+    isNight,
+    texture,
+  );
   @override
   String toString() => 'ReadingTheme($name,$backgroundId)';
 
-  /// 全局设置与书内面板共用展示顺序，保存名称不随展示顺序改变。
+  /// 原书排版兼容面板的四个旧选项。
   static const displayOrder = [white, paper, green, night];
 
-  /// 面板里的展示名（明亮/柔和/护眼/夜间按参考图，柔和=paper）
+  /// 色块中显示的主题名称。
   final String label;
   final Color background;
   final Color primary;
@@ -87,26 +131,22 @@ class ReadingTheme {
       isNight ? Brightness.dark : Brightness.light;
 
   /// 面板与正文共用底色和文字色，输入区、边界保留必要的明暗区别。
-  GtColors get controlsColors => _controlPalettes[base]!;
+  GtColors get controlsColors => _controlPalettes[base] ??=
+      (isNight ? GtColors.dark : GtColors.light).copyWith(
+        canvas: background,
+        surface: background,
+        subtle: Color.lerp(background, primary, .07),
+        textPrimary: primary,
+        textSecondary: secondary,
+        textMuted: secondary,
+        borderSubtle: Color.lerp(background, primary, .18),
+        borderControl: Color.lerp(background, primary, .55),
+      );
 }
 
-// 四套固定颜色只生成一次，供 Material、Forui 和正文中的浮动菜单共用。
-final _controlPalettes = {
-  for (final theme in ReadingTheme.values)
-    theme: (theme.isNight ? GtColors.dark : GtColors.light).copyWith(
-      canvas: theme.background,
-      surface: theme.background,
-      subtle: Color.lerp(theme.background, theme.primary, .07),
-      textPrimary: theme.primary,
-      textSecondary: theme.secondary,
-      textMuted: theme.secondary,
-      borderSubtle: Color.lerp(theme.background, theme.primary, .18),
-      borderControl: Color.lerp(theme.background, theme.primary, .55),
-    ),
-};
-
-/// 阅读页 UI 参考图中的默认主题是「柔和」（纸色）。
-const ReadingTheme kDefaultReadingTheme = ReadingTheme.paper;
+// 背景图片与纸张共用控件配色；删除自定义主题后不长期持有它。
+final _controlPalettes = Expando<GtColors>();
+const ReadingTheme kDefaultReadingTheme = inkPaperTheme;
 
 /// 笔记高亮底色（浅色模式建议值，深色 #55461F 暂随 App 主题后续接入）。
 const Color kHighlightYellow = Color(0xFFF5DF8B);
@@ -138,7 +178,10 @@ Color pageHighlightColorOf(AnnotationColor? color) =>
 ///
 /// 原书排版模式把它注入 WebView 覆盖原书的链接色——夜间主题下仍要看得清。
 Color readingLinkColor(ReadingTheme theme) =>
-    theme.isNight ? GtColors.dark.actionPrimary : GtColors.light.actionPrimary;
+    theme.link ??
+    (theme.isNight
+        ? GtColors.dark.actionPrimary
+        : GtColors.light.actionPrimary);
 
 /// `#RRGGBB` 形式的颜色值（注入 WebView 的 CSS 用）。
 String hexOf(Color color) =>

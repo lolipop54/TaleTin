@@ -25,6 +25,7 @@ class TocTab extends ConsumerStatefulWidget {
     super.key,
     required this.bookId,
     required this.query,
+    this.onJumped,
     this.leadingAction,
     this.descending,
     this.onOrderChanged,
@@ -32,6 +33,7 @@ class TocTab extends ConsumerStatefulWidget {
 
   final String bookId;
   final String query;
+  final VoidCallback? onJumped;
   final Widget? leadingAction;
   final bool? descending;
   final VoidCallback? onOrderChanged;
@@ -471,12 +473,14 @@ class _TocTabState extends ConsumerState<TocTab> {
   }) {
     final titleButton = GtButton.raw(
       onPressed: () async {
-        ref.read(readerProvider.notifier).closePanel(collapseControls: true);
+        final onJumped = widget.onJumped;
+        if (onJumped == null) ref.read(readerProvider.notifier).closePanel(collapseControls: true);
         await notifier.goToChapterFromToc(
           chapter.chapterId,
           title: chapter.title,
           anchorId: chapter.anchorId,
         );
+        if (mounted) onJumped?.call();
       },
       child: Padding(
         padding: EdgeInsets.only(

@@ -9,9 +9,11 @@ class ReaderCompactOption extends StatelessWidget {
     super.key,
     required this.title,
     required this.child,
+    this.actions,
   });
-  final String title;
+  final Widget title;
   final Widget child;
+  final List<Widget>? actions;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -21,7 +23,7 @@ class ReaderCompactOption extends StatelessWidget {
       children: [
         SizedBox(
           height: kToolbarHeight + 1,
-          child: ListeningOptionHeader(title: Text(title)),
+          child: ListeningOptionHeader(title: title, actions: actions),
         ),
         Flexible(child: SingleChildScrollView(child: child)),
       ],

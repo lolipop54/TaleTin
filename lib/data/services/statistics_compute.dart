@@ -37,10 +37,11 @@ typedef PreparedStatistics = (
 
 Future<PreparedStatistics> prepareStatistics(
   ReadingStatistics data,
-  bool includeAudio,
-) => backgroundCompute(_prepareStatistics, (
+  bool includeAudio, {
+  required DateTime now,
+}) => backgroundCompute(_prepareStatistics, (
   data,
-  DateTime.now(),
+  now,
   includeAudio,
 ), enabled: data.days.length + data.segments.length >= backgroundListThreshold);
 

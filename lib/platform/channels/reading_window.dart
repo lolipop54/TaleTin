@@ -13,11 +13,13 @@ class ReadingBarInsets {
     this.status = EdgeInsets.zero,
     this.navigation = EdgeInsets.zero,
     this.cutout = EdgeInsets.zero,
+    this.legacyNavigation = false,
   });
 
   final EdgeInsets status;
   final EdgeInsets navigation;
   final EdgeInsets cutout;
+  final bool legacyNavigation;
 
   /// 合成控制层留白：挖孔算在顶部状态栏那一侧，底部导航栏只影响自己那一侧。
   /// 隐藏哪个系统栏，对应那一边就归零；两个都不显示时等于没有留白。
@@ -39,10 +41,11 @@ class ReadingBarInsets {
       other is ReadingBarInsets &&
       other.status == status &&
       other.navigation == navigation &&
-      other.cutout == cutout;
+      other.cutout == cutout &&
+      other.legacyNavigation == legacyNavigation;
 
   @override
-  int get hashCode => Object.hash(status, navigation, cutout);
+  int get hashCode => Object.hash(status, navigation, cutout, legacyNavigation);
 }
 
 /// 每个功能只释放自己的常亮请求，其他功能仍需要时不关闭窗口常亮。
@@ -72,6 +75,7 @@ class ReadingWindow {
   static ReadingBarInsets? _readBarInsets(Object? raw) {
     if (raw is! Map) return null;
     return ReadingBarInsets(
+      legacyNavigation: raw['legacyNavigation'] == true,
       status: _insetsOf(raw['status']),
       navigation: _insetsOf(raw['navigation']),
       cutout: _insetsOf(raw['cutout']),

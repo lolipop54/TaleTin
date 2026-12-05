@@ -17,11 +17,13 @@ String sourcePositionRules(
   bool forceSections = false,
   bool usesIndentedTxtHeadings = false,
   bool usesCombinedTxtHeadings = false,
+  bool hasRemotePictures = false,
   int txtRevision = txtHeadingRulesRevision,
 }) => jsonEncode([
   sourcePositionRulesRevision,
   kContentVersion,
   format,
+  if (format == 'epub' && hasRemotePictures) 'remote-picture-blocks1',
   if (format == 'mobi' || format == 'azw3') 'libmobi90627420-publication1',
   if (format == 'pdf') 'pdf-text-and-page-map1',
   if (format == 'txt') ...[charset, chapterPattern, forceSections],

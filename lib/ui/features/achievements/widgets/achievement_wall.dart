@@ -6,11 +6,12 @@ import '../../../../domain/services/reading_statistics_summary.dart';
 import 'achievement_details_dialog.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/state_views.dart';
+import 'statistics_card.dart';
 
 ImageProvider achievementImage(AchievementRule rule, {int width = 256}) =>
     ResizeImage(AssetImage(rule.asset), width: width);
 
-/// 与徽章显示共用相同缓存键，主导航可在用户打开成就页前准备素材。
+/// 与徽章显示共用相同缓存键，主导航可在用户打开统计页前准备素材。
 Future<void> prepareAchievementArt(BuildContext context) => Future.wait(
   achievementRules
       .map((r) => r.art)
@@ -44,7 +45,7 @@ class _AchievementArtReadyState extends State<AchievementArtReady> {
     future: prepared,
     builder: (context, state) => state.connectionState == ConnectionState.done
         ? widget.child
-        : const Scaffold(body: GtLoadingView(label: '正在准备成就…')),
+        : const Scaffold(body: GtLoadingView(label: '正在准备阅读勋章…')),
   );
 }
 
@@ -123,13 +124,19 @@ class AchievementWall extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(
-        '阅读勋章 · ${achievementRules.where((r) => data.unlock(r.id) != null).length}/${achievementRules.length}',
-        style: TextStyle(
-          fontSize: 21,
-          fontWeight: FontWeight.w700,
-          color: context.gtColors.textPrimary,
-        ),
+      Wrap(
+        spacing: GtSpacing.s6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          const StatisticsSectionTitle('阅读勋章'),
+          Text(
+            '${achievementRules.where((r) => data.unlock(r.id) != null).length}/${achievementRules.length}',
+            style: TextStyle(
+              fontSize: 12,
+              color: context.gtColors.textSecondary,
+            ),
+          ),
+        ],
       ),
       for (final group in groups.entries) ...[
         const SizedBox(height: 24),
@@ -192,14 +199,17 @@ class AchievementWall extends StatelessWidget {
                             ),
                             const SizedBox(height: 8),
                             Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12.0),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12.0,
+                              ),
                               child: LinearProgressIndicator(
                                 backgroundColor: context.gtColors.borderSubtle,
                                 color: context.gtColors.actionPrimary,
                                 stopIndicatorRadius: 0,
                                 minHeight: 3,
                                 value:
-                                    (data.facts.value(rule.metric) / rule.target)
+                                    (data.facts.value(rule.metric) /
+                                            rule.target)
                                         .clamp(0.0, 1.0),
                                 semanticsLabel: rule.condition,
                               ),

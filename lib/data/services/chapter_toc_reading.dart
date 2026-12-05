@@ -59,29 +59,31 @@ extension _ChapterTocReading on FileChapterContentRepository {
         nodes = const [];
       }
     }
-    // 新导入已生成完整目录。旧书按目录版本和正文格式判断需要补哪些资料。
-    if (chapters.isNotEmpty && manifest != null && needsTocRecovery(manifest)) {
+    final directory = p.join(libraryRoot, bookId);
+    final rawIndex = manifest?['sourceIndex'];
+    final legacySource = rawIndex == null && chapters.isNotEmpty
+        ? legacyKindleSourcePath(directory)
+        : null;
+    final legacyFormat = legacySource == null
+        ? null
+        : p.extension(legacySource).toLowerCase().substring(1);
+    // 新导入已生成完整目录。旧书按目录版本和源文件格式判断需要补哪些资料。
+    if (chapters.isNotEmpty &&
+        manifest != null &&
+        needsTocRecovery(manifest, legacyFormat: legacyFormat)) {
       final epub = chapters.any((chapter) => chapter.href != null);
-      final directory = p.join(libraryRoot, bookId);
-      final rawIndex = manifest['sourceIndex'];
       final index = rawIndex is Map
           ? SourceContentIndex.fromJson(rawIndex.cast<String, dynamic>())
           : null;
-      var source = File(
-        bookSourcePath(directory, index?.format ?? (epub ? 'epub' : 'txt')),
+      final source = File(
+        legacySource ??
+            bookSourcePath(directory, index?.format ?? (epub ? 'epub' : 'txt')),
       );
-      if (index == null && epub && !await source.exists()) {
-        for (final format in ['mobi', 'azw3']) {
-          final file = File(bookSourcePath(directory, format));
-          if (await file.exists()) {
-            source = file;
-            break;
-          }
-        }
-      }
+      final kindle = epub && isKindleTocFormat(index?.format ?? legacyFormat);
       if (await source.exists()) {
         try {
-          final previousNodes = nodes;
+          var updatedNodes = nodes;
+          TocLocations? updatedLocations;
           if (epub) {
             final recovered = await recoverPublicationToc(
               sourcePath: source.path,
@@ -92,9 +94,11 @@ extension _ChapterTocReading on FileChapterContentRepository {
               previousRevision: (manifest['tocRevision'] as num?)?.toInt() ?? 0,
               index: index,
             );
-            if (recovered.isNotEmpty) nodes = recovered;
+            if (recovered == null) return nodes;
+            if (recovered.nodes.isNotEmpty) updatedNodes = recovered.nodes;
+            updatedLocations = recovered.locations;
           } else {
-            nodes = await recoverTxtToc(
+            updatedNodes = await recoverTxtToc(
               bookDirectory: directory,
               chapters: chapters,
               nodes: nodes,
@@ -107,26 +111,31 @@ extension _ChapterTocReading on FileChapterContentRepository {
           await next.writeAsString(
             jsonEncode({
               ...manifest,
-              'toc': nodes.map((node) => node.toJson()).toList(),
-              'tocRevision': kTocRevision,
+              'toc': updatedNodes.map((node) => node.toJson()).toList(),
+              'tocRevision': kindle ? kKindleTocRecoveryRevision : kTocRevision,
+              if (updatedLocations != null && rawIndex is Map)
+                'sourceIndex': {
+                  ...rawIndex,
+                  'tocPositions1': updatedLocations.anchors,
+                  'tocHeadings1': updatedLocations.headings,
+                },
             }),
             flush: true,
           );
           await next.rename(file.path);
+          final changed = !identical(updatedNodes, nodes);
+          nodes = updatedNodes;
+          locations = updatedLocations ?? locations;
           _manifests.remove(p.dirname(file.path));
-          if (!identical(nodes, previousNodes) &&
-              isKindleTocFormat(
-                index?.format ??
-                    p
-                        .extension(source.path)
-                        .toLowerCase()
-                        .replaceFirst('.', ''),
-              )) {
+          if (kindle && (changed || updatedLocations != null)) {
             await (await _contentWorker()).invalidate(bookId);
           }
         } on Object {
           // 原文件或修复保存失败时仍可用旧目录，下次读取可以继续尝试。
+          if (kindle) return nodes;
         }
+      } else if (kindle) {
+        return nodes;
       }
     }
     _tocKey = key;

@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -9,6 +7,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/reading_theme.dart';
 import '../../../core/widgets/gt_button.dart';
 import '../../../core/widgets/gt_icon.dart';
+import '../../../core/widgets/gt_vertically_centered_text.dart';
 import '../view_models/reader_view_model.dart';
 import '../view_models/reader_session_view_model.dart';
 import '../view_models/toc_presentation_provider.dart';
@@ -90,7 +89,7 @@ class ReaderToolbar extends StatelessWidget {
                             GtIcon(icon, size: 18, color: theme.primary),
                             if (labels) ...[
                               const SizedBox(width: 6),
-                              _DesktopToolbarLabel(
+                              GtVerticallyCenteredText(
                                 label,
                                 style: TextStyle(
                                   inherit: false,
@@ -160,54 +159,6 @@ class ReaderToolbar extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _DesktopToolbarLabel extends StatelessWidget {
-  const _DesktopToolbarLabel(this.label, {required this.style});
-
-  final String label;
-  final TextStyle style;
-
-  @override
-  Widget build(BuildContext context) {
-    final direction = Directionality.of(context);
-    final scaler = MediaQuery.textScalerOf(context);
-    final locale = Localizations.maybeLocaleOf(context);
-    const heightBehavior = TextHeightBehavior(
-      leadingDistribution: TextLeadingDistribution.even,
-    );
-    final painter = TextPainter(
-      text: TextSpan(text: label, style: style),
-      textDirection: direction,
-      textScaler: scaler,
-      textHeightBehavior: heightBehavior,
-      locale: locale,
-      maxLines: 1,
-    )..layout();
-    final boxes = painter.getBoxesForSelection(
-      TextSelection(baseOffset: 0, extentOffset: label.length),
-    );
-    // 中文系统字体的行框上下留白可能不同，居中时对齐文字范围与图标中心。
-    final shift = boxes.isEmpty
-        ? 0.0
-        : (painter.height -
-                  boxes.map((box) => box.top).reduce(math.min) -
-                  boxes.map((box) => box.bottom).reduce(math.max)) /
-              2;
-    painter.dispose();
-    return Transform.translate(
-      offset: Offset(0, shift),
-      child: Text(
-        label,
-        style: style,
-        textDirection: direction,
-        textScaler: scaler,
-        textHeightBehavior: heightBehavior,
-        locale: locale,
-        maxLines: 1,
       ),
     );
   }

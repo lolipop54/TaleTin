@@ -7,7 +7,13 @@ class ReaderOptionController extends ChangeNotifier {
   ReaderOptionController(this.finish);
   final Future<void> Function(ReaderPanel?) finish;
   Future<bool> Function()? save;
+  bool Function()? onBack;
   bool busy = false, canPop = false;
+
+  void back() {
+    if (busy || onBack?.call() == true) return;
+    close();
+  }
 
   Future<void> close([ReaderPanel? next]) async {
     if (busy) return;
@@ -49,9 +55,11 @@ class ReaderOptionAutosave extends StatefulWidget {
     super.key,
     required this.save,
     required this.child,
+    this.onBack,
   });
   final Future<bool> Function() save;
   final Widget child;
+  final bool Function()? onBack;
   @override
   State<ReaderOptionAutosave> createState() => _AutosaveState();
 }
@@ -70,17 +78,20 @@ class _AutosaveState extends State<ReaderOptionAutosave> {
       Navigator.of(context).pop();
     });
     _controller!.save = widget.save;
+    _controller!.onBack = widget.onBack;
   }
 
   @override
   void didUpdateWidget(ReaderOptionAutosave oldWidget) {
     super.didUpdateWidget(oldWidget);
     _controller!.save = widget.save;
+    _controller!.onBack = widget.onBack;
   }
 
   @override
   void dispose() {
     _controller!.save = null;
+    _controller!.onBack = null;
     if (_ownsController) _controller!.dispose();
     super.dispose();
   }
@@ -93,7 +104,7 @@ class _AutosaveState extends State<ReaderOptionAutosave> {
       builder: (context, _) => PopScope(
         canPop: !_ownsController || _controller!.canPop,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && _ownsController) _controller!.close();
+          if (!didPop && _ownsController) _controller!.back();
         },
         child: widget.child,
       ),

@@ -14,15 +14,16 @@ import '../../view_models/reader_view_model.dart';
 Future<void> jumpToBookNote(
   WidgetRef ref,
   String bookId,
-  Annotation note,
-) async {
+  Annotation note, {
+  VoidCallback? onJumped,
+}) async {
   final vm = ref.read(readerProvider.notifier);
   final session = ref.read(readerSessionProvider(bookId).notifier);
   final hold = session.usesOriginalWebView
       ? ref.read(originalLayoutProvider(bookId)).value?.holdPageDuringJump
       : null;
   Future<void> jump() async {
-    vm.closePanel(collapseControls: true);
+    if (onJumped == null) vm.closePanel(collapseControls: true);
     if (hold != null) {
       await hold(() => session.goToAnnotation(note));
     } else {
@@ -33,6 +34,7 @@ Future<void> jumpToBookNote(
   try {
     // 原书的临时截图要先撤下，再淡出正文旧图，否则会露出同一张旧页。
     await ref.read(readerProgressReturnProvider(bookId).notifier).jump(jump);
+    onJumped?.call();
   } catch (error, appStack) {
     AppErrors.report(error, appStack, operation: '定位笔记失败');
     vm.showNotice(

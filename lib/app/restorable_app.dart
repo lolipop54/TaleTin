@@ -1,5 +1,6 @@
 import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'dart:async';
+import 'di/remote_picture_providers.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/services/backup_snapshot.dart';
+import '../data/repositories/drift_windows_window_repository.dart';
 import '../domain/repositories/app_theme_repository.dart';
 import '../ui/features/import/view_models/import_view_model.dart';
 import '../ui/features/settings/view_models/global_reading_settings.dart';
@@ -41,10 +43,15 @@ class _RestorableAppState extends State<RestorableApp> {
   String? _overlayFontFamily;
   late final AppLifecycleListener _lifecycle;
   static const _windowClose = MethodChannel('taletin/window_close');
+  WindowsWindowPlacement? _windowAtLibraryRestore;
 
-  ProviderContainer _makeContainer(BootstrapResult result) => ProviderContainer(observers: const [AppErrorObserver()], overrides: [
+  ProviderContainer _makeContainer(BootstrapResult result) {
+    final container = ProviderContainer(observers: const [AppErrorObserver()], overrides: [
     ...runtimeOverrides(result), restoreLibraryProvider.overrideWithValue(_restore),
   ]);
+    resumeBookPictures(container);
+    return container;
+  }
 
   @override
   void initState() {
@@ -59,6 +66,17 @@ class _RestorableAppState extends State<RestorableApp> {
       _windowClose.setMethodCallHandler((call) async {
         if (call.method != 'save') throw MissingPluginException();
         final result = await _saveBeforeExit();
+        if (result == ui.AppExitResponse.exit) {
+          try {
+            final placement = WindowsWindowPlacement.fromMap(call.arguments);
+            final restore = _windowAtLibraryRestore;
+            if (placement != null && (restore == null || !placement.hasSameWindowSize(restore))) {
+              await DriftWindowsWindowRepository(_runtime.database).save(placement);
+            }
+          } catch (error, stack) {
+            AppErrors.report(error, stack, operation: '保存 Windows 窗口大小失败');
+          }
+        }
         await _windowClose.invokeMethod<void>(
           result == ui.AppExitResponse.exit ? 'saved' : 'cancel',
         );
@@ -131,6 +149,7 @@ class _RestorableAppState extends State<RestorableApp> {
           old.dispose(); _container = null;
         }, prepareUi: _prepare);
       _runtime = result.runtime;
+      if (Platform.isWindows && result.restored) await _rememberWindowAtLibraryRestore();
       _overlayTheme = _candidate!.read(appThemeProvider);
       _overlayFontFamily = _candidate!.read(appFontFamilyProvider).value;
       setState(() { _container = _candidate; _candidate = null; _visible = true; _message = result.message; });
@@ -148,6 +167,20 @@ class _RestorableAppState extends State<RestorableApp> {
       for (final release in releaseSearch) { release(); }
       _picture?.dispose(); _picture = null;
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _rememberWindowAtLibraryRestore() async {
+    _windowAtLibraryRestore = null;
+    try {
+      if (await DriftWindowsWindowRepository(_runtime.database).load() != null) {
+        // Let the imported size take effect at the next launch unless the user
+        // changes the current window before closing it.
+        final current = await _windowClose.invokeMethod<Object?>('getPlacement');
+        _windowAtLibraryRestore = WindowsWindowPlacement.fromMap(current);
+      }
+    } catch (error, stack) {
+      AppErrors.report(error, stack, operation: '读取恢复后的 Windows 窗口偏好失败');
     }
   }
 

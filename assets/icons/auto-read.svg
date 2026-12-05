@@ -1,1 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <g transform="translate(12 12) scale(1.14) translate(-12 -12)" stroke-width="1.535088">
+    <circle cx="12" cy="12" r="8.65"/>
+  </g>
+  <g transform="translate(12 12) scale(1.04) translate(-12 -12)" stroke-width="1.682692">
+    <path d="m10.1 8.6 5.3 3.4-5.3 3.4Z"/>
+  </g>
+</svg>

@@ -24,7 +24,8 @@ typedef ScrollDecoration = ({SelectionRange range, Color color, String? noteId})
 class ScrollSelectionBackend {
   const ScrollSelectionBackend({required this.motion, required this.hit,
     required this.initialRange, required this.measure, required this.move,
-    this.decorate, this.measureSync, this.contentTap, this.contentLinkAt, this.native = false});
+    this.decorate, this.measureSync, this.contentTap, this.contentLongPress,
+    this.contentLinkAt, this.native = false});
   final Listenable motion;
   final Future<Locator?> Function(Offset) hit;
   final Future<SelectionRange?> Function(Offset) initialRange;
@@ -34,6 +35,7 @@ class ScrollSelectionBackend {
   final Future<void> Function(List<ScrollDecoration>)? decorate;
   final bool native;
   final Future<bool> Function(Offset)? contentTap;
+  final Future<bool> Function(Offset)? contentLongPress;
   final bool Function(Offset)? contentLinkAt;
 }
 
@@ -96,6 +98,15 @@ class ScrollSelectionLayerState extends ConsumerState<ScrollSelectionLayer>
         mounted && request == _startRequest && backend == widget.backend;
     await ref.read(readerSessionProvider(widget.bookId).notifier).beginManualReading();
     if (!current()) return;
+    if (backend.contentLongPress case final openImage?) {
+      final state = ref.read(readerProvider);
+      if (!state.controlsVisible &&
+          state.selection == null &&
+          await openImage(point)) {
+        return;
+      }
+      if (!current()) return;
+    }
     final range = await backend.initialRange(point);
     if (!current() || range == null) return;
     final geometry = (await backend.measure([range])).first;

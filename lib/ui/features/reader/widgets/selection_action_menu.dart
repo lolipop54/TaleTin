@@ -37,13 +37,13 @@ class SelectionActionMenu extends StatelessWidget {
       (icon: GtIcons.copy, label: '复制', onTap: onCopy),
       if (offlineDictionaryIncluded)
         if (onLookup case final lookup?)
-          (icon: GtIcons.openBook, label: '查词', onTap: lookup),
+          (icon: GtIcons.lookup, label: '查词', onTap: lookup),
       if (existing == null)
         (icon: GtIcons.highlight, label: '高亮', onTap: onHighlight)
       else
         (icon: GtIcons.palette, label: '颜色', onTap: onColors),
       (
-        icon: existing == null ? GtIcons.notePlus : GtIcons.note,
+        icon: GtIcons.thought,
         label: existing?.isNote == true ? '编辑想法' : '写想法',
         onTap: onWriteNote,
       ),
@@ -82,7 +82,7 @@ class SelectionActionMenu extends StatelessWidget {
           final minPadding = math.min(GtSpacing.s1 / 2, widthPerButton / 8);
           final minGap = 2 * minPadding;
           final minSpacing = 2 * minPadding + minGap;
-          const normalSpacing = 2 * GtSpacing.s4 + GtSpacing.s2;
+          const normalSpacing = 2 * GtSpacing.s2 + GtSpacing.s1;
           var iconSize = math.min(20.0, widthPerButton / 2);
           double buttonWidth(double labelWidth, double spacing) =>
               math.max(tapWidth, iconSize + spacing + labelWidth);
@@ -102,8 +102,8 @@ class SelectionActionMenu extends StatelessWidget {
             0.0,
             1.0,
           );
-          final padding = minPadding + (GtSpacing.s4 - minPadding) * room;
-          final gap = minGap + (GtSpacing.s2 - minGap) * room;
+          final padding = minPadding + (GtSpacing.s2 - minPadding) * room;
+          final gap = minGap + (GtSpacing.s1 - minGap) * room;
           final spacing = 2 * padding + gap;
           var labelScale = 1.0;
           if (compactWidth > available) {
@@ -131,7 +131,7 @@ class SelectionActionMenu extends StatelessWidget {
                   child: ConstrainedBox(
                     constraints: BoxConstraints.tightFor(
                       width: buttonWidth(widths[index] * labelScale, spacing),
-                    ).copyWith(minHeight: 48),
+                    ).copyWith(minHeight: 40),
                     child: Padding(
                       padding: EdgeInsets.symmetric(
                         horizontal: padding,

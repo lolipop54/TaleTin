@@ -270,6 +270,8 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
       cancelProgressNavigation();
       ++_tokenVersion;
       _token?.cancel();
+      _neighborToken?.cancel();
+      _neighborToken = null;
       _retainDisplayLayout(null);
       _observedLayout?.task?.pauseBackground();
       unawaited(_layoutUpdates?.cancel());
@@ -613,34 +615,39 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
     await beginManualReading();
     _clearRestoredPosition();
     final session = state.value;
-    if (session == null || !session.isReady) return PageTurnResult.moved;
+    if (session == null || !session.isReady) return PageTurnResult.interrupted;
     final version = _tokenVersion;
-    final target = await prepareAdjacent(forward);
+    final SpreadPageRef? target;
+    try {
+      target = await prepareAdjacentForTurn(forward);
+    } on LayoutCancelled {
+      return PageTurnResult.interrupted;
+    }
     if (!ref.mounted ||
         version != _tokenVersion ||
         state.value?.pageIndex != session.pageIndex ||
         session.layout?.samePageAs(state.value?.layout, session.pageIndex) !=
             true) {
-      return PageTurnResult.moved;
+      return PageTurnResult.interrupted;
     }
     if (target == null) {
       return forward ? PageTurnResult.atBookEnd : PageTurnResult.atBookStart;
     }
-    if (target.layout.chapterId == session.chapter.id) {
+    final chapterId = target.layout.chapterId;
+    if (chapterId == session.chapter.id) {
       state = AsyncData(
         session.copyWith(layout: target.layout, pageIndex: target.pageIndex),
       );
       unawaited(persist());
     } else {
-      await _layoutChapter(
-        chapterIndex: session.chapters.indexWhere(
-          (c) => c.id == target.layout.chapterId,
-        ),
+      final moved = await _layoutChapter(
+        chapterIndex: session.chapters.indexWhere((c) => c.id == chapterId),
         options: _options,
         anchor: null,
         atChapterEnd: !forward,
         preparedLayout: target.layout,
       );
+      if (!moved) return PageTurnResult.interrupted;
     }
     return PageTurnResult.moved;
   }

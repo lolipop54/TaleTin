@@ -2,6 +2,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/di/app_providers.dart';
 import '../../../../domain/models/reading_settings.dart';
+import '../../../../domain/models/custom_reading_theme.dart';
+import '../../../../domain/models/reading_theme_ids.dart';
+import '../../../core/theme/reading_theme.dart';
 
 final globalSettingsProvider =
     AsyncNotifierProvider<GlobalSettingsNotifier, GlobalReadingPreferences>(
@@ -20,6 +23,7 @@ class GlobalSettingsNotifier extends AsyncNotifier<GlobalReadingPreferences> {
     return GlobalReadingPreferences(
       typography: global,
       themeId: await repo.loadThemeId(),
+      customThemes: await repo.loadCustomThemes(),
     );
   }
 
@@ -36,6 +40,7 @@ class GlobalSettingsNotifier extends AsyncNotifier<GlobalReadingPreferences> {
         GlobalReadingPreferences(
           typography: next,
           themeId: await repo.loadThemeId(),
+          customThemes: state.requireValue.customThemes,
         ),
       );
     }
@@ -43,12 +48,55 @@ class GlobalSettingsNotifier extends AsyncNotifier<GlobalReadingPreferences> {
 
   Future<void> theme(String themeId) => _enqueue(() async {
     final repo = ref.read(readingSettingsRepositoryProvider);
+    if (themeId.startsWith('custom:') &&
+        !state.requireValue.customThemes.any((t) => t.id == themeId)) {
+      return;
+    }
     await repo.saveThemeId(themeId);
     if (ref.mounted) {
       state = AsyncData(
         GlobalReadingPreferences(
           typography: state.requireValue.typography,
-          themeId: themeId,
+          themeId: legacyReadingThemeIds[themeId] ?? themeId,
+          customThemes: state.requireValue.customThemes,
+        ),
+      );
+    }
+  });
+
+  Future<void> saveTheme(
+    CustomReadingTheme theme, {
+    required bool editingExisting,
+  }) => _enqueue(() async {
+    if (theme.label.trim().isEmpty || ReadingTheme.reservedLabel(theme.label)) {
+      throw const FormatException('请使用未被占用的主题名称');
+    }
+    final current = state.requireValue;
+    final themes = await ref
+        .read(readingSettingsRepositoryProvider)
+        .saveCustomTheme(theme, editingExisting: editingExisting);
+    if (ref.mounted) {
+      state = AsyncData(
+        GlobalReadingPreferences(
+          typography: current.typography,
+          themeId: current.themeId,
+          customThemes: themes,
+        ),
+      );
+    }
+  });
+
+  Future<void> removeTheme(String id) => _enqueue(() async {
+    final current = state.requireValue;
+    final themes = await ref
+        .read(readingSettingsRepositoryProvider)
+        .removeCustomTheme(id);
+    if (ref.mounted) {
+      state = AsyncData(
+        GlobalReadingPreferences(
+          typography: current.typography,
+          themeId: current.themeId == id ? null : current.themeId,
+          customThemes: themes,
         ),
       );
     }
@@ -64,6 +112,7 @@ class GlobalSettingsNotifier extends AsyncNotifier<GlobalReadingPreferences> {
         GlobalReadingPreferences(
           typography: current.typography.copyWith(fontFamily: 'sans-serif'),
           themeId: current.themeId,
+          customThemes: current.customThemes,
         ),
       );
     }

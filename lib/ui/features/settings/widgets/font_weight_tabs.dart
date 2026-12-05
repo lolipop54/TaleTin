@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_button.dart';
 
-/// 三个选项始终并排；选中只改变底色，文字各自预览实际字重。
+/// 三个选项共用胶囊底框，选中项用内层胶囊标明。
+/// 每个标签始终按对应字重显示。
 class FontWeightTabs extends StatelessWidget {
   const FontWeightTabs({
     super.key,
@@ -16,12 +17,10 @@ class FontWeightTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const pillRadius = BorderRadius.all(Radius.circular(GtRadius.pill));
     final colors = context.gtColors;
     return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors.subtle,
-        borderRadius: BorderRadius.circular(10),
-      ),
+      decoration: BoxDecoration(color: colors.subtle, borderRadius: pillRadius),
       child: Padding(
         padding: const EdgeInsets.all(3),
         child: Row(
@@ -41,17 +40,15 @@ class FontWeightTabs extends StatelessWidget {
                       padding: const WidgetStatePropertyAll(
                         EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                       ),
-                      shape: WidgetStatePropertyAll(
-                        RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(7),
-                        ),
+                      shape: const WidgetStatePropertyAll(
+                        RoundedRectangleBorder(borderRadius: pillRadius),
                       ),
                       backgroundColor: WidgetStatePropertyAll(
                         value == weight ? colors.surface : Colors.transparent,
                       ),
                       foregroundColor: WidgetStatePropertyAll(
                         value == weight
-                            ? colors.actionPrimary
+                            ? colors.textPrimary
                             : colors.textSecondary,
                       ),
                     ),

@@ -1,40 +1,65 @@
-import 'package:taletin/ui/core/widgets/gt_button.dart';
-
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../../../../domain/models/reading_statistics.dart';
 import '../../../../domain/services/reading_segment_slicer.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
-import 'calendar_month_pager.dart';
+import '../../../core/widgets/gt_button.dart';
+import '../../../core/widgets/gt_icon.dart';
+import '../view_models/statistics_providers.dart';
+import 'calendar_year_heatmap.dart';
+import 'statistics_card.dart';
 
-/// 阅读月历卡片（参考图 04）：
-/// 周一起始，按有效阅读分钟五档着色，含图例与「今天」选中态。
 class CalendarCard extends StatefulWidget {
   const CalendarCard({
     super.key,
     required this.days,
     required this.today,
+    this.wide = false,
     this.dayIndex,
     this.onDate,
   });
+
   final List<DailyReadingStats> days;
   final DateTime today;
+  final bool wide;
   final Map<String, DailyReadingStats>? dayIndex;
   final Future<void> Function(String)? onDate;
+
+  static double preferredWideWidth(TextScaler textScaler) =>
+      CalendarYearHeatmap.preferredWideWidth(textScaler) +
+      2 * (GtSpacing.s4 + 1); // 卡片两侧内边距及 1 dp 边框。
+
   @override
   State<CalendarCard> createState() => _CalendarCardState();
 }
 
 class _CalendarCardState extends State<CalendarCard> {
-  List<DailyReadingStats>? _indexedDays;
-  Map<String, DailyReadingStats> _daysByDate = {};
-  late String selected = readingDate(widget.today);
+  static const _heatOpacity = [0.0, .12, .25, .4, .6];
+
+  late int _year = widget.today.year;
+  late String _selected = readingDate(widget.today);
+  late Map<String, DailyReadingStats> _daysByDate = _indexDays();
   bool _opening = false;
 
-  /// 热度五档底色：0 / 1–14 / 15–29 / 30–59 / ≥60 分钟
+  Map<String, DailyReadingStats> _indexDays() {
+    if (widget.dayIndex case final index?) return index;
+    final index = <String, DailyReadingStats>{};
+    for (final day in widget.days) {
+      index.putIfAbsent(day.date, () => day);
+    }
+    return index;
+  }
+
+  @override
+  void didUpdateWidget(covariant CalendarCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.days, widget.days) ||
+        !identical(oldWidget.dayIndex, widget.dayIndex)) {
+      _daysByDate = _indexDays();
+    }
+  }
+
   static int _heatLevel(int minutes) {
     if (minutes <= 0) return 0;
     if (minutes < 15) return 1;
@@ -43,268 +68,165 @@ class _CalendarCardState extends State<CalendarCard> {
     return 4;
   }
 
+  Color _heatColor(GtColors colors, int level) => Color.alphaBlend(
+    level == 0
+        ? colors.subtle.withValues(alpha: .68)
+        : colors.actionPrimary.withValues(alpha: _heatOpacity[level]),
+    colors.surface,
+  );
+
+  Future<void> _open(String date) async {
+    if (_opening) return;
+    setState(() => _selected = date);
+    _opening = true;
+    try {
+      await widget.onDate?.call(date);
+    } finally {
+      _opening = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (!identical(_indexedDays, widget.days)) {
-      _indexedDays = widget.days;
-      _daysByDate = widget.dayIndex ?? {};
-      if (widget.dayIndex == null) {
-        for (final day in widget.days) {
-          _daysByDate.putIfAbsent(day.date, () => day);
-        }
-      }
-    }
     final colors = context.gtColors;
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(GtRadius.card),
-        border: Border.all(color: colors.borderSubtle),
-      ),
-      child: CalendarMonthPager(
-        initialMonth: widget.today,
-        builder: (month) => Padding(
-          padding: const EdgeInsets.fromLTRB(
-            GtSpacing.s4,
-            GtSpacing.s5,
-            GtSpacing.s4,
-            GtSpacing.s4,
-          ),
-          child: _monthBody(month),
-        ),
-      ),
+    final selected = DateTime.parse(_selected);
+    final heatmap = CalendarYearHeatmap(
+      year: _year,
+      anchor: selected.year == _year ? selected : widget.today,
+      wide: widget.wide,
+      dayBuilder: (day) => _dayCell(day, colors),
     );
-  }
-
-  Widget _monthBody(DateTime month) {
-    final colors = context.gtColors;
-    final previousEnd = DateTime(month.year, month.month, 0).day;
-    final leadingBlanks = [
-      for (var i = month.weekday - 2; i >= 0; i--) previousEnd - i,
-    ];
-    final daysInMonth = DateTime(month.year, month.month + 1, 0).day;
-    final trailingCount = (7 - ((leadingBlanks.length + daysInMonth) % 7)) % 7;
-
-    return Column(
-      key: ValueKey(month),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Center(
-          child: Text(
-            '${month.year}年${month.month.toString().padLeft(2, '0')}月',
-            style: GtText.pageTitle(colors.textPrimary).copyWith(fontSize: 19),
-          ),
-        ),
-        const SizedBox(height: GtSpacing.s4),
-        // 星期表头（一 二 三 四 五 六 日）
-        Row(
-          children: [
-            for (final wd in ['一', '二', '三', '四', '五', '六', '日'])
-              Expanded(
-                child: Center(
-                  child: Text(
-                    wd,
-                    style: GtText.caption(colors.textSecondary)
-                        .copyWith(fontSize: 12.5),
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: GtSpacing.s2),
-        // 日期网格
-        for (
-          var week = 0;
-          week < (leadingBlanks.length + daysInMonth + trailingCount) ~/ 7;
-          week++
-        )
-          Padding(
-            padding: const EdgeInsets.only(bottom: GtSpacing.s2),
-            child: Row(
-              children: [
-                for (var col = 0; col < 7; col++)
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final fill = widget.wide && constraints.hasBoundedHeight;
+        final card = StatisticsCard(
+          key: const ValueKey('reading-calendar'),
+          child: Column(
+            mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  _arrow(colors, -1),
                   Expanded(
-                    child: _dayCell(
-                      month,
-                      week,
-                      col,
-                      leadingBlanks,
-                      daysInMonth,
-                      trailingCount,
-                      colors,
+                    child: Text(
+                      '$_year年',
+                      textAlign: TextAlign.center,
+                      style: GtText.sectionTitle(colors.textPrimary)
+                          .copyWith(fontSize: 16),
                     ),
                   ),
-              ],
-            ),
-          ),
-        const SizedBox(height: GtSpacing.s1),
-        // 图例（窄屏整体缩放）
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _legendSwatch(0, '0'),
-              _legendSwatch(1, '1–14'),
-              _legendSwatch(2, '15–29'),
-              _legendSwatch(3, '30–59'),
-              _legendSwatch(4, '≥60分钟'),
+                  _arrow(colors, 1),
+                ],
+              ),
+              const SizedBox(height: GtSpacing.s2),
+              if (fill) Expanded(child: heatmap) else heatmap,
+              const SizedBox(height: GtSpacing.s2),
+              _legend(colors),
             ],
           ),
-        ),
-      ],
-    );
-  }
-
-  /// 单元格：index = week*7 + col。
-  Widget _dayCell(
-    DateTime month,
-    int week,
-    int col,
-    List<int> leadingBlanks,
-    int daysInMonth,
-    int trailingCount,
-    GtColors colors,
-  ) {
-    final index = week * 7 + col;
-    final today = widget.today;
-    String? label;
-    int? day;
-    bool isOutMonth = false;
-
-    if (index < leadingBlanks.length) {
-      label = '${leadingBlanks[index]}';
-      isOutMonth = true;
-    } else if (index < leadingBlanks.length + daysInMonth) {
-      day = index - leadingBlanks.length + 1;
-      label = '$day';
-    } else if (index < leadingBlanks.length + daysInMonth + trailingCount) {
-      day = index - leadingBlanks.length - daysInMonth + 1;
-      label = '$day';
-      isOutMonth = true;
-    } else {
-      label = '';
-    }
-
-    final date = readingDate(DateTime.utc(month.year, month.month, day ?? 1));
-    final isToday =
-        day == today.day &&
-        month.year == today.year &&
-        month.month == today.month &&
-        !isOutMonth;
-    final isSelected = selected == date && !isOutMonth;
-    final minutes = (!isOutMonth && day != null)
-        ? (_daysByDate[date]?.totalMs ?? 0) ~/ 60000
-        : 0;
-    final heat = _heatLevel(minutes);
-    final bg = isOutMonth && !isToday
-        ? Colors.transparent
-        : Color.alphaBlend(
-            colors.actionPrimary.withValues(
-              alpha: [0.0, 0.12, 0.25, 0.4, 0.6][heat],
-            ),
-            colors.surface,
-          );
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 3),
-      child: SizedBox(
-        height:
-            36 * math.max(1, MediaQuery.textScalerOf(context).scale(13) / 13),
-        child: GtButton.raw(
-          key: isOutMonth ? null : ValueKey('statistics-date-$date'),
-          onPressed: isOutMonth
-              ? null
-              : () async {
-                  if (_opening) return;
-                  setState(() {
-                    selected = date;
-                  });
-                  _opening = true;
-                  try {
-                    await widget.onDate?.call(date);
-                  } finally {
-                    if (mounted) _opening = false;
-                  }
-                },
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(8),
-              border: isSelected
-                  ? Border.all(color: colors.actionPrimary, width: 1.4)
-                  : null,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.2,
-                    color: isOutMonth
-                        ? colors.textMuted.withValues(alpha: 0.45)
-                        : isToday
-                        ? colors.textPrimary
-                        : colors.textPrimary,
-                    fontWeight: isToday ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                ),
-                if (isToday)
-                  Text(
-                    '今天',
-                    style: TextStyle(
-                      fontSize: 8.5,
-                      height: 1.3,
-                      color: colors.actionPrimary,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _legendSwatch(int level, String label) {
-    return Builder(
-      builder: (context) {
-        final colors = context.gtColors;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: GtSpacing.s2),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 14,
-                height: 14,
-                decoration: BoxDecoration(
-                  color: Color.alphaBlend(
-                    colors.actionPrimary.withValues(
-                      alpha: [0.0, 0.12, 0.25, 0.4, 0.6][level],
-                    ),
-                    colors.surface,
-                  ),
-                  borderRadius: BorderRadius.circular(4),
-                  border: level == 0
-                      ? Border.all(color: colors.borderSubtle)
-                      : null,
-                ),
-              ),
-              const SizedBox(width: GtSpacing.s1),
-              Text(
-                label,
-                style: GtText.caption(colors.textSecondary)
-                    .copyWith(fontSize: 11),
-              ),
-            ],
-          ),
+        );
+        return Column(
+          mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const StatisticsSectionTitle('阅读日历'),
+            const SizedBox(height: GtSpacing.s3),
+            if (fill) Expanded(child: card) else card,
+          ],
         );
       },
     );
   }
+
+  Widget _arrow(GtColors colors, int direction) {
+    final previous = direction < 0;
+    return SizedBox.square(
+      dimension: 42,
+      child: GtButton.raw(
+        key: ValueKey(
+          previous
+              ? 'statistics-calendar-previous'
+              : 'statistics-calendar-next',
+        ),
+        tooltip: previous ? '上一年' : '下一年',
+        onPressed: () => setState(() => _year += direction),
+        borderRadius: BorderRadius.circular(9),
+        child: Center(
+          child: GtIcon(
+            previous ? GtIcons.chevronLeft : GtIcons.chevronRight,
+            size: 18,
+            color: colors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _dayCell(DateTime day, GtColors colors) {
+    final date = readingDate(day);
+    final duration = _daysByDate[date]?.totalMs ?? 0;
+    final isToday = date == readingDate(widget.today);
+    final selected = _selected == date;
+    final radius = BorderRadius.circular(3);
+    return Semantics(
+      label:
+          '${day.year}年${day.month}月${day.day}日${isToday ? '，今天' : ''}，${readingDuration(duration)}',
+      selected: selected,
+      child: GtButton.raw(
+        key: ValueKey('statistics-date-$date'),
+        onPressed: () => _open(date),
+        borderRadius: radius,
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _heatColor(colors, _heatLevel(duration ~/ 60000)),
+            borderRadius: radius,
+            border: selected ? Border.all(color: colors.actionPrimary) : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _legend(GtColors colors) => Wrap(
+    spacing: GtSpacing.s2,
+    runSpacing: GtSpacing.s1,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      Text(
+        '分钟',
+        style: GtText.caption(colors.textSecondary).copyWith(fontSize: 11),
+      ),
+      for (final (index, label) in [
+        '0',
+        '1-14',
+        '15-29',
+        '30-59',
+        '60+',
+      ].indexed)
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: _heatColor(colors, index),
+                borderRadius: BorderRadius.circular(3),
+                border: index == 0
+                    ? Border.all(color: colors.borderSubtle)
+                    : null,
+              ),
+            ),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              style: GtText.caption(colors.textSecondary)
+                  .copyWith(fontSize: 11),
+            ),
+          ],
+        ),
+    ],
+  );
 }

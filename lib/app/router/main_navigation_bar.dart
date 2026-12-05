@@ -17,13 +17,15 @@ class MainNavigationBar extends ConsumerWidget {
   final int branchIndex;
   final ValueChanged<int> onSelect;
   final bool hidden;
-  static const branches = [1, 0, 2]; // 成就、书架、设置；启动书架居中。
-  static const labels = ['成就', '书架', '设置'];
+  static const branches = [1, 0, 2]; // 统计、书架、设置；启动书架居中。
+  static const labels = ['统计', '书架', '设置'];
   static const icons = [
-    'assets/icons_used/成就tab.webp',
+    'assets/icons_used/统计tab.webp',
     'assets/icons_used/书架tab.webp',
     'assets/icons_used/设置tab.webp',
   ];
+
+  static String labelForBranch(int branch) => labels[branches.indexOf(branch)];
 
   /// 与实际渲染用相同的解码尺寸；三个图标在首页出现前一起准备好。
   static ImageProvider<Object> iconImage(String asset, BuildContext context) =>

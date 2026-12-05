@@ -27,6 +27,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   _SpreadPair? _pair, _target;
   List<PreparedPage> _materials = [], _targetMaterials = [];
   Object? _request;
+  Object? _landingRequest;
   String? _viewport;
   int _generation = 0;
   int _targetGeneration = 0;
@@ -41,7 +42,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   bool _moving = false;
   bool _pullingBookmark = false;
   bool? _draggedSelectionEnd;
-  Future<void>? _startingSelection;
+  Future<bool>? _startingSelection;
   int _selectionRequest = 0;
   void _selectionDragChanged(bool? end) =>
       setState(() => _draggedSelectionEnd = end);
@@ -58,6 +59,9 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   @override
   void initState() {
     super.initState();
+    if (widget.settings.settings.pageTurnEffect == PageTurnEffect.inkWash) {
+      unawaited(InkWashReveal.warmUp());
+    }
     _presenter = ref.read(readerSessionProvider(widget.bookId).notifier);
     _presenter.attachVisualPresenter(_presentationOwner);
     ReaderTurnStateDiagnostics.attach(
@@ -66,6 +70,18 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       _turnState,
       observeStalls: true,
     );
+  }
+
+  @override
+  void didUpdateWidget(_ReaderSpreadArea oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.settings.settings.pageTurnEffect !=
+        widget.settings.settings.pageTurnEffect) {
+      if (widget.settings.settings.pageTurnEffect == PageTurnEffect.inkWash) {
+        unawaited(InkWashReveal.warmUp());
+      }
+      _scheduleSpreadPreparation();
+    }
   }
 
   Map<String, Object?> _turnState() {
@@ -111,7 +127,8 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       _pair!.left.layout.options.layoutSignature == _viewport;
   ReaderSessionNotifier get _reader =>
       ref.read(readerSessionProvider(widget.bookId).notifier);
-  Future<void> turn(bool forward) => PageTurnArea.turn(_input, forward);
+  Future<void> turn(bool forward, {bool allowRapid = false}) =>
+      PageTurnArea.turn(_input, forward, allowRapid: allowRapid);
   @override
   void dispose() {
     ReaderTurnStateDiagnostics.detach(this);
@@ -132,17 +149,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
     super.dispose();
   }
 
-  Future<List<PreparedPage>> _load(_SpreadPair pair) => Future.wait([
-    PreparedPage.load(
-      _canvas(pair.left, 0, current: false),
-      createLocalImageConfiguration(context),
-    ),
-    if (pair.right != null)
-      PreparedPage.load(
-        _canvas(pair.right!, 1, current: false),
-        createLocalImageConfiguration(context),
-      ),
-  ], cleanUp: (page) => page.dispose());
+  PaperBarCache? _barCache;
 
   void _clearTarget() {
     _targetGeneration++;
@@ -157,31 +164,36 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   }
 
   Future<bool> _loadTarget(bool forward, int token) async {
+    bool current() => mounted && token == _targetGeneration;
+    const superseded = LayoutCancelled(
+      LayoutCancellationReason.requestSuperseded,
+    );
     final next = await _traceSpreadStep('spread.resolve-page', () async {
       final ready = await _takeAhead(forward);
-      if (ready != null || !mounted || token != _targetGeneration) return ready;
+      if (ready != null || !current()) return ready;
       return _resolve(forward);
     });
-    if (next == null) return false;
     var adopted = false;
     try {
-      if (!mounted || token != _targetGeneration) return false;
+      // 被新页面替换的准备请求不能作为已到书首或书末的依据。
+      if (!current()) throw superseded;
+      if (next == null) return false;
       final materials = await _traceSpreadStep(
         'spread.prepare-pages',
         () => _load(next),
       );
-      if (!mounted || token != _targetGeneration) {
+      if (!current()) {
         for (final page in materials) {
           page.dispose();
         }
-        return false;
+        throw superseded;
       }
       _target = next;
       _targetMaterials = materials;
       adopted = true;
       return true;
     } finally {
-      if (!adopted) next.releaseLayouts();
+      if (!adopted) next?.releaseLayouts();
     }
   }
 
@@ -211,13 +223,38 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
     }
   }
 
+  Object _pageRequest(SpreadPageRef focus, {Locator? anchor}) => (
+    focus.layout.page(focus.pageIndex),
+    focus.layout.options.layoutSignature,
+    anchor,
+    widget.settings.theme,
+    _barCache,
+    _size,
+  );
+
+  // 读正文时界面可能仍在显示旧位置，保存进度时会话已指向新位置。
+  // 两种重建都沿用准备好的双页。真正的跳转或版式变化仍会重新准备。
+  Future<void> _commitPreparedPair(
+    SpreadPageRef origin,
+    SpreadPageRef next,
+  ) async {
+    final request = _pageRequest(next);
+    _landingRequest = request;
+    try {
+      await _reader.commitSpreadPage(origin, next);
+    } catch (_) {
+      // 进度可能已经发布；让正常的显示流程在保存失败后也能接手该页。
+      if (mounted) setState(() {});
+      rethrow;
+    } finally {
+      if (_landingRequest == request) _landingRequest = null;
+    }
+  }
+
   void _prepare(SpreadPageRef focus) {
-    final key = (
-      focus.layout.page(focus.pageIndex),
-      focus.layout.options.layoutSignature,
-      widget.session.spreadTarget,
-    );
-    if (_request == key) return;
+    final key = _pageRequest(focus, anchor: widget.session.spreadTarget);
+    if (_request == key || _landingRequest == key) return;
+    _landingRequest = null;
     _request = key;
     _discardAhead();
     _clearTarget();
@@ -226,7 +263,9 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       if (!mounted || generation != _generation) return;
       _SpreadPair? prepared;
       try {
-        if (_focusOf(_pair) != null &&
+        if (_focusOf(_pair) != null && _materials.isNotEmpty &&
+            _materials.first.page.theme == widget.settings.theme &&
+            (_barCache == null || _surface(_size, _materials).colors(_barCache!) != null) &&
             _pair!.left.layout.options.layoutSignature == _viewport) {
           _reader.confirmSimplifiedPage(focus.layout, focus.pageIndex);
           _publishVisible();
@@ -315,9 +354,10 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
     _SpreadPair pair,
     List<PreparedPage> materials, {
     required bool current,
+    double? pixelRatio,
   }) {
     final recorder = ui.PictureRecorder();
-    final ratio = MediaQuery.devicePixelRatioOf(context);
+    final ratio = pixelRatio ?? MediaQuery.devicePixelRatioOf(context);
     final canvas = Canvas(recorder)..scale(ratio);
     _paintPair(canvas, _size, pair, materials, current: current);
     return recorder.endRecording();
@@ -333,11 +373,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       _pair = next;
       _materials = materials;
       _moving = false;
-      _request = (
-        next.left.layout.page(next.left.pageIndex),
-        next.left.layout.options.layoutSignature,
-        null,
-      );
+      _request = _pageRequest(next.left);
     });
     oldPair?.releaseLayouts();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -361,18 +397,17 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
     _SpreadPair pair,
     List<PreparedPage> pages, {
     required bool current,
+    bool paintRemote = true,
   }) {
     final half = Size(size.width / 2, size.height);
-    paintReadingBackground(
-      canvas,
-      size,
-      widget.settings.theme.background,
-      widget.settings.theme.texture?.image,
-    );
+    final edges = widget.settings.settings.bookEdges;
+    final surface = _surface(size, pages);
+    surface.paintBase(canvas);
     pages[0].paint(
       canvas,
       half,
       appearance: _canvas(pair.left, 0, current: current, spread: pair),
+      paintRemote: paintRemote,
       paintBackground: false,
     );
     if (pair.right != null) {
@@ -382,13 +417,17 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         canvas,
         half,
         appearance: _canvas(pair.right!, 1, current: current, spread: pair),
+        paintRemote: paintRemote,
         paintBackground: false,
       );
       canvas.restore();
     } else {
       canvas.save();
       canvas.translate(half.width, 0);
-      pages.first.paintChapterPaper(canvas, half);
+      pages.first.paintChapterPaper(
+        canvas,
+        spreadLeafBounds(half, 1, edges: edges),
+      );
       final info = readerInformation(
         context,
         ref,
@@ -410,20 +449,8 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       info.withColor(color).paint(canvas, half);
       canvas.restore();
     }
-    if (widget.settings.settings.bookEdges) {
-      paintSpreadEdges(
-        canvas,
-        size,
-        widget.settings.theme.background,
-        widget.settings.theme.texture?.image,
-        leftChapterPaper:
-            pages.first.page.cssBackground != null ||
-            pages.first.page.hasBleedingArtwork,
-        rightChapterPaper: pair.right == null
-            ? pages.first.page.cssBackground != null
-            : (pages[1].page.cssBackground != null ||
-                  pages[1].page.hasBleedingArtwork),
-      );
+    if (edges) {
+      pages.first.paintEdges(canvas, surface);
     }
     if (current) {
       ref
@@ -434,6 +461,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
 
   @override
   Widget build(BuildContext context) {
+    _barCache = PaperBarScope.of(context);
     // 双列正文持有可见页记录，稍后打开听书面板也能直接拿到已上屏的左页。
     ref.watch(visibleSpreadProvider(widget.bookId).notifier);
     _pullingBookmark = BookmarkPullScope.activeOf(context);
@@ -464,11 +492,16 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
           widget.session.chapterIndex,
           widget.session.chapterProgress,
         );
+        final half = Size(_size.width / 2, _size.height);
+        final leaf = spreadLeafBounds(half, 0, edges: settings.bookEdges);
+        final artworkInset =
+            settings.horizontalPadding + bookSpineWidth -
+            (half.width - leaf.width) / 2;
         final options = LayoutOptions(
           cssDark: widget.settings.theme.isNight,
           paperBottomInset: info.bottom + ReadingLimits.verticalPadding,
           paperInset: Offset(
-            settings.horizontalPadding + bookSpineWidth,
+            artworkInset,
             info.top + ReadingLimits.verticalPadding,
           ),
           pageInk: (
@@ -519,6 +552,11 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         final pair = _pair;
         if (pair == null) return const SizedBox.expand();
         final pages = _materials;
+        final cache = _barCache;
+        if (cache != null && pages.isNotEmpty) {
+          final colors = _surface(_size, pages).colors(cache);
+          if (colors != null) cache.show(colors);
+        }
         final effect = settings.pageTurnEffect;
         Widget page = GestureDetector(
           onLongPressStart: (event) {
@@ -534,14 +572,19 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
             key: _input,
             spread: effect == PageTurnEffect.curl,
             effect: effect,
+            animationDurationMs: ref.watch(pageTurnDurationProvider),
+            leftTapNextPage: ref.watch(leftTapNextPageProvider),
+            fastTurnAllowed: () =>
+                ref.read(readerProvider).allowsRapidPageTurns &&
+                !ReaderDisplayTransition.isCovering(context),
             slideImages: true,
             inputAllowed: () => isReady,
             inputRevision: (settings, _viewport),
-            currentPage: CustomPaint(
+            currentPage: pageWithRemotePictures(CustomPaint(
               painter: _SpreadPainter(
-                (c, s) => _paintPair(c, s, pair, pages, current: true),
+                (c, s) => _paintPair(c, s, pair, pages, current: true, paintRemote: false),
               ),
-            ),
+            ), [for (final material in pages) material.page], materials: pages, spread: true),
             previousPage: null,
             nextPage: null,
             turnId: (
@@ -563,6 +606,9 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
             prepareFold: (direction) async {
               final target = _target;
               if (target == null) return null;
+              if (effect == PageTurnEffect.inkWash) {
+                return _prepareInkSpread(pair, target);
+              }
               final before = _image(pair, _materials, current: true);
               final after = _image(target, _targetMaterials, current: false);
               final backward = direction == PageTurnDirection.backward;
@@ -576,6 +622,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
                       paper: paper,
                       footerTarget: target.right ?? target.left,
                       edges: settings.bookEdges,
+                      keepCurrentEdges: true,
                     )
                   : FoldFrames.images(
                       before,
@@ -583,12 +630,24 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
                       _size,
                       backward: backward,
                       paper: paper,
+                      bookEdges:
+                          settings.bookEdges && effect == PageTurnEffect.cover,
+                      spreadPaper: true,
+                      keepCurrentEdges: true,
                       footerTarget: target.right ?? target.left,
                     );
             },
             onSettling: (direction) {
-              if (mounted) setState(() => _moving = true);
-              if (effect == PageTurnEffect.curl) _prepareAhead(direction);
+              if (!mounted) return;
+              // 没有选文菜单要收起时，燃烬只需推进自己的绘制层。
+              // 点击、预读和自动翻页都会在回调里直接读取 _moving。
+              if (effect == PageTurnEffect.inkWash &&
+                  ref.read(readerProvider).selection == null) {
+                _moving = true;
+              } else {
+                setState(() => _moving = true);
+              }
+              if (_preparesAdjacentSpread) _prepareAhead(direction);
             },
             onGestureFinished: () {
               if (!mounted) return;
@@ -601,8 +660,8 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
               // 无动画时翻页控件直接提交，仍须先准备好目标的两列。
               if (effect == PageTurnEffect.none) {
                 await _prepareTarget(direction);
-                if (!mounted || !isReady) return false;
               }
+              if (!mounted || !isReady || _pair != pair) return false;
               final next = _target;
               if (next == null) {
                 ref
@@ -621,14 +680,9 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
                 _reader.beginManualReading,
               );
               if (!mounted || _target != next || _pair != pair) return false;
-              _request = (
-                next.left.layout.page(next.left.pageIndex),
-                next.left.layout.options.layoutSignature,
-                null,
-              );
               await _traceSpreadStep(
                 'spread.commit-page',
-                () => _reader.commitSpreadPage(origin, next.left),
+                () => _commitPreparedPair(origin, next.left),
               );
               if (!mounted || _target != next) return false;
               final materials = _targetMaterials;

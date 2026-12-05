@@ -27,6 +27,7 @@ import '../../engine/parsers/epub/xhtml_blocks.dart';
 import '../../engine/styles/chapter_styler.dart';
 import '../../engine/layout/book_background.dart';
 import '../../engine/parsers/epub/image_sniff.dart';
+import '../../engine/parsers/epub/publication_svg.dart';
 import '../../engine/parsers/txt/txt_text_preparer.dart';
 import 'book_source_path.dart';
 import 'chapter_manifest.dart';
@@ -328,6 +329,7 @@ class IndexedChapterReader {
       final path = location.single as String;
       await bindStyles();
       final parsed = XhtmlBlockBuilder(
+        allowRemoteImages: index.remotePictures?.isNotEmpty == true,
         legacyMobi: archive.legacyMobi,
         basePath: path,
         buildTextMap: false,
@@ -650,42 +652,60 @@ class IndexedChapterReader {
   }
 
   ResolvedImage _prepareImage(String entry) {
-    // Capture the persistent cover set before this worker updates dimensions.
     final persistent = _persistentImages.contains(entry);
-    final diskPath = publicationCachePath(entry);
+    final svg = entry.toLowerCase().endsWith('.svg');
     final persistentFile = File(
-      p.join(verification.file.parent.path, 'res', diskPath),
+      p.join(verification.file.parent.path, 'res', publicationCachePath(entry)),
     );
-    final file = persistent
+    final file = persistent && !svg
         ? persistentFile
-        : cache!.file(p.join('assets', diskPath));
+        : cache!.file(PublicationCache.readerAsset(entry));
     var size = index.images[entry]!;
     if (!file.existsSync()) {
-      final archive = _archive ??= openIndexedPublication(
+      EpubArchive archive() => _archive ??= openIndexedPublication(
         source.path,
         verification.file.parent.path,
         index,
       );
-      final bytes = archive.readBytes(entry);
-      if (persistent) {
-        file.parent.createSync(recursive: true);
-        file.writeAsBytesSync(bytes);
-      } else {
+      final storedOriginal = persistent && svg && persistentFile.existsSync();
+      final bytes = storedOriginal
+          ? persistentFile.readAsBytesSync()
+          : archive().readBytes(entry);
+      if (persistent && !storedOriginal) {
+        persistentFile.parent.createSync(recursive: true);
+        persistentFile.writeAsBytesSync(bytes);
+      }
+      if (svg) {
+        final prepared = preparePublicationSvg(entry, bytes, (path) {
+          final book = archive();
+          return book.contains(path) ? book.readBytes(path) : null;
+        });
+        cache!.write(file, prepared);
+      } else if (!persistent) {
         cache!.write(file, bytes);
       }
       final dimensions = sniffImageSize(bytes);
       size = index.images[entry] = dimensions.toIndex();
-    } else if (size[0] < 0 ||
-        (size.length == 2 && entry.toLowerCase().endsWith('.svg'))) {
-      final dimensions = sniffImageSize(file.readAsBytesSync());
+    } else if (size[0] < 0 || (size.length == 2 && svg)) {
+      // SVG 的尺寸只取根标签；旧索引首次补尺寸时不必再读内嵌的大图。
+      final dimensions = svg
+          ? _cachedSvgSize(file)
+          : sniffImageSize(file.readAsBytesSync());
       size = index.images[entry] = [
         ...dimensions.toIndex(),
-        if (dimensions.svgRatioOnly == null &&
-            entry.toLowerCase().endsWith('.svg'))
-          0,
+        if (dimensions.svgRatioOnly == null && svg) 0,
       ];
     }
     return ResolvedImage.fromIndex('res/$entry', size);
+  }
+
+  ImageSize _cachedSvgSize(File file) {
+    final input = file.openSync();
+    try {
+      return sniffImageSize(input.readSync(4096));
+    } finally {
+      input.closeSync();
+    }
   }
 
   /// Cached body JSON does not prove that its images survived cache eviction.
@@ -719,6 +739,8 @@ class IndexedChapterReader {
     final files = <File>[
       if (sectionKey == null) store.chapterFile('${content.chapterId}.json'),
     ];
+    // 旧章节命中正文缓存时也可能要取回缺图，解压总量按本次章节重新计算。
+    _archive?.resetTotalBudget();
     for (final path in chapterImageResources(content)) {
       if (!path.startsWith('res/')) continue;
       final entry = path.substring(4);
@@ -744,8 +766,9 @@ class IndexedChapterReader {
         index.images[entry] = [-1, -1];
       }
       _prepareImage(entry);
-      if (!_persistentImages.contains(entry)) {
-        files.add(store.file(p.join('assets', publicationCachePath(entry))));
+      if (!_persistentImages.contains(entry) ||
+          entry.toLowerCase().endsWith('.svg')) {
+        files.add(store.file(PublicationCache.readerAsset(entry)));
       }
     }
     store.pin(sectionKey ?? content.chapterId, files);

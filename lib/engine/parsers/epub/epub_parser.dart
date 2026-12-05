@@ -29,13 +29,17 @@ import 'epub_package.dart';
 import 'publication_style_tree.dart';
 import 'publication_section_import.dart';
 import 'epub_source_reader.dart';
+import 'kindle_toc_positions.dart';
 import 'image_sniff.dart';
 import 'xhtml_blocks.dart';
 import '../../normalization/source_position_matcher.dart';
 import '../../normalization/text_decoding.dart';
 import 'toc_target_recovery.dart';
 import 'toc_cover_groups.dart';
+import '../mobi/kindle_indent_toc.dart';
 import '../mobi/mobi_html_toc.dart';
+
+part 'epub_parser_toc.dart';
 
 class EpubParser {
   const EpubParser();
@@ -67,8 +71,11 @@ class EpubParser {
     Map<String, String> publicationDigests = const {},
     EpubArchive? entryArchive,
     Map<String, Object> mobiIndex = const {},
-    int tocRevision = kTocRevision,
+    int? tocRevision,
   }) async {
+    final revision =
+        tocRevision ??
+        (request.format.isMobi ? kKindleTocRecoveryRevision : kTocRevision);
     final timing = traceImportPerf ? ImportTiming('epub_parser') : null;
     var chapterBytes = 0;
     var chapterCount = 0;
@@ -100,6 +107,7 @@ class EpubParser {
       };
       timing?.mark('package_metadata');
       final imageCache = <String, ResolvedImage>{};
+      final remotePictures = request.format == BookFormat.epub ? <String>{} : null;
       var deferredImageBytes = 0;
 
       ResolvedImage? resolveImage(String entryPath) {
@@ -163,11 +171,13 @@ class EpubParser {
       // 目录先行：章节标题优先取目录标题
       final tocTitles = <String, String>{};
       final navigationDocuments = <String, String>{};
-      var rawToc = _readRawToc(
+      var (rawToc, _) = _readRawToc(
         archive,
         package,
         tocTitles,
         navigationDocuments: navigationDocuments,
+        restoreKindleIndent:
+            request.format.isMobi && revision >= kKindleTocRecoveryRevision,
       );
       timing?.mark('navigation_read');
       final tocRecovery = TocTargetRecovery(rawToc);
@@ -233,6 +243,8 @@ class EpubParser {
         spineHrefs[item.entryPath] = chapterId;
 
         final builder = XhtmlBlockBuilder(
+          allowRemoteImages: remotePictures != null,
+          remoteCatalog: remotePictures,
           legacyMobi: archive.legacyMobi,
           basePath: item.entryPath,
           resolveImage: resolveImage,
@@ -309,6 +321,8 @@ class EpubParser {
               texts,
               paths,
               resolveImage,
+              allowRemoteImages: remotePictures != null,
+              remoteCatalog: remotePictures,
               timing: timing,
               legacyMobi: archive.legacyMobi,
               rawSources: rawHtml ? rawSources : null,
@@ -417,7 +431,11 @@ class EpubParser {
         ),
       );
       timing?.mark('toc_build');
-      if (request.indexedContent && tocRecovery.needed) {
+      final completeKindlePositions =
+          request.format.isMobi && revision >= kKindleTocPositionsRevision;
+      if (request.indexedContent &&
+          tocRecovery.needed &&
+          !completeKindlePositions) {
         // 修复旧目录后，只有新增或改了锚点的正文文件需要重新准备位置。
         final finalTitles = collectTocTitles(tocNodes);
         for (final MapEntry(key: path, value: chapterId)
@@ -464,14 +482,25 @@ class EpubParser {
         styleTree.save(workDir, sourceDigest);
         timing?.mark('css_tree_write');
       }
-      // 分卷只补目录层级，沿用上面已经生成的章节位置资料。
-      if (tocRevision >= kKindleTocVolumeRevision && request.format.isMobi) {
+      if (revision >= kKindleTocVolumeRevision && request.format.isMobi) {
         tocNodes = restoreMobiTocVolumes(
           archive,
           package,
           tocNodes,
           chapters,
-          restoreChildTargets: tocRevision >= kKindleTocChildRevision,
+          restoreChildTargets: revision >= kKindleTocChildRevision,
+        );
+      }
+      // 补回的卷内标题可能和已有文章共用一个文件，位置表必须以最终目录为准。
+      if (request.indexedContent && completeKindlePositions) {
+        completeKindleTocPositions(
+          archive,
+          tocNodes,
+          spineHrefs,
+          resolveImage,
+          tocPositions,
+          tocHeadings,
+          isCancelled: isCancelled,
         );
       }
       if (sourceDigest != null && !package.fixedLayout) {
@@ -504,7 +533,7 @@ class EpubParser {
         coverWidth: cover?.width,
         coverHeight: cover?.height,
         warnings: warnings.toList(),
-        tocRevision: tocRevision,
+        tocRevision: revision,
         locationMatches: matches.finish(),
         sourceIndex: request.indexedContent
             ? SourceContentIndex(
@@ -534,6 +563,7 @@ class EpubParser {
                   for (final image in imageCache.entries)
                     image.key: image.value.toIndex(),
                 },
+                remotePictures: remotePictures?.toList(),
               )
             : null,
       );
@@ -629,12 +659,22 @@ class EpubParser {
   static List<TocNode> resolveTocInArchive(
     EpubArchive archive,
     List<Chapter> chapters,
+  ) => resolveTocWithSource(archive, chapters).nodes;
+
+  static ({List<TocNode> nodes, bool fromKindleIndent}) resolveTocWithSource(
+    EpubArchive archive,
+    List<Chapter> chapters,
   ) {
     final package = EpubPackage.parse(
       archive,
       EpubPackage.readOpfPath(archive),
     );
-    var raw = const EpubParser()._readRawToc(archive, package, {});
+    var (raw, fromKindleIndent) = const EpubParser()._readRawToc(
+      archive,
+      package,
+      {},
+      restoreKindleIndent: true,
+    );
     final recovery = TocTargetRecovery(raw);
     if (recovery.needed) {
       for (final item in package.spine) {
@@ -652,7 +692,7 @@ class EpubParser {
       final id = idsByHref[item.href];
       if (id != null) hrefs[item.entryPath] = id;
     }
-    return const EpubParser()._buildToc(
+    final nodes = const EpubParser()._buildToc(
       raw,
       hrefs,
       chapters,
@@ -664,97 +704,7 @@ class EpubParser {
         chapters,
       ),
     );
-  }
-
-  /// 读取目录：优先 EPUB3 nav，其次 NCX；同时收集 href→标题。
-  List<RawTocEntry> _readRawToc(
-    EpubArchive archive,
-    EpubPackage package,
-    Map<String, String> titles, {
-    Map<String, String>? navigationDocuments,
-  }) {
-    List<RawTocEntry> entries = const [];
-    final navItem = package.navItem;
-    if (navItem != null && archive.contains(navItem.entryPath)) {
-      final source = archive.readText(navItem.entryPath);
-      // 有些书把 nav 目录页也列入正文；归档条目只读一次，正文复用后释放。
-      if (package.spine.any((item) => item.entryPath == navItem.entryPath)) {
-        navigationDocuments?[navItem.entryPath] = source;
-      }
-      entries = availableTocEntries(
-        parseNavDocument(source, navItem.entryPath),
-        archive.contains,
-      );
-    }
-    if (entries.isEmpty) {
-      final ncxItem = package.ncxItem;
-      if (ncxItem != null && archive.contains(ncxItem.entryPath)) {
-        entries = availableTocEntries(
-          parseNcxDocument(
-            archive.readText(ncxItem.entryPath),
-            ncxItem.entryPath,
-          ),
-          archive.contains,
-        );
-      }
-    }
-    final mobi = mobiHtmlToc(archive, package);
-    if (mobi != null) {
-      final available = availableTocEntries(mobi, archive.contains);
-      if (available.isNotEmpty) entries = available;
-    }
-    _collectTitles(entries, titles);
-    return entries;
-  }
-
-  void _collectTitles(List<RawTocEntry> entries, Map<String, String> titles) {
-    for (final entry in entries) {
-      final href = entry.href;
-      if (href != null) titles.putIfAbsent(href, () => entry.title);
-      _collectTitles(entry.children, titles);
-    }
-  }
-
-  /// 保留书内明确给出的目录层级；读取文件数较多不能证明目录只列了卷名。
-  List<TocNode> _buildToc(
-    List<RawTocEntry> raw,
-    Map<String, String> spineHrefs,
-    List<Chapter> chapters, {
-    Map<String, int> coverBoundaries = const {},
-  }) {
-    final covers = <TocNode, int>{};
-    List<TocNode> mapEntries(List<RawTocEntry> entries) {
-      final nodes = <TocNode>[];
-      for (final entry in entries) {
-        final chapterId = entry.href == null ? null : spineHrefs[entry.href];
-        final children = mapEntries(entry.children);
-        if (chapterId == null &&
-            children.isEmpty &&
-            !coverBoundaries.containsKey(entry.href)) {
-          continue;
-        }
-        final node = TocNode(
-          title: entry.title,
-          chapterId: chapterId,
-          fragment: entry.fragment,
-          children: children,
-        );
-        nodes.add(node);
-        if (coverBoundaries[entry.href] case final boundary?) {
-          covers[node] = boundary;
-        }
-      }
-      return nodes;
-    }
-
-    final nodes = mapEntries(raw);
-    if (nodes.isEmpty) {
-      return [
-        for (final c in chapters) TocNode(title: c.title, chapterId: c.id),
-      ];
-    }
-
-    return groupTocBookCovers(nodes, chapters, covers);
+    return (nodes: nodes, fromKindleIndent: fromKindleIndent);
   }
 
   /// 容器宽松探测：mimetype 缺失、非首条目或被压缩时提示，但不拒绝导入。

@@ -3,6 +3,7 @@ use super::conditions::Environment;
 use super::parser::Stylesheet;
 use super::rule_set::RuleSet;
 use super::tree::{ConditionChecks, References, Sheet, activate};
+use cssparser::ToCss;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -11,6 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 pub(super) struct Active {
     pub sheet: Stylesheet,
     pub index: RuleSet,
+    pub link_states: [bool; 2],
 }
 impl Active {
     pub fn new(sheet: Stylesheet, indexed: bool) -> Self {
@@ -24,7 +26,17 @@ impl Active {
         } else {
             RuleSet::default()
         };
-        Self { sheet, index }
+        let mut link_states = [false; 2];
+        for rule in &sheet.rules {
+            let selector = rule.selectors.to_css_string();
+            link_states[0] |= selector.contains(":visited");
+            link_states[1] |= selector.contains(":active");
+        }
+        Self {
+            sheet,
+            index,
+            link_states,
+        }
     }
 }
 #[derive(Deserialize)]

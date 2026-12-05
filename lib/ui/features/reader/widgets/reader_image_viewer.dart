@@ -2,12 +2,25 @@ import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'package:taletin/ui/core/widgets/gt_button.dart';
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import 'reader_image_viewport.dart';
+
+Future<void> showReaderFileImage(
+  BuildContext context,
+  String path,
+  String Function(String) resolveResource, {
+  bool formula = false,
+}) {
+  final file = File(resolveResource(path));
+  return path.toLowerCase().endsWith('.svg')
+      ? showReaderSvg(context, SvgFileLoader(file), formula: formula)
+      : showReaderImage(context, FileImage(file));
+}
 
 /// 图片解码成功后再展示，查看期间的缩放与拖动不参与正文翻页。
 Future<void> showReaderImage(

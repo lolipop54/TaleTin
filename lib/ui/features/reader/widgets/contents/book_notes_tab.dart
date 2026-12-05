@@ -18,7 +18,13 @@ import 'note_actions.dart';
 
 /// 只展示已保存的标注；草稿不计入列表，首批数据到达前不显示空态。
 class BookNotesTab extends ConsumerStatefulWidget {
-  const BookNotesTab({super.key, required this.bookId, required this.query});
+  const BookNotesTab({
+    super.key,
+    required this.bookId,
+    required this.query,
+    this.onJumped,
+  });
+  final VoidCallback? onJumped;
 
   final String bookId;
   final String query;
@@ -77,7 +83,8 @@ class _BookNotesTabState extends ConsumerState<BookNotesTab> {
               ? null
               : pageHighlightColorOf(note.color),
           location: note.chapterTitle,
-          onJump: () => jumpToBookNote(ref, bookId, note),
+          onJump: () =>
+              jumpToBookNote(ref, bookId, note, onJumped: widget.onJumped),
           onEdit: () async {
             final chapterTitle = await readerNoteTitle(
               ref,

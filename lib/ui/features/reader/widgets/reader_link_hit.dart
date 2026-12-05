@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/painting.dart';
 
+import '../../../../domain/models/footnote_markers.dart';
 import '../../../../domain/models/locator.dart';
 import '../../../../engine/layout/chapter_layout.dart';
 import '../../../../engine/layout/measured_block.dart';
@@ -54,6 +55,7 @@ typedef ReaderLinkHit = ({
   bool footnote,
   bool image,
   Offset anchor,
+  String? numberedNote,
 });
 typedef _Line = ({MeasuredBlock block, int index, double y, double width});
 
@@ -74,6 +76,7 @@ class _LinkProbe {
     required bool image,
     bool hasNoteText = false,
     bool small = true,
+    String? numberedNote,
   }) {
     if (rect.isEmpty) return;
     if (rect.contains(point)) {
@@ -84,6 +87,7 @@ class _LinkProbe {
           footnote: footnote,
           image: image,
           anchor: image ? rect.center : point,
+          numberedNote: numberedNote,
         );
       }
       return;
@@ -107,22 +111,25 @@ class _LinkProbe {
       footnote: true,
       image: image,
       anchor: image ? rect.center : closest,
+      numberedNote: numberedNote,
     );
   }
 
-  Iterable<({Rect rect, String? link, bool footnote, bool small})> _ranges(
-    _Line row, {
-    required bool links,
-  }) sync* {
+  Iterable<
+    ({Rect rect, String? link, bool footnote, bool small, String? numberedNote})
+  >
+  _ranges(_Line row, {required bool links}) sync* {
     final block = row.block, line = block.lines[row.index];
     var cursor = 0, index = 0;
     while (index < block.runs.length && cursor < line.end) {
       final first = block.runs[index];
       final groupStart = cursor;
       final boxes = <Rect>[];
+      var superscript = true;
       // 同一链接可因粗体、颜色或上下标拆成多段，以整个标记判断大小。
       do {
         final run = block.runs[index++];
+        superscript = superscript && run.superscript;
         final start = cursor;
         cursor += run.text.length;
         final from = math.max(start, line.start),
@@ -154,8 +161,15 @@ class _LinkProbe {
           block.runs[index].link == first.link &&
           block.runs[index].footnote == first.footnote);
       if (boxes.isEmpty) continue;
+      final link = first.link;
+      final hash = link?.indexOf('#') ?? -1;
+      // 旧缓存保留了链接与上标。整组文字核对编号，兼容一条链接被样式切成几段。
+      final numberedNote = superscript && hash >= 0 && hash < link!.length - 1
+          ? numberedChineseNoteKey(block.text.substring(groupStart, cursor))
+          : null;
+      final footnote = first.footnote || numberedNote != null;
       final small =
-          first.footnote &&
+          footnote &&
           groupStart >= line.start &&
           cursor <= line.end &&
           boxes.reduce((a, b) => a.expandToInclude(b)).longestSide <=
@@ -164,8 +178,9 @@ class _LinkProbe {
         yield (
           rect: rect.shift(Offset(0, row.y)),
           link: first.link,
-          footnote: first.footnote,
+          footnote: footnote,
           small: small,
+          numberedNote: numberedNote,
         );
       }
     }
@@ -188,6 +203,7 @@ class _LinkProbe {
           footnote: run.footnote,
           image: false,
           small: run.small,
+          numberedNote: run.numberedNote,
         );
       }
       if (exact != null) return exact;
@@ -210,6 +226,7 @@ ReaderLinkHit? readerPageHit(
   int index,
   Offset point, {
   double padding = _hitPadding,
+  double artworkShift = 0,
 }) {
   final page = layout.page(index);
   if (page == null) return null;
@@ -229,7 +246,7 @@ ReaderLinkHit? readerPageHit(
         );
       }
     }
-    final rect = f.imageRectIn(width);
+    final rect = f.imageRectIn(width, artworkShift: artworkShift);
     if (rect != null) {
       probe.consider(
         rect,
@@ -374,5 +391,7 @@ ReaderLinkTarget? footnoteNearPoint(
   footnotesOnly: true,
 );
 
-ReaderLinkTarget? footnoteAtScrollPoint(ScrollSelection selection, Offset point) =>
-    readerLinkAtScrollPoint(selection, point, footnotesOnly: true);
+ReaderLinkTarget? footnoteAtScrollPoint(
+  ScrollSelection selection,
+  Offset point,
+) => readerLinkAtScrollPoint(selection, point, footnotesOnly: true);

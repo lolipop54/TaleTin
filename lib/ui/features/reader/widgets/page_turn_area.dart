@@ -2,7 +2,7 @@
 ///
 /// 点按与拖动共用所选效果；动画所需页面准备好后开始，结束才提交位置。
 /// 交互口径（设计文档 2.4，分区比例见 [GtReadingTapZones]）：
-/// - 左侧 35% 点击 → 上一页，右侧 35% 点击 → 下一页，中间 30% 点击 → 切控制栏；
+/// - 左侧 35% 点击默认翻上一页，右侧 35% 点击翻下一页，中间 30% 切控制栏；
 /// - 仿真、平移与覆盖按最后明确的移动方向收尾；无动画保留距离和速度判定；
 /// - 相邻页已排好时拖动过程中就能看到下一页，翻过去不等待排版；
 /// - 相邻页还没排好（章首往回拖、刚跨章时上一章还在预取）时不推移画面，
@@ -16,7 +16,7 @@ import '../../../../core/diagnostics/reader_turn_diagnostics.dart';
 import '../../../../core/diagnostics/reader_turn_state_diagnostics.dart';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/gestures.dart' show kTouchSlop;
+import 'package:flutter/gestures.dart' show kPrimaryButton, kTouchSlop;
 
 import '../../../../domain/models/reading_settings.dart';
 import '../../../../engine/layout/chapter_layout.dart' show LayoutCancelled;
@@ -24,6 +24,7 @@ import '../../../../engine/layout/chapter_layout.dart' show LayoutCancelled;
 import '../../../core/theme/gt_tokens.dart';
 import 'fold_frames.dart';
 import 'book_page_footer.dart';
+import 'ink_wash_reveal.dart';
 import 'page_fold.dart';
 import 'prepared_page.dart';
 import 'prepared_page_view.dart';
@@ -35,6 +36,7 @@ import 'reader_turn_timing.dart';
 import 'original_scroll_frames.dart';
 
 part 'page_turn_input.dart';
+part 'page_turn_follow_up.dart';
 part 'page_turn_paper.dart';
 part 'page_turn_logging.dart';
 part 'page_turn_state_logging.dart';
@@ -58,6 +60,8 @@ class PageTurnArea extends StatefulWidget {
       return false;
     }
     state._pointerCancelled = false;
+    state._gestureIsFast = state._rapidEnabled && state._cadence != null;
+    state._gestureIsFollowUp = false;
     state._onDragStart(DragStartDetails(localPosition: position));
     return state._dragAccepted;
   }
@@ -100,6 +104,7 @@ class PageTurnArea extends StatefulWidget {
   static void cancelGesture(GlobalKey key) {
     final state = key.currentState;
     if (state is! _PageTurnAreaState || state._committing) return;
+    state._clearFollowUps();
     state._pointerCancelled = true;
     state._ignorePointer = true;
     state._clearFold();
@@ -111,8 +116,19 @@ class PageTurnArea extends StatefulWidget {
     state._motion.value++;
   }
 
-  static Future<void> turn(GlobalKey key, bool forward) async {
+  static Future<void> turn(
+    GlobalKey key,
+    bool forward, {
+    bool allowRapid = false,
+  }) async {
     final state = key.currentState;
+    final direction = forward
+        ? PageTurnDirection.forward
+        : PageTurnDirection.backward;
+    if (allowRapid && state is _PageTurnAreaState) {
+      await state._onStepTurn(direction);
+      return;
+    }
     final reason = state is! _PageTurnAreaState
         ? 'noPageTurnArea'
         : state._dragAccepted
@@ -125,11 +141,7 @@ class PageTurnArea extends StatefulWidget {
       );
     }
     if (state is _PageTurnAreaState && reason == null) {
-      await state._finishInput(
-        () => state._tapTurn(
-          forward ? PageTurnDirection.forward : PageTurnDirection.backward,
-        ),
-      );
+      await state._finishInput(() => state._tapTurn(direction));
     }
   }
 
@@ -158,6 +170,10 @@ class PageTurnArea extends StatefulWidget {
     this.spread = false,
     this.deferBookFontRefresh = false,
     this.slideImages = false,
+    this.animationDurationMs,
+    this.leftTapNextPage = false,
+    this.fastTurnAllowed,
+    this.canTurnToward,
   });
 
   /// 诊断日志里区分两套排版（简化 / 原书），只用于 GT_PROFILE_CAPTURE 采样。
@@ -167,6 +183,16 @@ class PageTurnArea extends StatefulWidget {
 
   /// 原书平移使用整页截图；简化排版和PDF继续各自原有的页面交接。
   final bool slideImages;
+
+  /// 兼容版原书调用不传这个值，继续采用自己的 250ms 手势规则。
+  final int? animationDurationMs;
+
+  /// 可将左侧轻点改为前翻。拖动仍按手势方向翻页。
+  final bool leftTapNextPage;
+  final bool Function()? fastTurnAllowed;
+
+  /// PDF 自由缩放时，点按和连续翻页都要检查目标方向的页边。
+  final bool Function(PageTurnDirection)? canTurnToward;
 
   /// 当前页
   final Widget currentPage;
@@ -229,9 +255,7 @@ class _PageTurnAreaState extends State<PageTurnArea>
   /// 本次手势累计的横向位移（不做 clamp）；相邻页没排好时用它判定是否翻页
   double _dragged = 0;
 
-  // 保留最后一段明确移动的方向；停住松手不丢失，微小反向抖动不改判。
-  double _tailTravel = 0;
-  double _releaseDirection = 0;
+  _DragTurnDirection _dragDirection = _DragTurnDirection();
 
   /// 拖动中的方向；null 表示还没开始拖
   PageTurnDirection? _direction;
@@ -253,9 +277,15 @@ class _PageTurnAreaState extends State<PageTurnArea>
   double? _edgeOriginY;
   bool _settledTouch = false;
   Offset? _touchPosition;
+  Offset? _inkPointerDown, _inkDragPosition, _inkCenter;
+  double _inkRadius = 0;
   // 拖动中的几何完全由触点决定；进度只用于松手动画的两个端点。
   double _foldProgress = 0.5;
   bool _finishingInput = false, _ignorePointer = false;
+  bool _gestureIsFast = false, _gestureIsFollowUp = false;
+  Timer? _cadence, _followUpExpiry;
+  _TurnFollowUp? _followingPointer, _pendingFollowUp;
+  VoidCallback? _shortenTurn;
 
   int? _pointer, _fontPointer;
   final _fontInputOwner = Object();
@@ -281,8 +311,7 @@ class _PageTurnAreaState extends State<PageTurnArea>
   Timer? _blockedInputCheck;
   bool _reportedBlockedInput = false;
 
-  // 包括图片/链接判断和落页确认在内，一轮操作结束前不接受新操作。
-  // 忙碌期间的新输入整轮忽略，不排队、不补翻。
+  // 图片、链接判定与落页确认串行执行。快翻也要等实际交接后才消费后续手势。
   Future<void> _finishInput(Future<void> Function() action) async {
     if (_finishingInput) {
       _stallEvent('action.skipped');
@@ -306,6 +335,7 @@ class _PageTurnAreaState extends State<PageTurnArea>
         );
       }
     } catch (error) {
+      _clearFollowUps();
       // 目标页尚未交接时结束这轮手势，保留原来的静态页。
       // 如果跳转已经换页，旧手势不能重置新页面的状态。
       if (mounted &&
@@ -323,6 +353,7 @@ class _PageTurnAreaState extends State<PageTurnArea>
       turnLog?.finish('inputReleased');
       _stallEvent('action.end');
       traceTurn('input released $_traceInput');
+      if (mounted) _resumeFollowUp();
     }
   }
 
@@ -340,8 +371,17 @@ class _PageTurnAreaState extends State<PageTurnArea>
       lifecycle == null || lifecycle == AppLifecycleState.resumed,
     );
     _dragLifecycle = AppLifecycleListener(
-      onStateChange: (state) =>
-          _dragFrames.setForeground(state == AppLifecycleState.resumed),
+      onStateChange: (state) {
+        final foreground = state == AppLifecycleState.resumed;
+        _dragFrames.setForeground(foreground);
+        if (!foreground &&
+            (_followingPointer != null ||
+                _pendingFollowUp != null ||
+                _cadence != null)) {
+          if (_followingPointer != null) _ignorePointer = true;
+          _clearFollowUps();
+        }
+      },
     );
     if (turnTraceEnabled ||
         const bool.fromEnvironment('GT_PROFILE_CAPTURE') ||
@@ -387,6 +427,8 @@ class _PageTurnAreaState extends State<PageTurnArea>
     _fold = null;
     _foldPending = null;
     _touchPosition = null;
+    _inkCenter = null;
+    _inkRadius = 0;
     _edgeCurl = false;
     _edgeOriginY = null;
     _settledTouch = false;
@@ -490,6 +532,11 @@ class _PageTurnAreaState extends State<PageTurnArea>
             context.size!,
             MediaQuery.devicePixelRatioOf(context),
           );
+        } else if (widget.effect == PageTurnEffect.inkWash) {
+          frames?.prepareInkWash(
+            context.size!,
+            MediaQuery.devicePixelRatioOf(context),
+          );
         }
         stage('paint');
         setState(() => _fold = frames);
@@ -530,8 +577,12 @@ class _PageTurnAreaState extends State<PageTurnArea>
         'effectChanged=${oldWidget.effect != widget.effect}',
       );
       _ignorePointer = true;
+      _clearFollowUps();
       _dragFrames.stop();
       _clearFold();
+    }
+    if (oldWidget.animationDurationMs != widget.animationDurationMs) {
+      _clearFollowUps();
     }
     if (oldWidget.turnId != widget.turnId ||
         oldWidget.effect != widget.effect ||
@@ -547,6 +598,7 @@ class _PageTurnAreaState extends State<PageTurnArea>
 
   @override
   void dispose() {
+    _clearFollowUps();
     _fontActivity(_fontInputOwner, false, closing: true);
     _fontActivity(_fontLandingOwner, false, closing: true);
     _blockedInputCheck?.cancel();
@@ -594,7 +646,8 @@ class _PageTurnAreaState extends State<PageTurnArea>
     double target, {
     bool cornerTap = false,
     bool tap = false,
-  }) {
+    bool fast = false,
+  }) async {
     _stallEvent('animation.begin');
     final turnLog = _turnLog;
     turnLog?.event('animation.begin', [_offset, target, tap, cornerTap]);
@@ -624,14 +677,31 @@ class _PageTurnAreaState extends State<PageTurnArea>
     final unfolded = fromLeft ? target != 0 : target == 0;
     final touchTo = Offset(unfolded ? size.width : -size.width, corner.dy);
     _settledTouch = true;
+    final inkCenter = _inkCenter;
+    final rapid = fast || _pendingFollowUp != null;
+    final pageCurve = cornerTap ? Curves.easeInOutCubic : Curves.easeOutCubic;
+    // 普通燃烬先慢后快；快翻和取消仍从当前半径按原有节奏收尾。
     final curve = CurvedAnimation(
       parent: _controller,
-      curve: cornerTap ? Curves.easeInOutCubic : Curves.easeOutCubic,
+      curve: inkCenter != null && target != 0 && !rapid
+          ? Curves.easeIn
+          : pageCurve,
     );
     final animation = Tween<double>(begin: from, end: target).animate(curve);
+    final inkFrom = _inkRadius;
+    final inkBounds = _fold?.paperBounds(size) ?? (Offset.zero & size);
+    final inkTo = inkCenter == null || target == 0
+        ? 0.0
+        : InkWashReveal.fullRadius(inkBounds.size, inkCenter - inkBounds.topLeft);
     void listener() {
       if (!mounted) return;
       _offset = animation.value;
+      if (inkCenter != null) {
+        _inkRadius = inkFrom + (inkTo - inkFrom) * curve.value;
+        _motion.value++;
+        turnLog?.event('animation.tick', [_controller.value, _offset]);
+        return;
+      }
       _touchPosition = cornerTap
           ? PageFold.tapCornerTouch(
               size,
@@ -651,34 +721,60 @@ class _PageTurnAreaState extends State<PageTurnArea>
       turnLog?.event('animation.tick', [_controller.value, _offset]);
     }
 
+    final duration = inkCenter != null && MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : target == 0
+        ? readerTurnDuration
+        : rapid
+        ? _rapidTurnDuration
+        : Duration(
+            milliseconds: widget.animationDurationMs ?? readerTurnDurationMs,
+          );
     _controller
       ..stop()
-      ..duration = readerTurnDuration
+      ..duration = duration
       ..reset()
       ..addListener(listener);
     traceTurn(
       'animation begin $_traceInput from=$from target=$target '
       'durationMs=${_controller.duration?.inMilliseconds} tap=$tap',
     );
-    return _controller
-        .forward()
-        .orCancel
-        .catchError((Object error) {
-          if (error is! TickerCanceled) throw error;
-        })
-        .whenComplete(() {
-          _stallEvent('animation.end');
-          turnLog?.event('animation.end', [_controller.value]);
-          if (watch != null) {
-            readerPerf(
-              '${widget.traceLabel}.${widget.effect.name}.animation',
-              watch.elapsedMicroseconds,
-              {'cancelled': _controller.value < 1},
-            );
-          }
-          traceTurn('animation end $_traceInput value=${_controller.value}');
-          _controller.removeListener(listener);
-          curve.dispose();
-        });
+    var playback = _controller.forward();
+    if (target != 0 && duration > _rapidTurnDuration) {
+      _shortenTurn = () {
+        if (!_controller.isAnimating ||
+            duration * (1 - _controller.value) <= _rapidTurnDuration) {
+          return;
+        }
+        _shortenTurn = null;
+        // 继续推进同一个进度和曲线，当前纸角不跳回，落页只提交一次。
+        playback = _controller.animateTo(1, duration: _rapidTurnDuration);
+      };
+    }
+    try {
+      while (true) {
+        final playing = playback;
+        try {
+          await playing.orCancel;
+          break;
+        } on TickerCanceled {
+          if (identical(playing, playback)) break;
+        }
+      }
+    } finally {
+      _shortenTurn = null;
+      _stallEvent('animation.end');
+      turnLog?.event('animation.end', [_controller.value]);
+      if (watch != null) {
+        readerPerf(
+          '${widget.traceLabel}.${widget.effect.name}.animation',
+          watch.elapsedMicroseconds,
+          {'cancelled': _controller.value < 1},
+        );
+      }
+      traceTurn('animation end $_traceInput value=${_controller.value}');
+      _controller.removeListener(listener);
+      curve.dispose();
+    }
   }
 }

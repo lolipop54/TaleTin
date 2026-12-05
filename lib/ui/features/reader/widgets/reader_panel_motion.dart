@@ -129,6 +129,21 @@ class ReaderPanelViewport extends StatelessWidget {
 /// 收起到 80% 时开始下一层；easeInCubic 的剩余位置为 (1-t)^3。
 const readerPanelHandoffDuration = Duration(milliseconds: 75);
 
+Widget readerPanelTransition(Widget child, Animation<double> animation) =>
+    FadeTransition(
+      opacity: animation,
+      child: SlideTransition(
+        position: Tween(
+          begin: readerUsesDesktopPanels
+              ? const Offset(.06, 0)
+              : const Offset(0, 1),
+          end: Offset.zero,
+        ).animate(animation),
+        // 位移与透明度逐帧变化，面板文字和列表无需跟着重新绘制。
+        child: RepaintBoundary(child: child),
+      ),
+    );
+
 /// 旧层在独立动画中继续退出，新层可以在旧层上方开始进入。
 class ReaderPanelMotion extends StatefulWidget {
   const ReaderPanelMotion({
@@ -208,19 +223,7 @@ class _ReaderPanelMotionState extends State<ReaderPanelMotion> {
           : Alignment.bottomCenter,
       children: [...previous, ?current],
     ),
-    transitionBuilder: (child, animation) => FadeTransition(
-      opacity: animation,
-      child: SlideTransition(
-        position: Tween(
-          begin: readerUsesDesktopPanels
-              ? const Offset(.06, 0)
-              : const Offset(0, 1),
-          end: Offset.zero,
-        ).animate(animation),
-        // 位移与透明度逐帧变化，面板文字和列表无需跟着重新绘制。
-        child: RepaintBoundary(child: child),
-      ),
-    ),
+    transitionBuilder: readerPanelTransition,
     child: _shown == null
         ? const SizedBox.shrink()
         : IgnorePointer(

@@ -52,6 +52,24 @@ Future<int> validateBackupDatabase(
       throw const FormatException('备份包含未完成的导入任务');
     }
     final paths = manifest.files.map((e) => e.path).toSet();
+    const dictionaryCatalog = 'library/dictionaries/sources.json';
+    if (paths.contains(dictionaryCatalog)) {
+      final catalog = jsonDecode(
+        await File('${root.path}/$dictionaryCatalog').readAsString(),
+      ) as Map;
+      final ids = <String>{};
+      for (final row in catalog['imports'] as List? ?? []) {
+        final id = row['id'];
+        if (id is! String ||
+            !RegExp(r'^(zh|en)-[a-f0-9]{64}$').hasMatch(id) ||
+            !ids.add(id) ||
+            row['language'] != id.substring(0, 2) ||
+            row['name'] is! String ||
+            !paths.contains('library/dictionaries/$id/dictionary.mdx')) {
+          throw const FormatException('备份中的自定义词典不完整');
+        }
+      }
+    }
     for (final choice in (await DriftBookCoverRepository.loadDefaults(
       db,
     )).values) {

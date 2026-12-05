@@ -137,12 +137,19 @@ extension _ReadableNeighbor on _ReaderLayoutCoordinator {
           }
         }
       }
-      layout ??= await _prepareNeighborChapter(
-        session,
-        index,
-        options,
-        atEnd: !forward,
-      );
+      Future<ChapterLayout> prepare() =>
+          _prepareNeighborChapter(session, index, options, atEnd: !forward);
+      try {
+        layout ??= await prepare();
+      } on LayoutCancelled catch (error) {
+        // 可见位置还在使用这轮排版时，补查一次刚被回收的邻章。
+        if (_neighborToken?.isCancelled == true ||
+            _tokenVersion != version ||
+            error.reason != LayoutCancellationReason.cacheEvicted) {
+          rethrow;
+        }
+        layout = await prepare();
+      }
       if (_tokenVersion != version) {
         throw const LayoutCancelled(LayoutCancellationReason.requestSuperseded);
       }
