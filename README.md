@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-blue?style=plastic" alt="Flutter"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue?style=plastic" alt="License: GPL-3.0-only"></a>
-  <img src="https://img.shields.io/badge/Platform-Android-lightgrey?style=plastic" alt="Platform: Android">
+  <img src="https://img.shields.io/badge/Platform-Android%20%7C%20Windows-lightgrey?style=plastic" alt="支持 Android 和 Windows">
 </p>
 
 <p align="center">
@@ -64,7 +64,7 @@ PDF 可使用保留页面原貌的「PDF 模式」，也可切换到重新排版
 | **书架分组** | 长按分组标签打开「编辑分组」，可新建、改名、删除和拖动排序。 |
 | **自研排版** | 自研排版引擎采用dart+rust实现，还原书里的标题、配色、表格、图文布局、数学公式和字体样式（选择「原书字体」） |
 | **PDF 双模式** | 默认显示 PDF 原页，支持 50%～500% 双指缩放、目录缩略图、大纲、书签和阅读主题。可切换到电子书模式重新排版已有文字和图片。 |
-| **五种阅读方式** | 支持无动画、平移翻页、覆盖翻页、仿真翻页和滚动。 |
+| **翻页与滚动** | 支持无动画、平移翻页、覆盖翻页、仿真翻页、焚书坑儒和滚动。 |
 | **书边、横屏与双页** | 可开启纸张书边、横屏和横屏双列排版。 |
 | **自定义封面** | 提供牛皮纸、武功秘籍、等八套预设，也可从系统相册选择图片。可按格式设置默认封面。 |
 | **按习惯调整阅读** | 字体、字号、字重、间距、主题、亮度和翻页方式等阅读偏好全局保存。支持导入 TTF、OTF、TTC 字体，也可分别控制系统状态栏和导航栏。 |
@@ -77,6 +77,8 @@ PDF 可使用保留页面原貌的「PDF 模式」，也可切换到重新排版
 | **问题反馈** | 遇到导入、阅读或设置异常时，可从「设置 → 数据 → 导出错误日志」保存日志，供反馈时自行选择是否提供。日志不会自动上传。 |
 
 ## 界面预览
+
+### Android 端
 
 <table>
   <tr>
@@ -112,6 +114,27 @@ PDF 可使用保留页面原貌的「PDF 模式」，也可切换到重新排版
 </table>
 
 
+### Windows 端
+
+<table>
+  <tr>
+    <th>书架</th>
+    <th>双页阅读</th>
+  </tr>
+  <tr>
+    <td><a href="readme/Windows端书架.png"><img src="readme/Windows端书架.png" width="480" alt="Windows 书架中的书籍封面和分组"></a></td>
+    <td><a href="readme/Windows端阅读.png"><img src="readme/Windows端阅读.png" width="480" alt="Windows 双页阅读中的正文与跨页表格"></a></td>
+  </tr>
+  <tr>
+    <th>阅读统计</th>
+    <th>设置</th>
+  </tr>
+  <tr>
+    <td><a href="readme/Windows端统计.png"><img src="readme/Windows端统计.png" width="480" alt="Windows 阅读统计中的时长趋势、阅读日历和成就"></a></td>
+    <td><a href="readme/Windows端设置.png"><img src="readme/Windows端设置.png" width="480" alt="Windows 设置页的双栏布局"></a></td>
+  </tr>
+</table>
+
 ## 翻页帧率对比
 
 这段历史实录包含旧版原书排版，用于展示当时的翻页表现。
@@ -124,12 +147,12 @@ PDF 可使用保留页面原貌的「PDF 模式」，也可切换到重新排版
 
 <table>
   <tr>
-    <th align="center">五种翻页方式</th>
+    <th align="center">焚书坑儒</th>
     <th align="center">仿真翻页</th>
     <th align="center">覆盖翻页</th>
   </tr>
   <tr>
-    <td align="center"><img src="readme/5种翻页.jpg" width="240" alt="无动画、平移、覆盖、仿真与滚动的选择面板"></td>
+    <td align="center"><img src="readme/焚书坑儒.gif" width="240" alt="焚书坑儒翻页动画，书页从右侧逐渐烧开，露出下一页"></td>
     <td align="center"><img src="readme/仿真翻页.gif" width="240" alt="仿真翻页实录：书页卷曲、翻动与落下"></td>
     <td align="center"><img src="readme/覆盖翻页.gif" width="240" alt="覆盖翻页实录：当前页滑开，露出下一页"></td>
   </tr>
