@@ -4,7 +4,7 @@ extension BlockImageMeasurement on BlockMeasurer {
   /// 图片如果落在书内的引用框／背景框里，左右内边距要缩小可用宽度，
   /// 上下内边距计入块高度，盒子才会连续地包住图片。
   MeasuredBlock _measureImage(ContentBlock block) {
-    if (normalFlow && block.id == displayTree?.coverBlockId) {
+    if (normalFlow && block.id == displayTree?.fullPageImageId) {
       final width = options.paperWidth;
       final top = options.paperInset.dy;
       final height =

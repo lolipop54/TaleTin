@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "read.h"
+#include "file_offset.h"
 #include "util.h"
 #include "index.h"
 #include "debug.h"
@@ -142,13 +143,13 @@ MOBI_RET mobi_load_rec(MOBIData *m, FILE *file) {
             next = curr->next;
             size = next->offset - curr->offset;
         } else {
-            fseek(file, 0, SEEK_END);
-            long diff = ftell(file) - curr->offset;
-            if (diff <= 0) {
-                debug_print("Wrong record size: %li\n", diff);
+            if (mobi_file_seek(file, 0, SEEK_END) != 0) return MOBI_DATA_CORRUPT;
+            const int64_t end = mobi_file_tell(file);
+            if (end <= curr->offset || (uint64_t)(end - curr->offset) > SIZE_MAX) {
+                debug_print("%s\n", "Wrong final record size");
                 return MOBI_DATA_CORRUPT;
             }
-            size = (size_t) diff;
+            size = (size_t)(end - curr->offset);
             next = NULL;
         }
 
@@ -172,7 +173,7 @@ MOBI_RET mobi_load_rec(MOBIData *m, FILE *file) {
  @return MOBI_RET status code (on success MOBI_SUCCESS)
  */
 MOBI_RET mobi_load_recdata(MOBIPdbRecord *rec, FILE *file) {
-    const int ret = fseek(file, rec->offset, SEEK_SET);
+    const int ret = mobi_file_seek(file, rec->offset, SEEK_SET);
     if (ret != 0) {
         debug_print("Record %i not found\n", rec->uid);
         return MOBI_DATA_CORRUPT;

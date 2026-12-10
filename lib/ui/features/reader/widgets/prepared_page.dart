@@ -12,6 +12,7 @@ import '../../../../engine/layout/book_background.dart'
 
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../../../domain/repositories/chapter_content_repository.dart';
 import '../../../../domain/models/book_document.dart';
 import '../../../../core/diagnostics/app_errors.dart';
 import 'page_canvas.dart';
@@ -256,6 +257,7 @@ class PreparedPage {
                   : _loadPageImage(
                       File(page.resolveResource(path)),
                       configuration,
+                      pdfScan: page.pdfScan?.call(path),
                       formulaColor:
                           path.startsWith(MathTypesetting.resourcePrefix)
                           ? page.theme.primary
@@ -346,13 +348,14 @@ class PreparedPage {
     ImageConfiguration configuration, {
     Color? formulaColor,
     Size? targetSize,
+    PdfScanLoader? pdfScan,
     Size? backgroundSize,
     Size? rasterSize,
     bool cover = false,
   }) async {
     if (!file.path.toLowerCase().endsWith('.svg')) {
       return _loadImage(
-        bookRasterProvider(file, rasterSize, cover: cover),
+        bookRasterProvider(file, rasterSize, cover: cover, pdfScan: pdfScan),
         configuration,
       );
     }
@@ -484,7 +487,12 @@ class PreparedPage {
     // 双页共用同一份排版，图随实际纸面居中，正文仍留在原来的列内。
     final artworkShift = side == null
         ? 0.0
-        : spreadArtworkShift(size, side, edges: edges);
+        : spreadArtworkShift(
+            size,
+            side,
+            edges: edges,
+            margins: page.layout.options.settings.pageMargins,
+          );
     canvas.save();
     canvas.clipRect(paper, doAntiAlias: false);
     if (paintBackground) {
@@ -504,13 +512,11 @@ class PreparedPage {
           );
     canvas.save();
     final infoTop = information?.top ?? 0;
-    final origin = Offset(
-      (size.width - content.width) / 2,
-      (size.height -
-              content.height +
-              infoTop -
-              (page.information?.bottom ?? 0)) /
-          2,
+    final origin = page.layout.options.pageOrigin(
+      size,
+      top: infoTop,
+      bottom: information?.bottom ?? 0,
+      side: side,
     );
     canvas.translate(origin.dx, origin.dy);
     page.paintText(

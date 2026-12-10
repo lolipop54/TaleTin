@@ -8,7 +8,11 @@ final progressTitlesProvider = FutureProvider.autoDispose
     .family<List<TocProgressEntry>, String>(
       (ref, bookId) => traceTurnStep(
         'load toc-index',
-        () => _loadProgressTitles(ref, bookId),
+        () => BookOpeningDiagnostics.measure(
+          bookId,
+          'reader.toc_index',
+          () => _loadProgressTitles(ref, bookId),
+        ),
       ),
     );
 
@@ -19,7 +23,12 @@ final pageProgressTitlesProvider = FutureProvider.autoDispose
       final all = ref.watch(
         progressTitlesProvider(bookId).select((s) => s.value),
       );
-      return all ?? _loadProgressTitles(ref, bookId, ordinal: ordinal);
+      return all ??
+          BookOpeningDiagnostics.measure(
+            bookId,
+            'reader.page_title',
+            () => _loadProgressTitles(ref, bookId, ordinal: ordinal),
+          );
     });
 
 Future<List<TocProgressEntry>> _loadProgressTitles(

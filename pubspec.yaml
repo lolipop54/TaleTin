@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.2.8+63
+version: 1.2.9+64
 
 environment:
   sdk: ^3.13.2
@@ -249,33 +249,13 @@ flutter:
       fonts:
         - asset: assets/fonts/math/ReaderMath.otf
     # 明确字重：部分 Bold 文件的内部标签仍是 400，以文件夹配对为准。
-    - family: gt-preset-cangeryumo
-      fonts:
-        - asset: assets/fonts/preset/仓耳与墨.ttf
-          weight: 400
-    - family: gt-preset-cangeryuyang
-      fonts:
-        - asset: assets/fonts/preset/仓耳渔阳体.ttf
-          weight: 400
     - family: gt-preset-cangershuyuan
       fonts:
         - asset: assets/fonts/preset/仓耳舒圆体.ttf
           weight: 400
-    - family: gt-preset-jingnanbobo
-      fonts:
-        - asset: assets/fonts/preset/荆南波波黑.ttf
-          weight: 400
-    - family: gt-preset-screenserif
-      fonts:
-        - asset: assets/fonts/preset/思源屏显臻宋.ttf
-          weight: 400
     - family: gt-preset-jiangcheng
       fonts:
         - asset: assets/fonts/preset/江城圆体.ttf
-          weight: 400
-    - family: gt-preset-alimama
-      fonts:
-        - asset: assets/fonts/preset/阿里妈妈方圆体.ttf
           weight: 400
     - family: gt-preset-lxgwwenkai
       fonts:
@@ -289,43 +269,15 @@ flutter:
       fonts:
         - asset: assets/fonts/preset/霞鹜臻楷.ttf
           weight: 400
-    - family: gt-preset-homepencil
-      fonts:
-        - asset: assets/fonts/preset/宅在家自動筆.ttf
-          weight: 400
-    - family: gt-preset-ideals
-      fonts:
-        - asset: assets/fonts/preset/自由理想体.ttf
-          weight: 400
     # BEGIN GENERATED FONT PREVIEWS
     # Name previews only; full fonts above remain unchanged.
-    - family: gt-preview-cangeryumo
-      fonts:
-        - asset: assets/fonts/preview/gt-preview-cangeryumo-400.ttf
-          weight: 400
-    - family: gt-preview-cangeryuyang
-      fonts:
-        - asset: assets/fonts/preview/gt-preview-cangeryuyang-400.ttf
-          weight: 400
     - family: gt-preview-cangershuyuan
       fonts:
         - asset: assets/fonts/preview/gt-preview-cangershuyuan-400.ttf
           weight: 400
-    - family: gt-preview-jingnanbobo
-      fonts:
-        - asset: assets/fonts/preview/gt-preview-jingnanbobo-400.ttf
-          weight: 400
-    - family: gt-preview-screenserif
-      fonts:
-        - asset: assets/fonts/preview/gt-preview-screenserif-400.ttf
-          weight: 400
     - family: gt-preview-jiangcheng
       fonts:
         - asset: assets/fonts/preview/gt-preview-jiangcheng-400.ttf
-          weight: 400
-    - family: gt-preview-alimama
-      fonts:
-        - asset: assets/fonts/preview/gt-preview-alimama-400.ttf
           weight: 400
     - family: gt-preview-lxgwwenkai
       fonts:
@@ -338,14 +290,6 @@ flutter:
     - family: gt-preview-lxgwzhenkai
       fonts:
         - asset: assets/fonts/preview/gt-preview-lxgwzhenkai-400.ttf
-          weight: 400
-    - family: gt-preview-homepencil
-      fonts:
-        - asset: assets/fonts/preview/gt-preview-homepencil-400.ttf
-          weight: 400
-    - family: gt-preview-ideals
-      fonts:
-        - asset: assets/fonts/preview/gt-preview-ideals-400.ttf
           weight: 400
     # END GENERATED FONT PREVIEWS
     - family: ReadingQuote

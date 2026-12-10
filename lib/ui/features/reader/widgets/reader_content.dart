@@ -638,15 +638,23 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
                                 ),
                               ),
                       ),
-                    ReaderPanelViewport(
-                      child: ReaderPanelMotion(
-                        panel: toolPanelOpen ? state.panel : null,
-                        delayOpening: !desktop && !state.panelCovered,
-                        child: !toolPanelOpen
-                            ? null
-                            : ReaderPanelSurface(
-                                child: _buildPanel(ref, state),
-                              ),
+                    Builder(
+                      // 桌面浮层会把内部宽度限制为 420。单双列取正文区宽度，
+                      // 这里也能拿到固定左侧目录后实际留给正文的空间。
+                      builder: (readingContext) => ReaderPanelViewport(
+                        child: ReaderPanelMotion(
+                          panel: toolPanelOpen ? state.panel : null,
+                          delayOpening: !desktop && !state.panelCovered,
+                          child: !toolPanelOpen
+                              ? null
+                              : ReaderPanelSurface(
+                                  child: _buildPanel(
+                                    ref,
+                                    state,
+                                    MediaQuery.sizeOf(readingContext).width,
+                                  ),
+                                ),
+                        ),
                       ),
                     ),
                     // 保留已有正文树，更新期间阻止继续翻页或编辑旧正文。
@@ -696,7 +704,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
         )
       : reader;
 
-  Widget _buildPanel(WidgetRef ref, ReaderState state) {
+  Widget _buildPanel(WidgetRef ref, ReaderState state, double readingWidth) {
     switch (state.panel) {
       case ReaderPanel.contents:
         return PanelContents(
@@ -717,6 +725,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
         // 排版模式开关只对 EPUB 显示，面板需要知道本书格式
         return PanelTypography(
           bookId: bookId,
+          readingWidth: readingWidth,
           bookFormat: ref
               .watch(readerSessionProvider(bookId))
               .value

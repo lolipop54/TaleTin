@@ -59,6 +59,12 @@ BackgroundSpec? fullPageBackground(ChapterContent content) {
       : null;
 }
 
+/// 要覆盖纸面的固定底图，滚动时也需要一整张纸的绘制范围。
+bool fixedChapterBackgroundCoversPaper(BackgroundSpec? background) =>
+    background?.attachment == 'fixed' &&
+    const {'cover', '100% 100%'}.contains(background?.size) &&
+    const {'no-repeat', 'no-repeat no-repeat'}.contains(background?.repeat);
+
 /// 没有前景内容时，书内的背景图仍占一张纸面。沿用章首位置，空章的块号为空串。
 String? backgroundOnlyPageAnchor(ChapterContent content) {
   final path = chapterBackgroundPath(content);
@@ -76,45 +82,31 @@ BlockBox? chapterBackground(ChapterContent content, LayoutOptions options) {
   return (boxes[options] ??= (box: _resolvePaperBox(content, options))).box;
 }
 
-BlockBox? resolveFullWidthPaper(
-  ChapterContent content,
-  LayoutOptions options,
-) => _resolvePaperBox(content, options, fullWidth: true);
-
 BlockBox? _resolvePaperBox(
   ChapterContent content,
-  LayoutOptions options, {
-  bool fullWidth = false,
-}) {
+  LayoutOptions options,
+) {
   final style = _chapterBackgroundStyle(content);
   return style == null
       ? null
       : resolveBlockBox(
           BoxStyleSpec(
-            background: _paperBackground(
-              style.box.background!,
-              fullWidth: fullWidth,
-            ),
+            background: _paperBackground(style.box.background!),
           ),
           DisplayBoxLayout.context(style, options, options.contentWidth),
         );
 }
 
-BackgroundSpec _paperBackground(
-  BackgroundSpec background, {
-  required bool fullWidth,
-}) {
+BackgroundSpec _paperBackground(BackgroundSpec background) {
   // 有些卷首页把书名也画进背景。宽屏按 cover 从底部对齐会切掉上端，
   // 因此固定到底边的整页图改为完整铺满纸面。其他背景按 CSS 原样绘制。
-  if (!fullWidth &&
-      (background.attachment != 'fixed' ||
-          background.size != 'cover' ||
-          background.repeat != 'no-repeat' ||
-          !(background.position
-                  ?.toLowerCase()
-                  .split(RegExp(r'\s+'))
-                  .contains('bottom') ??
-              false))) {
+  if (!fixedChapterBackgroundCoversPaper(background) ||
+      background.size != 'cover' ||
+      !(background.position
+              ?.toLowerCase()
+              .split(RegExp(r'\s+'))
+              .contains('bottom') ??
+          false)) {
     return background;
   }
   return BackgroundSpec(
@@ -122,7 +114,7 @@ BackgroundSpec _paperBackground(
     imageUrl: background.imageUrl,
     repeat: background.repeat,
     position: background.position,
-    size: fullWidth ? '100% auto' : '100% 100%',
+    size: '100% 100%',
     attachment: background.attachment,
     clip: background.clip,
   );

@@ -7,6 +7,7 @@ import '../../domain/models/book_document.dart';
 import '../../domain/repositories/chapter_content_repository.dart';
 import '../../engine/parsers/pdf/pdf_file.dart';
 import 'book_source_path.dart';
+import '../repositories/file_chapter_content_repository.dart';
 
 /// 单书PDF句柄。先由正文仓库核验来源，再渲染；关闭等待在途任务释放原生资源。
 class PdfBookController {
@@ -28,8 +29,21 @@ class PdfBookController {
     book,
     chapters,
     contents,
-    await PdfFile.open(bookSourcePath(directory, 'pdf')),
+    contents is FileChapterContentRepository
+        ? await contents.acquirePdf(book.id)
+        : await PdfFile.openForReading(bookSourcePath(directory, 'pdf')),
   );
+
+  late final Future<List<double>> pageRatios = _track(() async {
+    final saved = await contents.pdfPageRatios(book.id, chapters);
+    if (saved != null) return saved;
+    return [for (var i = 0; i < chapters.length; i++) await _ratio(i)];
+  });
+
+  Future<double> _ratio(int index) async {
+    final page = await file.pageAt(index);
+    return page.height / page.width;
+  }
 
   Future<ChapterContent> content(int index) =>
       contents.chapter(book.id, chapters[index], textOnly: true);

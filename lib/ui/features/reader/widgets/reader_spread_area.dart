@@ -197,32 +197,6 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
     }
   }
 
-  Future<_SpreadPair> _pairFrom(SpreadPageRef target) async {
-    final pages = await _reader.pagesAround(target);
-    final left = pages.left;
-    final right = pages.right;
-    final leftTask = left.layout.task;
-    final releaseLeft = leftTask?.retainForDisplay();
-    try {
-      final rightTask = right?.layout.task;
-      // 跨章时右页有自己的排版任务，下一次前翻会从它继续查页。
-      final releaseRight = identical(leftTask, rightTask)
-          ? null
-          : rightTask?.retainForDisplay();
-      return (
-        left: left,
-        right: right,
-        releaseLayouts: () {
-          releaseLeft?.call();
-          releaseRight?.call();
-        },
-      );
-    } catch (_) {
-      releaseLeft?.call();
-      rethrow;
-    }
-  }
-
   Object _pageRequest(SpreadPageRef focus, {Locator? anchor}) => (
     focus.layout.page(focus.pageIndex),
     focus.layout.options.layoutSignature,
@@ -272,9 +246,15 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
           _scheduleSpreadPreparation();
           return;
         }
-        final pair = prepared = await _pairFrom(focus);
+        final pair = await BookOpeningDiagnostics.measure(
+          widget.bookId, 'reader.layout_spread', () => _pairFrom(focus),
+          isFailure: (error) => error is! LayoutCancelled,
+        );
+        prepared = pair;
         if (!mounted || generation != _generation) return;
-        final pages = await _load(pair);
+        final pages = await BookOpeningDiagnostics.measure(
+          widget.bookId, 'reader.prepare_spread_resources', () => _load(pair),
+        );
         if (!mounted || generation != _generation) {
           for (final p in pages) {
             p.dispose();
@@ -416,7 +396,12 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       pages[1].paint(
         canvas,
         half,
-        appearance: _canvas(pair.right!, 1, current: current, spread: pair),
+        appearance: _canvas(
+          pair.right!,
+          1,
+          current: current,
+          spread: pair,
+        ),
         paintRemote: paintRemote,
         paintBackground: false,
       );
@@ -494,16 +479,17 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         );
         final half = Size(_size.width / 2, _size.height);
         final leaf = spreadLeafBounds(half, 0, edges: settings.bookEdges);
+        final margins = settings.pageMargins.left;
+        final horizontal = margins.left + margins.right;
+        final vertical = margins.top + margins.bottom;
+        final spine = settings.bookEdges ? bookSpineWidth : 0.0;
         final artworkInset =
-            settings.horizontalPadding + bookSpineWidth -
-            (half.width - leaf.width) / 2;
+            horizontal / 2 + spine - (half.width - leaf.width) / 2;
         final options = LayoutOptions(
+          spreadViewport: true,
           cssDark: widget.settings.theme.isNight,
-          paperBottomInset: info.bottom + ReadingLimits.verticalPadding,
-          paperInset: Offset(
-            artworkInset,
-            info.top + ReadingLimits.verticalPadding,
-          ),
+          paperBottomInset: info.bottom + margins.bottom,
+          paperInset: Offset(artworkInset, info.top + margins.top),
           pageInk: (
             primary: widget.settings.theme.primary,
             secondary: widget.settings.theme.secondary,
@@ -515,18 +501,8 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
           spreadDocumentChapters:
               widget.session.book.format.usesOriginalWebView,
           contentSize: Size(
-            math.max(
-              1,
-              _size.width / 2 -
-                  2 * (settings.horizontalPadding + bookSpineWidth),
-            ),
-            math.max(
-              1,
-              _size.height -
-                  info.top -
-                  info.bottom -
-                  2 * ReadingLimits.verticalPadding,
-            ),
+            math.max(1, _size.width / 2 - horizontal - 2 * spine),
+            math.max(1, _size.height - info.top - info.bottom - vertical),
           ),
         );
         if (_viewport != options.layoutSignature) {
@@ -541,11 +517,15 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
             if (mounted) _reader.applyViewport(options);
           });
         }
-        if (widget.session.isReady &&
-            widget.session.layout!.options.layoutSignature == _viewport &&
+        final layout = widget.session.layout;
+        // 设置先送达时，会话可能仍指向滚动视窗。旧画面由显示交接层持有。
+        if (!widget.session.scrolling &&
+            layout != null &&
+            layout.pageCount > 0 &&
+            layout.options.layoutSignature == _viewport &&
             ref.read(annotationsProvider(widget.bookId)).hasValue) {
           _prepare((
-            layout: widget.session.layout!,
+            layout: layout,
             pageIndex: widget.session.pageIndex,
           ));
         }

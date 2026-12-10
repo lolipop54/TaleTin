@@ -90,6 +90,16 @@ class _SpreadOrder {
   final _indexedStarts = <int, List<SpreadChapterStart>?>{};
   final _lastChapterStarts = <int, String?>{};
   final _sizes = <int, int>{};
+  Future<Map<int, int>>? _pdfRuns;
+  Future<Map<int, int>> _scanRuns() async {
+    final pages = await repository.pdfScanPages(reader.bookId, chapters);
+    final runs = <int, int>{};
+    for (final chapter in chapters) {
+      final index = chapter.ordinal;
+      if (pages.contains(index)) runs[index] = runs[index - 1] ?? index;
+    }
+    return runs;
+  }
   final _after = <int, int>{};
   final _shown = <SpreadPages>[];
   late final LayoutCheckpointStore? store;
@@ -396,6 +406,10 @@ class _SpreadOrder {
   // 只有独立的未标章单页才参与原有的单页拼组。第一页已确认是章首，
   // 或看到了第二页，都可以结束探测。
   Future<int> _sizeClass(int root, int version) async {
+    if (book.format == BookFormat.pdf &&
+        (await (_pdfRuns ??= _scanRuns())).containsKey(root)) {
+      return 1;
+    }
     if (options.spreadDocumentChapters && _longRoots.contains(root)) return 2;
     final known = _sizes[root];
     if (known != null) return known;
@@ -422,6 +436,11 @@ class _SpreadOrder {
   }
 
   Future<int> _slot(int target, int version) async {
+    if (book.format == BookFormat.pdf &&
+        (await (_pdfRuns ??= _scanRuns()))[target] == 0) {
+      _checkRequest(version);
+      return target % 32 + 1;
+    }
     // 只有首次遇到单页组才读磁盘。无法确认旧版式时照常从当前分页判定。
     final loading = _loading ??= _read().catchError((Object _) {});
     // 从书头或已知前章进入时，首屏无需等待确认磁盘字体和目录摘要。
@@ -439,6 +458,15 @@ class _SpreadOrder {
       if (cached != null) {
         slot = cached;
         break;
+      }
+      if (book.format == BookFormat.pdf) {
+        final start = (await (_pdfRuns ??= _scanRuns()))[root];
+        if (start != null) {
+          // 整段扫描页的左右次序由长度确定。只给上屏的两页生成图片。
+          pending.add((root, root - start + 1));
+          before = start - 1;
+          continue;
+        }
       }
       final singles = await _sizeClass(root, version);
       if (singles >= 2) break;

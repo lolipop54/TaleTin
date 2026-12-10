@@ -287,6 +287,8 @@ extension _TextBlockMeasurement on BlockMeasurer {
     // 再套书里 td 的 padding 盒子会重复缩进，格内文字又提前换行。缩进来源
     // 统一由 _insetOf 决定（自己的盒子 → 列表祖先的内边距 → 阅读器兜底）。
     final marker = BlockMeasurer._markerOf(block.kind, style);
+    // 续测仍用同一编号为文字预留宽度，只在原列表项第一段绘制编号。
+    final paintedMarker = !paginated && sourceOffset != 0 ? null : marker;
     final floatDecorations = sourceIndex != null && sourceOffset == 0
         ? _emptyFloatsBeside(sourceIndex)
         : null;
@@ -371,7 +373,7 @@ extension _TextBlockMeasurement on BlockMeasurer {
       width: width,
       align: align,
       justify: justify,
-      marker: marker,
+      marker: paintedMarker,
       markerInset: block.kind == BlockKind.listItem
           ? inset - options.listMarkerGap
           : 0.0,
@@ -394,7 +396,7 @@ extension _TextBlockMeasurement on BlockMeasurer {
         inset: inset,
         layoutWidth: width,
         align: align,
-        marker: marker,
+        marker: paintedMarker,
         markerInset: shared.markerInset,
         justify: justify,
         hasScript: shared.hasScript,
@@ -534,7 +536,7 @@ extension _TextBlockMeasurement on BlockMeasurer {
         parentHeight: heightSpec.definite,
         columns: columns,
         leadingFloat: floated,
-        marker: marker,
+        marker: paintedMarker,
         align: align,
         containerBoxes: containerBoxes,
         bodyTopOverride: outerTop,
@@ -712,7 +714,7 @@ extension _TextBlockMeasurement on BlockMeasurer {
       layoutWidth: width,
       displayPrefixLength: prefix.length,
       align: align,
-      marker: marker,
+      marker: paintedMarker,
       markerInset: shared.markerInset,
       justify: justify,
       hasScript: shared.hasScript,

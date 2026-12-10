@@ -16,6 +16,7 @@ import 'book_page_index.dart';
 import 'book_source_path.dart';
 import 'publication_cache.dart';
 import '../../engine/parsers/epub/publication_section_store.dart';
+import '../../engine/parsers/epub/epub_parser.dart';
 
 /// 同一阅读窗口的前台排版和后台算页只交接数字。磁盘读写在独立 isolate。
 class ReaderPageCounts {
@@ -215,6 +216,9 @@ String? _geometry(
             source.$2,
             book.chapterCount,
             PublicationCache.contentRevision,
+            if (book.warnings.contains(EpubParser.warningFixedLayout))
+              'fixedImagePage1',
+            if (book.format == BookFormat.pdf) 'pdfScanPaper1',
             if (book.format.usesOriginalWebView) PublicationSectionStore.folder,
             Platform.localeName,
             Platform.operatingSystemVersion,

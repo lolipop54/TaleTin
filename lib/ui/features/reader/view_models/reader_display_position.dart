@@ -19,6 +19,11 @@ mixin _ReaderDisplayPosition
   @override
   void reportDisplayArrival(Locator anchor) {
     if (!_displayWaiting) return;
+    final session = state.value;
+    if (session?.book.format == BookFormat.pdf &&
+        _displayDesired != (_mode, session!.scrolling)) {
+      return;
+    }
     _displayWaiting = false;
     _displayTarget = null;
     _displayArrivals[(_mode, state.value?.scrolling ?? false)] = anchor;
@@ -36,6 +41,7 @@ mixin _ReaderDisplayPosition
     }
     final desired = (mode, scrolling);
     if ((_displayDesired ?? (_mode, session.scrolling)) == desired) return;
+    final version = ++_displayVersion;
     _displayDesired = desired;
     final previous = (_mode, session.scrolling);
     final anchor = session.currentAnchor ?? _pendingAnchor;
@@ -54,10 +60,10 @@ mixin _ReaderDisplayPosition
     final target = session.book.format == BookFormat.txt
         ? anchor
         : _displayPositions[desired] ?? anchor;
-    final version = ++_displayVersion;
     _token?.cancel();
     ref.read(readerProvider.notifier).clearSelection();
-    _mode = mode;
+    // PDF 的旧显示还可能绘制最后一帧。目标分页数据就绪后一起发布模式和会话。
+    if (session.book.format != BookFormat.pdf || scrolling) _mode = mode;
     _displayWaiting = true;
     _displayTarget = target;
     _pendingAnchor = target;
@@ -67,7 +73,11 @@ mixin _ReaderDisplayPosition
           scrolling: true,
           scrollAnchor: anchor,
           clearOriginalPosition: true,
-          scrollJump: (token: ++_jumpToken, locator: target),
+          scrollJump: (
+            token: ++_jumpToken,
+            locator: target,
+            chapterOpening: false,
+          ),
         ),
       );
       return;
@@ -83,12 +93,13 @@ mixin _ReaderDisplayPosition
     if (!ref.mounted || version != _displayVersion) return;
     final content = bySection
         ? null
-        : await repository.chapter(
+        : await repository.chapterForDisplay(
             bookId,
             chapter,
             textOnly: session.book.format == BookFormat.pdf && mode.isOriginal,
           );
     if (!ref.mounted || version != _displayVersion) return;
+    _mode = mode;
     // 新显示准备期间仍保留确认过的位置；分页结果不能沿用另一章的旧排版。
     state = AsyncData(
       ReaderSession(

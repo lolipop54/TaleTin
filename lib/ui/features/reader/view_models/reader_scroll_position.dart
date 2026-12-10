@@ -7,6 +7,7 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
   Locator? get _pendingAnchor;
   int get _jumpToken;
   set _jumpToken(int value);
+  ListeningFollowDiagnostics? get _speechDiagnostics;
   Future<void> persist();
   void cancelProgressNavigation();
   void reportDisplayArrival(Locator anchor);
@@ -29,7 +30,11 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
 
   int? speechScrollToken;
 
-  void requestScrollPosition(Locator locator, {bool animated = false}) {
+  void requestScrollPosition(
+    Locator locator, {
+    bool animated = false,
+    bool chapterOpening = false,
+  }) {
     final session = state.value;
     if (session == null) return;
     ++_chapterRequest;
@@ -39,11 +44,21 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
     _scrollLanding = Completer<void>();
     speechScrollToken = animated ? _jumpToken + 1 : null;
     state = AsyncData(
-      session.copyWith(scrollJump: (token: ++_jumpToken, locator: locator)),
+      session.copyWith(
+        scrollJump: (
+          token: ++_jumpToken,
+          locator: locator,
+          chapterOpening: chapterOpening,
+        ),
+      ),
     );
   }
 
-  Future<void> requestScrollChapter(int index, {double fraction = 0}) async {
+  Future<void> requestScrollChapter(
+    int index, {
+    double fraction = 0,
+    bool chapterOpening = false,
+  }) async {
     final request = ++_chapterRequest;
     final session = state.value;
     if (session == null) return;
@@ -63,13 +78,14 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
           blockId: source.firstBlockId,
           utf16Offset: 0,
         ),
+        chapterOpening: chapterOpening,
       );
       return;
     }
     final section = source?.forOffset(offset);
     final content = await (section != null
         ? source!.readSection(section)
-        : contents.chapter(
+        : contents.chapterForDisplay(
             bookId,
             chapter,
             textOnly: session.book.format == BookFormat.pdf && _mode.isOriginal,
@@ -93,7 +109,9 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
                 ? fraction
                 : (offset - source!.offsetOf(section)) / content.textLength,
           );
-    if (locator != null) requestScrollPosition(locator);
+    if (locator != null) {
+      requestScrollPosition(locator, chapterOpening: chapterOpening);
+    }
   }
 
   /// XHTML 内的目录锚点与书内链接共用净化正文对照，不按重复标题猜位置。
@@ -197,7 +215,7 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
     reportDisplayArrival(anchor);
     if (jumpToken != null && jumpToken == speechScrollToken) {
       // 只有滚动显示器真实回报位置才算落位，发出跳转请求不代表已经显示。
-      ref.read(readerSessionProvider(bookId).notifier)._speechDiagnostics?.step(
+      _speechDiagnostics?.step(
         'scrollArrived',
         {
           'token': jumpToken,

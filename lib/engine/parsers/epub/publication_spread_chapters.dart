@@ -45,12 +45,67 @@ Map<String, List<TocTitleRef>> publicationSpreadTitles(Object? toc) =>
 List<String> declaredPublicationSpreadStarts(ChapterContent body) {
   final source = body.displaySourceJson;
   if (source?['coverPage'] == true) return const [];
-  final starts = <int>{
-    for (final row in source?['spreadChapters'] as List? ?? const [])
-      row.first as int,
-    ...((source?['tocSpreadStarts'] as List?)?.cast<int>() ?? const []),
-  }.toList()..sort();
+  final starts = _declaredStartIndices(source).toList()..sort();
   return [for (final index in starts) body.blocks[index].id];
+}
+
+Set<int> _declaredStartIndices(Map<String, Object?>? source) => {
+  for (final row in source?['spreadChapters'] as List? ?? const [])
+    row.first as int,
+  ...((source?['tocSpreadStarts'] as List?)?.cast<int>() ?? const []),
+};
+
+typedef _ArtworkHeading = ({ContentBlock image, ContentBlock heading});
+final _openingPairs = Expando<Map<String, _ArtworkHeading>>();
+
+/// 只认分页已核实的章首。图和紧随的章题共用一条记录，便于跳章时
+/// 找图、显示图时查章名。小节或正文即使紧靠一幅普通插图也不会被提前。
+({ContentBlock image, ContentBlock heading})? publicationArtworkHeading(
+  ChapterContent body,
+  String blockId,
+) => (_openingPairs[body] ??= _indexArtworkHeadings(body))[blockId];
+
+Map<String, _ArtworkHeading> _indexArtworkHeadings(ChapterContent body) {
+  final source = body.displaySourceJson;
+  final blocks = body.blocks;
+  final pairs = <String, _ArtworkHeading>{};
+  if (source == null || source['coverPage'] == true) return pairs;
+  final starts = _declaredStartIndices(source);
+  final declaredEnds = {
+    for (final range in source['spreadChapters'] as List? ?? const [])
+      range.first as int: range.last as int,
+  };
+  for (final start in starts) {
+    final image = blocks[start];
+    if (image.kind != BlockKind.image) continue;
+    var i = start + 1;
+    while (i < blocks.length && _blankBeforeHeading(blocks[i])) {
+      i++;
+    }
+    if (i == blocks.length ||
+        starts.contains(i) ||
+        !_artworkHeading(blocks[i])) {
+      continue;
+    }
+    final end = declaredEnds[start];
+    if (end != null && end < i) continue;
+    final heading = blocks[i];
+    pairs[image.id] = pairs[heading.id] = (image: image, heading: heading);
+  }
+  return pairs;
+}
+
+bool _blankBeforeHeading(ContentBlock block) =>
+    block.kind == BlockKind.paragraph &&
+    block.inlineImages.isEmpty &&
+    block.runLength == 0;
+
+bool _artworkHeading(ContentBlock block) {
+  if (block.kind != BlockKind.paragraph) {
+    return block.kind == BlockKind.heading || block.kind == BlockKind.quote;
+  }
+  final text = blockTextOf(block).trim();
+  return _numberedTitle.hasMatch(text) || _prefixedChapterTitle.hasMatch(text);
 }
 
 /// 目录位置只提供章首候选。正文中的独立同名标题负责确认，
@@ -116,10 +171,7 @@ List<int> _includeOpeningImages(
   late final source = DisplaySourceIndex.fromJson(json);
   late final styles = ChapterStyler.layoutTableOf(content);
   late final breaks = _artworkPageBreaks(source, styles);
-  bool blank(int i) =>
-      blocks[i].kind == BlockKind.paragraph &&
-      blocks[i].inlineImages.isEmpty &&
-      blocks[i].runLength == 0;
+  bool blank(int i) => _blankBeforeHeading(blocks[i]);
 
   List<int>? result;
   final knownArt = <String, Set<String>>{};
@@ -146,16 +198,7 @@ List<int> _includeOpeningImages(
       }
       if (title >= blocks.length) continue;
     }
-    final head = blocks[title];
-    if (head.kind == BlockKind.paragraph) {
-      final text = blockTextOf(head).trim();
-      if (!_numberedTitle.hasMatch(text) &&
-          !_prefixedChapterTitle.hasMatch(text)) {
-        continue;
-      }
-    } else if (head.kind != BlockKind.heading && head.kind != BlockKind.quote) {
-      continue;
-    }
+    if (!_artworkHeading(blocks[title])) continue;
     var image = title - 1;
     while (image >= 0 && blank(image)) {
       image--;

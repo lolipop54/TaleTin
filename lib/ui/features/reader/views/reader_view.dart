@@ -8,6 +8,7 @@ import 'dart:async';
 
 import '../../../../core/diagnostics/reader_turn_state_diagnostics.dart';
 import '../../../../core/diagnostics/reader_work_trace.dart';
+import '../../../../core/diagnostics/book_opening_diagnostics.dart';
 
 import '../widgets/completion_prompt.dart';
 import '../widgets/reader_performance.dart';

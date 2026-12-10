@@ -1,6 +1,32 @@
 part of '../views/reader_view.dart';
 
 extension _SpreadPreparation on _ReaderSpreadAreaState {
+  Future<_SpreadPair> _pairFrom(SpreadPageRef target) async {
+    final pages = await _reader.pagesAround(target);
+    final left = pages.left;
+    final right = pages.right;
+    final leftTask = left.layout.task;
+    final releaseLeft = leftTask?.retainForDisplay();
+    try {
+      final rightTask = right?.layout.task;
+      // 跨章时右页有自己的排版任务，下一次前翻会从它继续查页。
+      final releaseRight = identical(leftTask, rightTask)
+          ? null
+          : rightTask?.retainForDisplay();
+      return (
+        left: left,
+        right: right,
+        releaseLayouts: () {
+          releaseLeft?.call();
+          releaseRight?.call();
+        },
+      );
+    } catch (_) {
+      releaseLeft?.call();
+      rethrow;
+    }
+  }
+
   bool get _preparesAdjacentSpread {
     final effect = widget.settings.settings.pageTurnEffect;
     return effect == PageTurnEffect.curl || effect == PageTurnEffect.inkWash;

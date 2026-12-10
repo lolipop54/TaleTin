@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import '../../../../domain/models/reader_page_margins.dart';
 import '../../../core/theme/reading_background_texture.dart';
 export '../../../core/theme/reading_background_texture.dart'
     show paintReadingBackground, ReadingBackgroundPainter;
@@ -32,8 +33,16 @@ Rect spreadLeafBounds(Size half, int side, {required bool edges}) =>
     ? Rect.fromLTRB(bookEdgeWidth, 0, half.width, half.height)
     : readingPaperBounds(half, edges: edges);
 
-double spreadArtworkShift(Size half, int side, {required bool edges}) =>
-    spreadLeafBounds(half, side, edges: edges).center.dx - half.width / 2;
+// 满版插画按纸面居中，抵消镜像边距给普通正文带来的横移。
+double spreadArtworkShift(
+  Size half,
+  int side, {
+  required bool edges,
+  required ReaderMarginProfiles margins,
+}) =>
+    spreadLeafBounds(half, side, edges: edges).center.dx -
+    half.width / 2 -
+    margins.forSpreadSide(side).horizontalOffset;
 
 Color _bookEdgeFace(Color paper, int layer) =>
     Color.lerp(paper, Colors.black, .025 + layer * .04)!;

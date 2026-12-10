@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../../domain/models/backup_operation.dart';
 import '../../domain/repositories/chapter_content_repository.dart';
 import '../errors/import_error.dart';
+import '../errors/listening_voice_failure.dart';
 import '../../engine/layout/chapter_layout.dart' show LayoutCancelled;
 import '../../engine/layout/scroll_chapter.dart'
     show ScrollPreparationCancelled;
@@ -94,7 +95,11 @@ class AppErrorReporter {
     bool recordCancellation = false,
   }) {
     if (!recordCancellation && isExpectedAppCancellation(error)) return null;
-    final eventContext = details == null ? context : {...context, ...details};
+    final eventContext = {
+      ...context,
+      ...?details,
+      if (error is ListeningVoiceFailure) 'tts': error.diagnostics,
+    };
     final text = _limit(error.toString(), 4096);
     final trace = _limit(stack.toString(), 24576);
     final source = _source(trace);

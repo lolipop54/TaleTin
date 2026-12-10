@@ -14,6 +14,7 @@ import '../view_models/reader_view_model.dart';
 import 'reader_sheet.dart';
 import 'reader_font_sheet.dart';
 import 'reader_font_controls.dart';
+import 'reader_margin_controls.dart';
 import 'reader_layout_option.dart';
 import '../../settings/widgets/settings_slider.dart';
 import '../../settings/widgets/font_weight_tabs.dart';
@@ -30,9 +31,15 @@ import '../../../core/widgets/gt_icon.dart';
 /// 段落间距；首行缩进可保留或关闭，图片段落始终不缩进。
 /// 字号、页边距与阅读主题仍然生效（设计文档 2.4）。
 class PanelTypography extends ConsumerWidget {
-  const PanelTypography({super.key, required this.bookId, this.bookFormat});
+  const PanelTypography({
+    super.key,
+    required this.bookId,
+    this.bookFormat,
+    this.readingWidth,
+  });
 
   final String bookId;
+  final double? readingWidth;
 
   /// 本书格式；null 表示还没读出来（不显示排版模式开关）
   final BookFormat? bookFormat;
@@ -143,20 +150,34 @@ class PanelTypography extends ConsumerWidget {
               onChanged: vm.setParagraphGap,
             ),
             const SizedBox(height: GtSpacing.s2),
-            _sliderRow(
-              context,
-              ref,
-              label: '页边距',
-              value: settings.settings.horizontalPadding,
-              min: ReadingLimits.minHorizontalPadding,
-              max: ReadingLimits.maxHorizontalPadding,
-              divisions:
-                  (ReadingLimits.maxHorizontalPadding -
-                          ReadingLimits.minHorizontalPadding)
-                      .round(),
-              format: (v) => v.round().toString(),
-              onChanged: vm.setPagePadding,
-            ),
+            if (settings.layoutMode.isOriginal)
+              _sliderRow(
+                context,
+                ref,
+                label: '页边距',
+                value: settings.settings.horizontalPadding,
+                min: ReadingLimits.minHorizontalPadding,
+                max: ReadingLimits.maxHorizontalPadding,
+                divisions:
+                    (ReadingLimits.maxHorizontalPadding -
+                            ReadingLimits.minHorizontalPadding)
+                        .round(),
+                format: (v) => v.round().toString(),
+                onChanged: vm.setPagePadding,
+              )
+            else
+              ReaderMarginControls(
+                spread:
+                    settings
+                        .forViewport(
+                          readingWidth ?? MediaQuery.sizeOf(context).width,
+                        )
+                        .settings
+                        .spreadEnabled &&
+                    settings.settings.pageTurnEffect != PageTurnEffect.scroll,
+                profiles: settings.settings.pageMargins,
+                onAdjust: vm.adjustPageMargin,
+              ),
             const SizedBox(height: GtSpacing.s2),
             _optionRow(context, ref, settings),
             const SizedBox(height: GtSpacing.s2),

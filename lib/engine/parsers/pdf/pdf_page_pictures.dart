@@ -12,7 +12,7 @@ Future<ChapterContent> preparePdfPagePictures(
   ChapterContent content,
 ) async {
   final info = content.pdfPage!;
-  final page = pdf.document.pages[info.index];
+  final page = await pdf.pageAt(info.index);
   final regions = await pdfVisualRegions(page, await page.loadText());
   final blocks = [...content.blocks];
   final bounds = {...info.blocks};

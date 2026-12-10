@@ -13,6 +13,9 @@ and `gt_mobi_*` direct-reader interfaces; no part of the parser is statically li
 
 Regenerate bindings with `dart run tool/ffigen.dart <path-to-libclang>`.
 Builds support the host C compiler and the Android NDK supplied by Flutter.
+The direct reader and the bundled libmobi reader in `third_party/libmobi/src/read.c`
+use 64-bit file positions on Windows and Android. Both accept source files up
+to and including 2 GiB. The 1 GiB decoded-output limit is independent of this.
 The wrapper adds UTF-8 Windows paths, bounded output and a single extraction
 entry point. The local change in `third_party/libmobi/src/parse_rawml.c`
 starts KF8 anchor searches at a real tag boundary. This prevents quoted

@@ -76,8 +76,13 @@ class AppErrorStore {
   Future<void> appendReaderRecovery(Map<String, Object?> event) =>
       _serial(() => _append(event, 'reader-recovery', 1048576));
 
-  Future<void> appendPdfOpening(Map<String, Object?> event) =>
-      _serial(() => _append(event, 'pdf-opening', exitMaxBytes));
+  Future<void> appendBookOpening(Map<String, Object?> event) => _serial(
+    () => _append(
+      event,
+      event['kind'] == 'pdfOpening' ? 'pdf-opening' : 'book-opening',
+      exitMaxBytes,
+    ),
+  );
 
   Future<void> _append(
     Map<String, Object?> event,
@@ -138,6 +143,8 @@ class AppErrorStore {
       ],
       'pdf-opening.previous.jsonl',
       'pdf-opening.jsonl',
+      'book-opening.previous.jsonl',
+      'book-opening.jsonl',
     ]) {
       final file = await _file(name);
       if (await file.exists()) {

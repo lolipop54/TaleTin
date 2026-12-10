@@ -41,6 +41,68 @@ class _PdfContentCache {
 
   Future<Object?> run((String, Object?) command) async {
     final (operation, argument) = command;
+    if (operation == 'scan-image') {
+      final (bookId, chapter, width, png) =
+          argument as (String, Chapter, int, Uint8List);
+      final reader = _reader(bookId, chapter);
+      final store = reader.cache!;
+      await store.beginPreparation();
+      try {
+        final path = 'assets/pdf/p${chapter.ordinal}-b1.png.screen-$width.png';
+        store.write(store.file(path), png, retainUntilPinned: false);
+      } finally {
+        store.endPreparation();
+      }
+      return null;
+    }
+    if (operation == 'ratios') {
+      final (bookId, chapters) = argument as (String, List<Chapter>);
+      final reader = _reader(bookId, chapters.first);
+      await reader.verifySource();
+      final store = reader.cache!;
+      final file = store.file('pdf-page-ratios.json');
+      if (file.existsSync()) {
+        try {
+          final values = jsonDecode(file.readAsStringSync());
+          if (values is List &&
+              values.length == chapters.length &&
+              values.every((v) => v is num && v.isFinite && v > 0)) {
+            return [for (final v in values) (v as num).toDouble()];
+          }
+        } on FormatException {
+          // 缓存可从导入时保存的精确宽高重建。
+        } on FileSystemException {
+          // 另一阅读窗口刚回收缓存。
+        }
+      }
+      final ratios = <double>[];
+      for (final chapter in chapters) {
+        final data = jsonDecode(
+          File(p.join(library, bookId, chapter.contentPath)).readAsStringSync(),
+        );
+        final info = data['pdfPage'];
+        // 老书如果只保存了定位信息，交给原生文档取得真实页高。
+        if (info case {'width': final num w, 'height': final num h}
+            when w > 0 && h > 0) {
+          ratios.add(h / w);
+        } else {
+          return null;
+        }
+      }
+      await store.beginPreparation();
+      try {
+        store.write(
+          file,
+          utf8.encode(jsonEncode(ratios)),
+          retainUntilPinned: false,
+        );
+      } on FileSystemException {
+        // 即使磁盘缓存无法写入，本次仍能使用真实页高。
+      } finally {
+        store.endPreparation();
+      }
+      return ratios;
+    }
     if (operation == 'thumbnail') {
       final (bookId, page, width, bytes) =
           argument as (String, Chapter, int, Uint8List?);

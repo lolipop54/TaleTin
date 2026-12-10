@@ -40,7 +40,9 @@ PageInformation readerInformation(
       ? chapter.title
       : titles[tocEntryIndexAt(
               titles,
-              position: session.bookProgressAt(chapterIndex, fraction),
+              position:
+                  session.scrollArtworkTocProgress ??
+                  session.bookProgressAt(chapterIndex, fraction),
               chapterId: chapter.id,
               // 信息行描述当前可见页，不能用全书比例容差提前报下一节。
               allowAnchorTolerance: false,

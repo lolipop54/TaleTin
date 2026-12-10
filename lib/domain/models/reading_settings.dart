@@ -5,14 +5,16 @@
 /// 阅读主题只是换颜色，不进分页缓存键，换主题不重排（设计文档 6.4）。
 library;
 
+export 'reader_page_margins.dart';
+
+import 'reader_page_margins.dart';
 import 'book.dart';
 import 'custom_reading_theme.dart';
 
 /// 排版模式（设计文档 2.4「排版模式」）。
 ///
 /// - [simplified]：简化排版，Flutter 自研分页（电子书默认）；
-/// - [original]：原书排版，WebView 按原书 CSS 渲染（支持原书样式的格式，见
-///   `docs/原书排版260929-261016/原书排版模式实现计划.md`）。
+/// - [original]：原书排版，WebView 按原书 CSS 渲染。
 ///
 /// EPUB、MOBI、AZW3 可选原书排版；PDF 对应原页模式，TXT 不显示此开关。
 enum ReadingLayoutMode {
@@ -116,6 +118,7 @@ class ReadingSettings {
     this.lineHeight = ReadingLimits.defaultLineHeight,
     this.paragraphGapEm = ReadingLimits.defaultParagraphGapEm,
     this.horizontalPadding = ReadingLimits.defaultHorizontalPadding,
+    this._pageMargins,
     this.indent = true,
     this.fontFamily,
     this.fontOnlyInReader = true,
@@ -145,6 +148,9 @@ class ReadingSettings {
 
   /// 正文左右页边距
   final double horizontalPadding;
+  final ReaderMarginProfiles? _pageMargins;
+  ReaderMarginProfiles get pageMargins =>
+      _pageMargins ?? readReaderMargins(null, horizontalPadding);
 
   /// 普通正文首行缩进 2em
   final bool indent;
@@ -224,6 +230,7 @@ class ReadingSettings {
     double? lineHeight,
     double? paragraphGapEm,
     double? horizontalPadding,
+    ReaderMarginProfiles? pageMargins,
     bool? indent,
     String? fontFamily,
     bool? fontOnlyInReader,
@@ -254,6 +261,7 @@ class ReadingSettings {
       ReadingLimits.minParagraphGapEm,
       ReadingLimits.maxParagraphGapEm,
     ),
+    pageMargins: pageMargins ?? _pageMargins,
     horizontalPadding: (horizontalPadding ?? this.horizontalPadding).clamp(
       ReadingLimits.minHorizontalPadding,
       ReadingLimits.maxHorizontalPadding,
@@ -285,6 +293,11 @@ class ReadingSettings {
         fontSize: overrides.fontSize ?? fontSize,
         lineHeight: overrides.lineHeight ?? lineHeight,
         paragraphGapEm: overrides.paragraphGapEm ?? paragraphGapEm,
+        pageMargins:
+            overrides.pageMargins ??
+            (overrides.horizontalPadding == null
+                ? pageMargins
+                : readReaderMargins(null, overrides.horizontalPadding!)),
         horizontalPadding: overrides.horizontalPadding ?? horizontalPadding,
         indent: overrides.indent ?? indent,
         fontWeight: overrides.fontWeight ?? fontWeight,
@@ -309,6 +322,7 @@ class ReadingSettings {
     'lineHeight': lineHeight,
     'paragraphGapEm': paragraphGapEm,
     'horizontalPadding': horizontalPadding,
+    'pageMargins': pageMargins.toJson(),
     'indent': indent,
     'fontWeight': fontWeight,
     'useOriginalFont': useOriginalFont,
@@ -355,6 +369,12 @@ class ReadingSettings {
               ReadingLimits.minParagraphGapEm,
               ReadingLimits.maxParagraphGapEm,
             ),
+      pageMargins: json['pageMargins'] == null
+          ? null
+          : readReaderMargins(
+              json['pageMargins'],
+              padding ?? base.horizontalPadding,
+            ),
       horizontalPadding: padding == null
           ? base.horizontalPadding
           : padding.clamp(
@@ -398,6 +418,7 @@ class ReadingSettings {
       other.lineHeight == lineHeight &&
       other.paragraphGapEm == paragraphGapEm &&
       other.horizontalPadding == horizontalPadding &&
+      other.pageMargins == pageMargins &&
       other.indent == indent &&
       other.fontWeight == fontWeight &&
       other.useOriginalFont == useOriginalFont &&
@@ -420,7 +441,7 @@ class ReadingSettings {
     fontSize,
     lineHeight,
     paragraphGapEm,
-    horizontalPadding,
+    Object.hash(horizontalPadding, pageMargins),
     indent,
     fontWeight,
     useOriginalFont,
@@ -447,6 +468,7 @@ class ReadingSettingsOverrides {
     this.lineHeight,
     this.paragraphGapEm,
     this.horizontalPadding,
+    this.pageMargins,
     this.indent,
     this.fontFamily,
     this.fontWeight,
@@ -465,6 +487,7 @@ class ReadingSettingsOverrides {
   final double? lineHeight;
   final double? paragraphGapEm;
   final double? horizontalPadding;
+  final ReaderMarginProfiles? pageMargins;
   final bool? indent;
   final String? fontFamily;
   final int? fontWeight;
@@ -486,6 +509,7 @@ class ReadingSettingsOverrides {
     double? lineHeight,
     double? paragraphGapEm,
     double? horizontalPadding,
+    ReaderMarginProfiles? pageMargins,
     bool? indent,
     String? fontFamily,
     int? fontWeight,
@@ -504,6 +528,7 @@ class ReadingSettingsOverrides {
     lineHeight: lineHeight ?? this.lineHeight,
     paragraphGapEm: paragraphGapEm ?? this.paragraphGapEm,
     horizontalPadding: horizontalPadding ?? this.horizontalPadding,
+    pageMargins: pageMargins ?? this.pageMargins,
     indent: indent ?? this.indent,
     fontWeight: fontWeight ?? this.fontWeight,
     useOriginalFont: useOriginalFont ?? this.useOriginalFont,
@@ -523,6 +548,7 @@ class ReadingSettingsOverrides {
     if (lineHeight != null) 'lineHeight': lineHeight,
     if (paragraphGapEm != null) 'paragraphGapEm': paragraphGapEm,
     if (horizontalPadding != null) 'horizontalPadding': horizontalPadding,
+    if (pageMargins != null) 'pageMargins': pageMargins!.toJson(),
     if (indent != null) 'indent': indent,
     if (fontWeight != null) 'fontWeight': fontWeight,
     if (useOriginalFont != null) 'useOriginalFont': useOriginalFont,
@@ -542,6 +568,12 @@ class ReadingSettingsOverrides {
         fontSize: (json['fontSize'] as num?)?.toInt(),
         lineHeight: (json['lineHeight'] as num?)?.toDouble(),
         paragraphGapEm: (json['paragraphGapEm'] as num?)?.toDouble(),
+        pageMargins: json['pageMargins'] == null
+            ? null
+            : readReaderMargins(
+                json['pageMargins'],
+                (json['horizontalPadding'] as num?)?.toDouble() ?? 24,
+              ),
         horizontalPadding: (json['horizontalPadding'] as num?)?.toDouble(),
         indent: json['indent'] is bool ? json['indent'] as bool : null,
         fontWeight: _readFontWeight(json),
@@ -577,6 +609,7 @@ class ReadingSettingsOverrides {
       lineHeight == null &&
       paragraphGapEm == null &&
       horizontalPadding == null &&
+      pageMargins == null &&
       indent == null &&
       fontWeight == null &&
       useOriginalFont == null &&
@@ -597,6 +630,7 @@ class ReadingSettingsOverrides {
         lineHeight: settings.lineHeight,
         paragraphGapEm: settings.paragraphGapEm,
         horizontalPadding: settings.horizontalPadding,
+        pageMargins: settings.pageMargins,
         indent: settings.indent,
         fontWeight: settings.fontWeight,
         useOriginalFont: settings.useOriginalFont,

@@ -49,6 +49,7 @@ class _PdfScrollState extends ConsumerState<_PdfScroll>
   @override
   void initState() {
     super.initState();
+    _loadRatios();
     _listScale = view.scale;
     _listX = view.offset.dx;
     view.offset = Offset(_listX, 0);
@@ -68,6 +69,30 @@ class _PdfScrollState extends ConsumerState<_PdfScroll>
       speed: (speed) => _speed = speed,
     );
     _automatic.attach(_backend);
+  }
+
+  List<double>? _ratios;
+  void _loadRatios() {
+    final book = widget.book;
+    book.pageRatios.then((value) {
+      if (mounted && identical(book, widget.book)) {
+        setState(() => _ratios = value);
+      }
+    }, onError: (Object error, StackTrace stack) {
+      if (mounted && identical(book, widget.book)) {
+        setState(() => _error = error);
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(_PdfScroll old) {
+    super.didUpdateWidget(old);
+    if (old.book != widget.book) {
+      _ratios = null;
+      _width = 0;
+      _loadRatios();
+    }
   }
 
   int _indexAt(double offset, {double? scale}) =>
@@ -424,11 +449,13 @@ class _PdfScrollState extends ConsumerState<_PdfScroll>
       if (_error != null && !_ready) {
         return Center(child: Text('PDF页面无法显示：$_error'));
       }
+      final ratios = _ratios;
+      if (ratios == null) return const SizedBox.expand();
       if (_width != constraints.maxWidth) {
         _width = constraints.maxWidth;
         _offsets = [0];
-        for (final page in widget.book.file.document.pages) {
-          _offsets.add(_offsets.last + _width * page.height / page.width + 8);
+        for (final ratio in ratios) {
+          _offsets.add(_offsets.last + _width * ratio + 8);
         }
       }
       final info = readerInformation(

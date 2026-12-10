@@ -96,7 +96,8 @@ class ListeningController implements ListeningService {
           ),
         );
       } catch (error, appStack) {
-        AppErrors.report(error, appStack, operation: '准备语音引擎失败');
+        // 书架和听书面板共用预加载。错误随状态显示在面板内，离开后也不会弹窗。
+        AppErrors.report(error, appStack, operation: '准备语音引擎失败', notify: false);
         if (!_current(epoch)) return;
         _emit(snapshot.copyWith(voice: null, error: '$error'));
       }

@@ -82,7 +82,7 @@ extension FloatTextMeasurement on BlockMeasurer {
       var part = offset == 0
           ? (beside ? measure.measure(block, withIndent: withIndent) : natural)
           : measure._measureText(
-              _sliceDisplayBlock(block, offset, block.runLength),
+              sliceDisplayBlock(block, offset, block.runLength),
               withIndent: false,
               sourceOffset: offset,
             );

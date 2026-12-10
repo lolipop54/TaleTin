@@ -86,7 +86,7 @@ class MobiPublicationSource
     sizes['mimetype'] = 20;
     if (sizes.length > EpubArchive.maxEntries ||
         sizes.values.fold<int>(0, (sum, size) => sum + size) >
-            EpubArchive.maxTotalBytes) {
+            EpubArchive.maxMobiTotalBytes) {
       throw const FormatException('MOBI正文和资源超出上限');
     }
     for (final split in splits.entries) {

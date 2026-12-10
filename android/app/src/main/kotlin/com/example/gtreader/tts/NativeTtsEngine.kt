@@ -247,11 +247,11 @@ internal class NativeTtsEngine(
         }
     }
 
-    /** 当前引擎的音色清单；未初始化时返回空表。 */
+    /** 返回真正读到的清单；异常经 Pigeon 带回本地错误日志。 */
     fun listVoices(): List<TtsVoiceDto> {
-        val engine = tts ?: return emptyList()
         return try {
-            engine.voices.orEmpty().map { voice ->
+            val engine = checkNotNull(tts) { "读取音色时语音引擎未连接" }
+            checkNotNull(engine.voices) { "语音引擎读取音色时返回 null" }.map { voice ->
                 TtsVoiceDto(
                     name = voice.name ?: "",
                     locale = voice.locale?.toLanguageTag().orEmpty(),
@@ -263,8 +263,8 @@ internal class NativeTtsEngine(
                 )
             }
         } catch (error: Throwable) {
-            Log.w(TAG, "枚举音色失败", error)
-            emptyList()
+            Log.w(TAG, "枚举音色失败：$enginePackage", error)
+            throw FlutterError(error.javaClass.name, error.message, error.stackTraceToString())
         }
     }
 

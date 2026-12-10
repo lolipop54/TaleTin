@@ -33,9 +33,13 @@ def generate(check=False):
     catalog = (ROOT / "lib/platform/channels/preset_fonts.dart").read_text("utf-8")
     # The existing Dart directory is the authority for names; do not maintain
     # another hand-written name list or infer names from font filenames.
-    names = {}
-    for family, body in re.findall(r"'(gt-preset-[^']+)':\s*\((.*?)\),", catalog, re.S):
-        names[family] = re.search(r"name:\s*'([^']+)'", body).group(1) + "（内置）"
+    # The same IDs can also occur in the variable-weight ranges below the catalog.
+    names = {
+        family: name + "（内置）"
+        for family, name in re.findall(
+            r"^[ \t]*'(gt-preset-[^']+)':\s*\(\s*name:\s*'([^']+)'", catalog, re.M
+        )
+    }
     manifest_path = ROOT / "pubspec.yaml"
     manifest = manifest_path.read_text("utf-8")
     families = [item for item in yaml.safe_load(manifest)["flutter"]["fonts"]

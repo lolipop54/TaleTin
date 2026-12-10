@@ -27,6 +27,7 @@ import '../../../../app/di/remote_picture_providers.dart';
 import '../../../../app/di/reading_controls_providers.dart';
 import '../../../../domain/models/locator.dart' show SelectionRange;
 import '../../../../domain/models/book.dart';
+import '../../../../domain/services/reader_engine.dart';
 import '../../../../domain/repositories/reading_controls_repository.dart';
 import '../../../../engine/layout/layout_options.dart';
 import '../../../../engine/layout/measured_paragraphs.dart';
@@ -40,7 +41,6 @@ import '../view_models/reader_settings_view_model.dart';
 import '../view_models/reader_view_model.dart';
 import '../view_models/reader_source_change.dart';
 import '../view_models/scroll_window.dart';
-import '../view_models/original_layout_controller.dart';
 import '../view_models/automatic_reading.dart';
 import 'page_information.dart';
 import 'reader_information.dart';
@@ -56,6 +56,7 @@ import 'reader_paper_bars.dart';
 import 'css_background_paint.dart';
 import '../../../../engine/layout/book_background.dart';
 import '../../../../core/diagnostics/reader_turn_diagnostics.dart';
+import '../../../../core/diagnostics/book_opening_diagnostics.dart';
 import '../../../../platform/reading_font_binding.dart';
 import 'scroll_selection_layer.dart';
 import 'reader_image_viewer.dart';
@@ -101,6 +102,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
         : widget.settings.theme.primary,
   );
   final _headerChapter = ValueNotifier<ScrollChapter?>(null);
+  VoidCallback? _updatePaperBars;
   BookShadowCache? _shadows;
   Timer? _reportTimer;
   bool _chapterFailed = false;
@@ -146,6 +148,8 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
             widget.session.book.contentVersion,
             path,
           ),
+      pdfScan: (path) => ref.read(chapterContentRepositoryProvider).pdfScanLoader(
+        widget.bookId, widget.session.book.contentVersion, path),
       pictures: () => ref.read(remotePictureLibraryProvider).book(widget.bookId, widget.session.book.contentVersion),
       formulaColor: () => widget.settings.theme.primary,
       bookId: widget.bookId,
@@ -168,7 +172,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
       chapters: widget.session.chapters,
       load: (chapter) => ref
           .read(chapterContentRepositoryProvider)
-          .chapter(widget.bookId, chapter),
+          .chapterForDisplay(widget.bookId, chapter),
       loadSections: (chapter) => ref
           .read(chapterContentRepositoryProvider)
           .chapterSections(widget.bookId, chapter, widget.session.book.format),
@@ -194,6 +198,19 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
       },
       prepareResources: _resources.warm,
       preparePaperHeight: _resources.fullWidthPaperHeight,
+      prepareLastPage: (chapter, content, sections, options, token) {
+        final book = widget.session.book;
+        final request = sections == null
+            ? LayoutRequest(
+                book: book, bookId: book.id, contentVersion: book.contentVersion,
+                chapter: chapter, content: content, options: options,
+              )
+            : LayoutRequest.sections(
+                book: book, bookId: book.id, contentVersion: book.contentVersion,
+                chapter: chapter, source: sections, options: options,
+              );
+        return ref.read(readerEngineProvider).layoutWindow(request, atEnd: true, token: token);
+      },
       onError: _loadingFailed,
     );
     _window.addListener(_changed);
@@ -218,6 +235,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
     if (isReady) _prepareNearbyText();
     _retainNearby();
     _headerChapter.value = _window.visible()?.entry.layout;
+    _updatePaperBars?.call();
     if (mounted) setState(() {});
   }
 
@@ -241,8 +259,17 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
   void _scrolled() {
     // 跳转中的位置通知只用于让正文按新坐标布局。落位后由窗口统一回报和补章。
     if (_window.isLanding) return;
+    _updatePaperBars?.call();
     // 页眉墨色只取决于页首所在章的纸色。章内移动不需要逐帧重建信息栏。
-    _headerChapter.value = _window.visible()?.entry.layout;
+    final chapter = _window.visible()?.entry.layout;
+    final previous = _headerChapter.value;
+    _headerChapter.value = chapter;
+    if (!identical(previous, chapter) &&
+        widget.session.book.format == BookFormat.pdf &&
+        (previous?.content.pdfScanImage != null) !=
+            (chapter?.content.pdfScanImage != null)) {
+      setState(() {});
+    }
     _reportTimer ??= Timer(const Duration(milliseconds: 250), () {
       _reportTimer = null;
       if (!mounted) return;
@@ -323,12 +350,17 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
       if (!mounted || preparation != _preparation) return;
       await _session.setScrolling(true);
       try {
-        await _window.open(
-          index,
-          options,
-          anchor,
-          jumpToken: jump?.token,
-          animated: jump != null && _session.speechScrollToken == jump.token,
+        await BookOpeningDiagnostics.measure(
+          widget.bookId,
+          'reader.layout_scroll',
+          () => _window.open(
+            index,
+            options,
+            anchor,
+            jumpToken: jump?.token,
+            chapterOpening: requested && jump?.chapterOpening == true,
+            animated: jump != null && _session.speechScrollToken == jump.token,
+          ),
         );
       } on Object catch (error, stack) {
         AppErrors.report(error, stack, operation: '滚动正文准备失败', notify: mounted);
@@ -450,22 +482,38 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
         box.maxWidth,
         settings.landscape ? box.maxWidth : GtSize.readingMaxWidth,
       );
-      final leftInset = (box.maxWidth - width) / 2 +
-          settings.horizontalPadding + (settings.bookEdges ? bookEdgeWidth : 0);
+      final margins = settings.pageMargins.single;
+      final leftInset =
+          (box.maxWidth - width) / 2 +
+          margins.left +
+          (settings.bookEdges ? bookEdgeWidth : 0);
       final paper = readingPaperBounds(box.biggest, edges: settings.bookEdges);
+      final pdf = widget.session.book.format == BookFormat.pdf;
       final options = LayoutOptions(
         cssDark: widget.settings.theme.isNight,
         settings: settings,
-        paperInset: Offset(leftInset, 0),
-        paperRightInset: settings.bookEdges
-            ? leftInset - (box.maxWidth - paper.right)
+        paperInset: Offset(leftInset, pdf ? margins.top : 0),
+        paperBottomInset: pdf ? margins.bottom : null,
+        scrollPaperHeight: height,
+        scrollContentTop: info.top + margins.top,
+        paperRightInset: settings.bookEdges || margins.left != margins.right
+            ? leftInset -
+                  margins.left +
+                  margins.right -
+                  (box.maxWidth - paper.right)
             : null,
         contentSize: Size(
-          width -
-              2 *
-                  (settings.horizontalPadding +
-                      (settings.bookEdges ? bookEdgeWidth : 0)),
-          height - info.top - info.bottom - 48,
+          math.max(
+            1,
+            width -
+                margins.left -
+                margins.right -
+                (settings.bookEdges ? 2 * bookEdgeWidth : 0),
+          ),
+          math.max(
+            1,
+            height - info.top - info.bottom - margins.top - margins.bottom,
+          ),
         ),
         textScaler: MediaQuery.textScalerOf(context),
         // 只有 TXT 补章题和短横线；EPUB／MOBI／AZW3 按原书内容与样式排。
@@ -474,6 +522,15 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
       _prepare(options);
       final visible = _window.options;
       if (visible == null) return const Center(child: BookLoading());
+      // 只在实际显示扫描页时放开上下正文边距。混排书共用同一滚动列表，
+      // 相邻文字页按原来的正文尺寸准备，切到文字页时恢复固定留白。
+      final scan = pdf &&
+          (_window.visible()?.entry.layout.content ?? widget.session.content)
+                  ?.pdfScanImage != null;
+      final top =
+          info.top + (scan ? 0 : visible.settings.pageMargins.single.top);
+      final bottom =
+          info.bottom + (scan ? 0 : visible.settings.pageMargins.single.bottom);
       final edges = visible.settings.bookEdges;
       final visiblePaper = readingPaperBounds(box.biggest, edges: edges);
       final hasChapterPaper = _window.entries.any(
@@ -482,14 +539,18 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
       );
       final theme = widget.settings.theme;
       final barCache = PaperBarScope.of(context);
-      if (barCache != null) {
-        // 滚动章背景在正文视口内裁切，纸面上下两条固定信息区露出全局背景。
-        barCache.show(theme.texture?.barBands?.colors(theme.background, height) ??
-            (top: theme.background, bottom: theme.background));
-      }
       final chapterPaper = hasChapterPaper
-          ? ScrollCssBackgroundPainter(_window, _resources, theme, info.top + 24)
+          ? ScrollCssBackgroundPainter(_window, _resources, theme)
           : null;
+      final fallbackBars =
+          theme.texture?.barBands?.colors(theme.background, height) ??
+          (top: theme.background, bottom: theme.background);
+      _updatePaperBars = barCache == null
+          ? null
+          : () => barCache.show(
+              chapterPaper?.paperBars(box.biggest, fallbackBars) ?? fallbackBars,
+            );
+      _updatePaperBars?.call();
       return Stack(
         children: [
           Positioned.fill(
@@ -515,10 +576,10 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
             // 前面会按章节插入或移除背景层。让正文列表在 Stack 中保持同一实例，
             // 否则交接的一帧会有两个 ScrollPosition 同时挂在同一个控制器上。
             key: const ValueKey('scroll-viewport'),
-            top: info.top + 24,
-            bottom: info.bottom + 24,
-            left: (box.maxWidth - visible.contentWidth) / 2,
-            right: (box.maxWidth - visible.contentWidth) / 2,
+            top: top,
+            bottom: bottom,
+            left: visible.paperInset.dx,
+            right: box.maxWidth - visible.contentWidth - visible.paperInset.dx,
             child: NotificationListener<ScrollNotification>(
               onNotification: (event) {
                 final binding = WidgetsBinding.instance;

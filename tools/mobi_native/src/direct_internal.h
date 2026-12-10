@@ -22,6 +22,8 @@ struct gt_mobi_session {
     gt_mobi_book *book;
 };
 
+/* Validate the source length and return the stream to its first byte. */
+int gt_mobi_source_size(FILE *file, size_t *size);
 int gt_load(gt_mobi_session *s, size_t number);
 void gt_unload(gt_mobi_session *s, size_t number);
 void gt_book_free(gt_mobi_book *book);

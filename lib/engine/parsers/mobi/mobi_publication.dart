@@ -165,7 +165,7 @@ Future<void> prepareMobiPublication(
     total += size;
     if (++count > EpubArchive.maxEntries ||
         size > EpubArchive.maxEntryBytes ||
-        total > EpubArchive.maxTotalBytes) {
+        total > EpubArchive.maxMobiTotalBytes) {
       throw const ImportFailure(ImportErrorCode.unsafeArchive, '重建内容超出大小或条目限制');
     }
   }

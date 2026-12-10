@@ -77,9 +77,14 @@ mixin _ReaderTocNavigation
     String? title,
     String? anchorId,
     bool rememberReturn = true,
+    bool exactLink = false,
   }) {
-    Future<void> jump() =>
-        _goToChapterFromToc(chapterId, title: title, anchorId: anchorId);
+    Future<void> jump() => _goToChapterFromToc(
+      chapterId,
+      title: title,
+      anchorId: anchorId,
+      exactLink: exactLink,
+    );
     if (!rememberReturn) return jump();
     return ref.read(readerProgressReturnProvider(bookId).notifier).jump(
       () async {
@@ -93,6 +98,7 @@ mixin _ReaderTocNavigation
     String chapterId, {
     String? title,
     String? anchorId,
+    required bool exactLink,
   }) async {
     final sectionBlock = TxtChapterSections.blockOfAnchor(anchorId);
     final before = state.value;
@@ -116,6 +122,24 @@ mixin _ReaderTocNavigation
     if (session == null || (!_mode.isOriginal && !session.isReady)) return;
     final index = session.chapters.indexWhere((c) => c.id == chapterId);
     if (index < 0) return;
+    final scrollChapterEntry =
+        !exactLink &&
+        session.scrolling &&
+        !_mode.isOriginal &&
+        session.book.format.usesOriginalWebView;
+    if (scrollChapterEntry && (anchorId == null || anchorId.isEmpty)) {
+      // 文件目录指向整章：第一项可能是插图、序文或装饰，不能先搜索同名标题。
+      await requestScrollChapter(index, chapterOpening: true);
+      return;
+    }
+    Future<void> land(Locator target) async {
+      if (scrollChapterEntry) {
+        requestScrollPosition(target, chapterOpening: true);
+      } else {
+        await goToLocator(target);
+      }
+    }
+
     if (session.book.format == BookFormat.pdf) {
       final content = await ref
           .read(chapterContentRepositoryProvider)
@@ -133,7 +157,7 @@ mixin _ReaderTocNavigation
         anchorId?.isNotEmpty == true) {
       final target = await scrollLinkAnchor(index, anchorId!);
       if (target != null) {
-        await goToLocator(target);
+        await land(target);
         return;
       }
     }
@@ -203,7 +227,7 @@ mixin _ReaderTocNavigation
             text != normalizedTitle) {
           continue;
         }
-        await goToLocator(
+        await land(
           Locator(
             bookId: bookId,
             contentVersion: session.book.contentVersion,

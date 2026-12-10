@@ -30,6 +30,7 @@ Map<String, dynamic> encodePageOptions(LayoutOptions options) {
     'dark': options.cssDark,
     'title': options.insertChapterTitle,
     'spread': options.spreadDocumentChapters,
+    if (options.spreadViewport) 'spreadViewport': true,
     'scale': scaler.scale(1),
     'sizes': ?sizes,
   };
@@ -44,6 +45,7 @@ LayoutOptions decodePageOptions(Map<String, dynamic> data) => LayoutOptions(
   cssDark: data['dark'],
   insertChapterTitle: data['title'],
   spreadDocumentChapters: data['spread'],
+  spreadViewport: data['spreadViewport'] == true,
   textScaler: data['sizes'] == null
       ? TextScaler.linear(data['scale'])
       : _PageTextScaler((data['sizes'] as List).cast<double>()),

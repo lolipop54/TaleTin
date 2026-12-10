@@ -132,7 +132,7 @@ extension _InlineTextBoxMeasurement on BlockMeasurer {
           ) ||
           boundaries.any((i) => i > start && i < end);
       if (nested && contentWidth > 0) {
-        final sliced = _sliceDisplayBlock(
+        final sliced = sliceDisplayBlock(
           block,
           start - prefixLength,
           end - prefixLength,

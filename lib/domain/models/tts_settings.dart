@@ -13,6 +13,11 @@ class TtsSettings {
   final String? locale;
   final double speed;
 
+  bool matchesVoice(OfflineVoice voice) =>
+      voiceId == voice.voiceId &&
+      enginePackage == voice.enginePackage &&
+      locale == voice.locale;
+
   factory TtsSettings.selected(OfflineVoice voice, double speed) => TtsSettings(
     enginePackage: voice.enginePackage,
     voiceId: voice.voiceId,

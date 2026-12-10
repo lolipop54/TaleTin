@@ -17,6 +17,7 @@ import '../../domain/use_cases/import_books.dart';
 import 'app_providers.dart';
 import '../../core/io/source_fingerprint.dart';
 import '../../core/diagnostics/reader_work_trace.dart';
+import '../../core/diagnostics/book_opening_diagnostics.dart';
 import '../../core/diagnostics/position_experiments.dart';
 import '../../engine/normalization/source_position_cache.dart';
 
@@ -29,29 +30,28 @@ final prepareSourceBookProvider = Provider<PrepareSourceBook>((ref) {
     (book) async =>
         book.localSourcePath ??
         bookSourcePath(p.join(root, book.id), book.format.code),
-    needsPreparation: (book) async {
-      final content = p.join(
-        root,
-        book.id,
-        'content',
-        '${book.contentVersion}',
-      );
-      if (book.format == BookFormat.pdf &&
-          !await File(p.join(content, 'pdf-1.json')).exists()) {
-        return true;
-      }
-      return _manifestNeedsPreparation(
-        p.join(
+    needsPreparation: (book) => BookOpeningDiagnostics.measure(
+      book.id,
+      'source.check_old_book',
+      () async {
+        final content = p.join(
           root,
           book.id,
           'content',
           '${book.contentVersion}',
-          'manifest.json',
-        ),
-        manifests,
-        book.localSourcePath ?? bookSourcePath(p.join(root, book.id), book.format.code),
-      );
-    },
+        );
+        if (book.format == BookFormat.pdf &&
+            !await File(p.join(content, 'pdf-1.json')).exists()) {
+          return true;
+        }
+        return _manifestNeedsPreparation(
+          p.join(content, 'manifest.json'),
+          manifests,
+          book.localSourcePath ??
+              bookSourcePath(p.join(root, book.id), book.format.code),
+        );
+      },
+    ),
     txtChoice: (book) async {
       if (book.format != BookFormat.txt) return null;
       final options = File(
@@ -111,8 +111,11 @@ Future<bool> _manifestNeedsPreparation(
     if (index['format'] == 'epub' && index['remotePictures'] == null) {
       final digest = index['sourceDigest'];
       if (digest is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(digest)) {
-        return legacyHasRemotePictures(source, (index['chapters'] as Map).values,
-            File(p.join(manifest.parent.path, 'picture-check-$digest')));
+        return legacyHasRemotePictures(
+          source,
+          (index['chapters'] as Map).values,
+          File(p.join(manifest.parent.path, 'picture-check-$digest')),
+        );
       }
     }
     final revision = data['txtHeadingRevision'] as int? ?? 0;

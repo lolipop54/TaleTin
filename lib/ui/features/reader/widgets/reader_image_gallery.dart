@@ -14,6 +14,33 @@ import '../view_models/reader_source_change.dart';
 import '../../../../domain/models/book_document.dart';
 import 'reader_gallery_frame.dart';
 import 'reader_gallery_pager.dart';
+import 'reader_image_viewer.dart';
+
+/// 单页、双页和滚动共用本地插图预览。需要回到另一张图的位置时，
+/// 由相册关闭流程完成阅读位置的交接。
+Future<void> showReaderBookImage(
+  BuildContext context,
+  WidgetRef ref,
+  String path, {
+  required String bookId,
+  required String chapterId,
+  required String blockId,
+  required String Function(String) resolveResource,
+  bool Function(Locator)? isImageVisible,
+}) async {
+  final opened = await tryReaderImageGallery(
+    context,
+    ref,
+    bookId,
+    path,
+    chapterId: chapterId,
+    blockId: blockId,
+    isImageVisible: isImageVisible,
+  );
+  if (!opened && context.mounted) {
+    await showReaderFileImage(context, path, resolveResource);
+  }
+}
 
 /// 先显示点击的图片，再后台查找连续图片；关闭前回到最后看的图片。
 Future<bool> tryReaderImageGallery(

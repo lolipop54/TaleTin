@@ -504,6 +504,7 @@ List<PageFragment> tableFragments(
   double y, {
   double? pageHeight,
   bool repeatedHeader = false,
+  bool includeLeadingOverflow = false,
 }) {
   if (blocks.first.isParallelFlow) {
     return parallelFlowFragments(blocks, from, to, y);
@@ -525,12 +526,15 @@ List<PageFragment> tableFragments(
   }
   final framed = <Rect>{};
   final singleCell = blocks.map((b) => b.tableBounds).toSet().length == 1;
+  // 作者可以用负边距把首行上移。连续滚动的第一片仍要画这一行，
+  // 否则分页末页的首字在滚动正文中会找不到。
+  final clipTop = includeLeadingOverflow ? double.negativeInfinity : from;
   for (final block in blocks) {
     final bounds = block.tableBounds!;
-    if (bounds.bottom <= from || bounds.top >= to) continue;
+    if (bounds.bottom <= clipTop || bounds.top >= to) continue;
     final frame = Rect.fromLTRB(
       bounds.left,
-      math.max(bounds.top, from) - from + y,
+      math.max(bounds.top, clipTop) - from + y,
       bounds.right,
       bounds.bottom > to && pageHeight != null
           ? pageHeight
@@ -546,7 +550,7 @@ List<PageFragment> tableFragments(
           y: frame.top,
           height: frame.height,
           tableFrame: frame,
-          tableTopEdge: bounds.top >= from,
+          tableTopEdge: bounds.top >= clipTop,
           tableBottomEdge: bounds.bottom <= to,
           frameOnly: true,
           repeatedTableFrame: repeatedHeader,
@@ -554,7 +558,7 @@ List<PageFragment> tableFragments(
       );
     }
     for (final piece in tableContentPieces(block)) {
-      if (piece.top >= from - .00001 && piece.top < to - .00001) {
+      if (piece.top >= clipTop - .00001 && piece.top < to - .00001) {
         result.add(piece.at(piece.top - from + y));
       }
     }

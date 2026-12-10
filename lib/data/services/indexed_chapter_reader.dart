@@ -18,7 +18,6 @@ import '../../domain/services/txt_chapter_sections.dart';
 import '../../engine/normalization/text_normalizer.dart';
 import '../../engine/parsers/epub/epub_archive.dart';
 import '../../engine/parsers/epub/epub_package.dart';
-import '../../engine/parsers/epub/epub_parser.dart';
 import '../../engine/parsers/epub/publication_style_tree.dart';
 import '../../engine/parsers/epub/publication_section_slices.dart';
 import '../../engine/parsers/epub/publication_section_store.dart';
@@ -124,10 +123,7 @@ class IndexedChapterReader {
         epubStyleTree: index.format == 'epub' && publicationCssMode != 'legacy',
       ),
       manifest.data['toc'],
-      (manifest.data['warnings'] as List?)?.contains(
-            EpubParser.warningFixedLayout,
-          ) ??
-          false,
+      manifest.fixedLayout,
       sectionReadRoot,
     );
   }
@@ -166,14 +162,14 @@ class IndexedChapterReader {
 
   void rememberSpreadStarts(ChapterContent body) => _rememberSpreadStarts(body);
 
-  ChapterContent prepareSpreadChapters(ChapterContent body) {
+  ChapterContent prepareChapterLayout(ChapterContent body) {
     if (index.format != 'epub' &&
         index.format != 'mobi' &&
         index.format != 'azw3') {
       return body;
     }
     return withPublicationSpreadChapters(
-      body,
+      _fixedLayout ? withFixedImagePage(body) : body,
       _spreadTitles[body.chapterId] ?? const [],
       positions: index.tocPositions[body.chapterId],
       continuation:

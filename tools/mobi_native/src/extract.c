@@ -2,6 +2,7 @@
  * libmobi owns all parsed buffers; this synchronous call releases them on
  * every exit before returning to the cancellable Dart worker. */
 #include "extract.h"
+#include "direct_internal.h"
 #include "mobi.h"
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +66,10 @@ int gt_mobi_extract(const char *source, const char *destination, int *version) {
     if (!m) return result;
     FILE *file = open_utf8(source, 0);
     if (!file) { mobi_free(m); return 5; }
+    size_t source_size;
+    result = gt_mobi_source_size(file, &source_size);
+    if (result) { fclose(file); goto done; }
+    result = 1;
     MOBI_RET loaded = mobi_load_file(m, file);
     fclose(file);
     if (loaded != MOBI_SUCCESS) goto done;

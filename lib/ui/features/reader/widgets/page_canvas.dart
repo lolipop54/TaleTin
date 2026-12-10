@@ -9,6 +9,7 @@ library;
 
 import 'dart:io';
 
+import '../../../../domain/repositories/chapter_content_repository.dart';
 import '../../../../data/services/book_remote_pictures.dart';
 
 import 'reader_link_ink.dart';
@@ -48,6 +49,7 @@ class PageCanvas extends StatelessWidget {
     required this.theme,
     required this.resolveResource,
     this.pictures,
+    this.pdfScan,
     this.selectionRects = const [],
     this.selectionHandles = const [],
     this.handleColor = Colors.blue,
@@ -63,6 +65,7 @@ class PageCanvas extends StatelessWidget {
     this.onPrepared,
   });
 
+  final PdfScanResolver? pdfScan;
   final BookRemotePictures Function()? pictures;
   File? cachedPicture(String key) => pictures?.call().cachedFile(key);
   final ChapterLayout layout;

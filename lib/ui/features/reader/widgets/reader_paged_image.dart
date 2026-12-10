@@ -94,19 +94,15 @@ Future<bool> openPagedReaderImage(
     }
     if (!context.mounted) return true;
     if (!viewImages) return false;
-    if (await tryReaderImageGallery(
+    await showReaderBookImage(
       context,
       ref,
-      session.book.id,
       path,
+      bookId: session.book.id,
       chapterId: layout.chapterId,
       blockId: fragment.block.blockId,
-    )) {
-      return true;
-    }
-    if (context.mounted) {
-      await showReaderFileImage(context, path, resolveResource);
-    }
+      resolveResource: resolveResource,
+    );
     return true;
   }
   return false;

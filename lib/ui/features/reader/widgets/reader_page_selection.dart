@@ -25,7 +25,9 @@ extension _ReaderPageSelection on _PageAreaState {
     if (extend && await _startingSelection != true) return false;
     if (!mounted || request != _selectionRequest) return false;
     await ref.read(automaticReadingProvider(widget.bookId).notifier).discard();
-    if (!mounted || request != _selectionRequest) return false;
+    if (!mounted || !viewportContext.mounted || request != _selectionRequest) {
+      return false;
+    }
     final session = widget.session;
     final layout = session.layout;
     if (layout == null) return false;
@@ -39,9 +41,10 @@ extension _ReaderPageSelection on _PageAreaState {
       session.chapterProgress,
     );
     // 起选位置与整页画布中的正文原点一致。
-    final origin = Offset(
-      (area.maxWidth - contentSize.width) / 2,
-      (area.maxHeight - contentSize.height + info.top - info.bottom) / 2,
+    final origin = layout.options.pageOrigin(
+      area.biggest,
+      top: info.top,
+      bottom: info.bottom,
     );
     final engine = ref.read(readerEngineProvider);
     final point = localPosition - origin;

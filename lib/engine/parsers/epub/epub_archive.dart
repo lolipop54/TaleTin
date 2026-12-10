@@ -78,7 +78,7 @@ class EpubArchive {
       _entries = null,
       digests = const {};
 
-  /// MOBI 重建后的出版物直接从私有目录读取，共用 EPUB 的路径和输出限制。
+  /// MOBI 重建后的出版物从私有目录读取，使用 Kindle 的输出限额。
   EpubArchive.directory(String root, {this.digests = const {}, this.mobiSource})
     : _directory = p.normalize(p.absolute(root)),
       _entries = null,
@@ -107,8 +107,12 @@ class EpubArchive {
   /// 单条目解压后上限
   static const int maxEntryBytes = 50 * 1024 * 1024;
 
-  /// 整本解压输出上限
-  static const int maxTotalBytes = 1024 * 1024 * 1024;
+  static const int maxEpubTotalBytes = 4 * 1024 * 1024 * 1024;
+  static const int maxMobiTotalBytes = 1024 * 1024 * 1024;
+
+  /// EPUB 直接打开 ZIP。Kindle 的按记录读取和旧版解包目录沿用相同限额。
+  int get maxTotalBytes =>
+      _archive != null ? maxEpubTotalBytes : maxMobiTotalBytes;
 
   int _totalWritten = 0;
   int get decodedBytes => _totalWritten;

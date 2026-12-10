@@ -131,7 +131,7 @@ class EpubParser {
             );
           }
           deferredImageBytes += bytes;
-          if (deferredImageBytes > EpubArchive.maxTotalBytes) {
+          if (deferredImageBytes > archive.maxTotalBytes) {
             throw const ImportFailure(
               ImportErrorCode.unsafeArchive,
               '图片声明总大小超过上限',
@@ -408,8 +408,7 @@ class EpubParser {
       if (chapters.isEmpty) {
         throw const ImportFailure(ImportErrorCode.emptyContent);
       }
-      if (deferredImageBytes + archive.decodedBytes >
-          EpubArchive.maxTotalBytes) {
+      if (deferredImageBytes + archive.decodedBytes > archive.maxTotalBytes) {
         throw const ImportFailure(
           ImportErrorCode.unsafeArchive,
           '正文与图片声明总大小超过上限',

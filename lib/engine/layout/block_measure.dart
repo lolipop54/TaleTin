@@ -30,6 +30,7 @@ import 'resolve_block_box.dart';
 import 'table_layout.dart' show measureEmptyGrid;
 import 'block_style_resolver.dart';
 import 'display_tree.dart';
+import 'display_block_slice.dart';
 import 'display_role.dart';
 import 'display_semantics.dart';
 import 'display_link_semantics.dart';

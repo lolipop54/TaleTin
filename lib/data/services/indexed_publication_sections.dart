@@ -318,7 +318,7 @@ extension _IndexedPublicationSections on IndexedChapterReader {
     archive.resetTotalBudget();
     final raw = archive.readBytes(path);
     final body = await read(chapter, decode, deferImages: true, inputHtml: raw);
-    return (prepareSpreadChapters(body), raw);
+    return (prepareChapterLayout(body), raw);
   }
 
   _StoredSections _rememberPlan(String chapterId, _StoredSections value) {

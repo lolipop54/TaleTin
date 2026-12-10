@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-import '../../core/diagnostics/pdf_opening_diagnostics.dart';
+import '../../core/diagnostics/book_opening_diagnostics.dart';
 import '../../core/diagnostics/reader_work_trace.dart';
 
 import '../models/book.dart';
@@ -37,11 +37,8 @@ class PrepareSourceBook {
 
   Future<Book> _prepare(String id) async {
     var book = await books.findById(id);
-    PdfOpeningDiagnostics.identify(
-      id,
-      book?.format == BookFormat.pdf ? book!.sizeBytes : null,
-    );
     if (book != null) {
+      BookOpeningDiagnostics.identify(id, book.format.code, book.sizeBytes);
       // 显式重新解析也可能正在发布文件；等同一任务完成后再看新索引和数据库。
       final pending = importer.pendingForBook(book);
       if (pending != null) {
@@ -73,9 +70,8 @@ class PrepareSourceBook {
       sizeBytes: await file.length(),
     );
     final choice = await txtChoice?.call(book);
-    final result = await traceReaderWork(
-      'source.reparse',
-      () => importer.importOne(
+    await traceReaderWork('source.reparse', () async {
+      final result = await importer.importOne(
         request,
         onProgress: (_) {},
         cancel: CancelToken(),
@@ -84,12 +80,11 @@ class PrepareSourceBook {
         onlyIfPresent: true,
         priority: true,
         txtChoice: choice,
-      ),
-      {'bookId': id},
-    );
-    if (result.stage != ImportStage.done) {
-      throw result.failure ?? StateError('更新失败，请重试');
-    }
+      );
+      if (result.stage != ImportStage.done) {
+        throw result.failure ?? StateError('更新失败，请重试');
+      }
+    }, {'bookId': id});
     final updated = await books.findById(id);
     if (updated == null || updated.status != BookStatus.active) {
       throw StateError('源文件仍在修改，请稍后重试');

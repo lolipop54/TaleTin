@@ -115,6 +115,7 @@ extension _ReaderPageContent on _PageAreaState {
 
     final barCache = PaperBarScope.of(context);
     PageCanvas content(ChapterLayout source, int index) => PageCanvas(
+      pdfScan: (path) => resolve.pdfScanLoader(bookId, version, path),
       barCache: barCache,
       barViewport: pageSize,
       onPrepared: source.samePageAs(layout, index, session.pageIndex)
@@ -223,13 +224,10 @@ extension _ReaderPageContent on _PageAreaState {
         });
 
     final currentCanvas = content(layout, session.pageIndex);
-    Offset originFor(Size size) => Offset(
-      (size.width - layout.contentSize.width) / 2,
-      (size.height -
-              layout.contentSize.height +
-              (currentCanvas.information?.top ?? 0) -
-              (currentCanvas.information?.bottom ?? 0)) /
-          2,
+    Offset originFor(Size size) => layout.options.pageOrigin(
+      size,
+      top: currentCanvas.information?.top ?? 0,
+      bottom: currentCanvas.information?.bottom ?? 0,
     );
     final manual = PageTurnArea(
       deferBookFontRefresh: true,
@@ -281,7 +279,7 @@ extension _ReaderPageContent on _PageAreaState {
         for (final mark in marksFor(layout, session.pageIndex)) {
           if (mark.annotation.id == searchPreviewId) continue;
           final local = point - origin;
-          if (mark.rects.any((rect) => rect.inflate(2).contains(local))) {
+          if (readerHighlightHit(mark.rects, local)) {
             ref
                 .read(readerProvider.notifier)
                 .startSelection(
@@ -317,6 +315,7 @@ extension _ReaderPageContent on _PageAreaState {
           }
           return true;
         }
+        if (!mounted) return true;
         return openPagedReaderImage(
           context,
           ref,

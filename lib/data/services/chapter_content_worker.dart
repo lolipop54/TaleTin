@@ -731,7 +731,7 @@ Future<void> _run(
               }
             }
             if (!textOnly) {
-              final prepared = reader.prepareSpreadChapters(content);
+              final prepared = reader.prepareChapterLayout(content);
               if (!identical(prepared, content)) encoded = null;
               content = prepared;
               if (pageCountReadCache == null) {

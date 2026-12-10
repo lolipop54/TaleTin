@@ -89,8 +89,11 @@ class LayoutOptions {
     required this.contentSize,
     required this.textScaler,
     this.paperInset = Offset.zero,
+    this.spreadViewport = false,
     this.paperRightInset,
     this.paperBottomInset,
+    this.scrollPaperHeight,
+    this.scrollContentTop = 0,
     this.insertChapterTitle = false,
     this.spreadDocumentChapters = false,
     this.cssDark = false,
@@ -107,8 +110,11 @@ class LayoutOptions {
     settings: settings,
     contentSize: contentSize,
     paperInset: paperInset,
+    spreadViewport: spreadViewport,
     paperRightInset: paperRightInset,
     paperBottomInset: paperBottomInset,
+    scrollPaperHeight: scrollPaperHeight,
+    scrollContentTop: scrollContentTop,
     textScaler: textScaler,
     insertChapterTitle: insertChapterTitle,
     spreadDocumentChapters: spreadDocumentChapters,
@@ -134,8 +140,32 @@ class LayoutOptions {
 
   /// 正文可用区域（已扣除页边距、顶部信息行、底部状态行与安全区）
   final Size contentSize;
+  final bool spreadViewport;
 
-  /// 正文原点距当前这一页纸左边、上边的距离。连续滚动只使用横向留白。
+  /// 正文绘制、翻页截图、选文和图片命中均从同一个纸面原点换算。
+  Offset pageOrigin(
+    Size viewport, {
+    double top = 0,
+    double bottom = 0,
+    int? side,
+  }) {
+    final profiles = settings.pageMargins;
+    final margins = side == null
+        ? profiles.single
+        : profiles.forSpreadSide(side);
+    return Offset(
+      (viewport.width - contentWidth) / 2 + margins.horizontalOffset,
+      (viewport.height -
+              contentHeight +
+              top -
+              bottom +
+              margins.top -
+              margins.bottom) /
+          2,
+    );
+  }
+
+  /// 正文原点距纸面左边、上边的距离。滚动中的 PDF 用上下留白还原扫描页高度。
   final Offset paperInset;
 
   /// 单页的页叠只占右侧。没有指定时，纸面仍按左右对称处理。
@@ -145,6 +175,23 @@ class LayoutOptions {
 
   /// 上、下信息栏可独立隐藏。未提供下边距时纸面按上下对称处理。
   final double? paperBottomInset;
+
+  /// 连续滚动的整张纸面高度，包含正文视口外的页眉、页脚和留白。
+  final double? scrollPaperHeight;
+  final double scrollContentTop;
+
+  /// 末页交给单页引擎，使用正文实际的上下起点，使既有分页断点可直接复用。
+  LayoutOptions get singlePageForScrollTail => LayoutOptions(
+    settings: settings,
+    contentSize: contentSize,
+    textScaler: textScaler,
+    paperInset: Offset(paperInset.dx, scrollContentTop),
+    paperRightInset: paperRightInset,
+    paperBottomInset: (scrollPaperHeight ?? contentHeight) - contentHeight - scrollContentTop,
+    insertChapterTitle: insertChapterTitle,
+    cssDark: cssDark,
+    publicationFonts: publicationFonts,
+  );
 
   /// 与界面渲染使用的同一个实例（来自 `MediaQuery.textScalerOf`）
   final TextScaler textScaler;
@@ -512,6 +559,8 @@ class LayoutOptions {
       if (paperInset != Offset.zero) 'paper${paperInset.dx},${paperInset.dy}',
       if (paperRightInset != null) 'right$paperRightInset',
       if (paperBottomInset != null) 'bottom$paperBottomInset',
+      if (scrollPaperHeight != null) 'scrollPaper$scrollPaperHeight',
+      if (scrollContentTop != 0) 'scrollContentTop$scrollContentTop',
       'f${settings.fontFamily ?? 'system'}',
       's${settings.fontSize}',
       'weight${settings.fontWeight}|originalFont${settings.useOriginalFont}',
@@ -519,6 +568,12 @@ class LayoutOptions {
       'l${settings.lineHeight}',
       'g${settings.paragraphGapEm}',
       'p${settings.horizontalPadding}',
+      // 已有镜像布局的缓存键沿用旧格式；旧右页不匹配时自然重新分页。
+      if (spreadViewport)
+        'leaves${settings.pageMargins.left}|${settings.pageMargins.forSpreadSide(1)}',
+      if (!spreadViewport &&
+          settings.pageMargins.single.top != settings.pageMargins.single.bottom)
+        'vertical${settings.pageMargins.single.top}',
       'i${settings.indent ? 1 : 0}',
       'ct${insertChapterTitle ? 1 : 0}',
       if (settings.spreadEnabled)

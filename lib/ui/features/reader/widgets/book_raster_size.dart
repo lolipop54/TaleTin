@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart';
 
+import '../../../../domain/repositories/chapter_content_repository.dart';
+import 'pdf_scan_image.dart';
 import '../../../../engine/layout/book_image_fit.dart';
 import '../../../../engine/layout/background_image_style.dart';
 import '../../../../engine/parsers/epub/image_sniff.dart';
@@ -94,7 +96,13 @@ ImageProvider bookRasterProvider(
   File file,
   Size? physical, {
   bool cover = false,
+  PdfScanLoader? pdfScan,
 }) {
+  if (pdfScan != null) {
+    final needed = physical?.width.ceil() ?? 1600;
+    final width = ((needed + 63) ~/ 64 * 64).clamp(64, 1600);
+    return PdfScanImage(file.path, width, pdfScan);
+  }
   final source = FileImage(file);
   if (physical == null) return source;
   if (cover) return _CoverFileImage(file, physical);

@@ -17,8 +17,9 @@ void paintCssBackground(
   Rect clip,
   Rect area,
   BookBackgroundImage background,
-  BookImageLookup? lookup,
-) {
+  BookImageLookup? lookup, {
+  bool clipSinglePage = false,
+}) {
   final info = lookup?.call(background.path);
   if (info == null || area.isEmpty || clip.isEmpty) return;
   final image = info.image;
@@ -36,6 +37,8 @@ void paintCssBackground(
   final tile = cached.tile;
   if (tile == null) return;
   final (:rx, :ry, :width, :height, :offset) = tile;
+  if (clipSinglePage && ry == 'no-repeat') clip = clip.intersect(area);
+  if (clip.isEmpty) return;
   final x = area.left + offset.dx, y = area.top + offset.dy;
   final xs = _spaces(rx, area.left, area.width, width, x);
   final ys = _spaces(ry, area.top, area.height, height, y);

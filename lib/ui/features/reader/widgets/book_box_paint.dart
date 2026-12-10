@@ -53,6 +53,7 @@ void paintBookBoxRect(
   bool rightEdge = true,
   BookImageLookup? images,
   Rect? backgroundArea,
+  bool clipSingleBackgroundPage = false,
   Rect? topBorderGap,
   BookShadowPainter paintShadows = paintBookShadows,
 }) {
@@ -133,6 +134,7 @@ void paintBookBoxRect(
       ),
       image,
       images,
+      clipSinglePage: clipSingleBackgroundPage,
     );
     canvas.restore();
   }

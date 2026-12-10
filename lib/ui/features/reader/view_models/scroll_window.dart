@@ -8,6 +8,7 @@ import '../../../../domain/models/locator.dart';
 import '../../../../domain/services/txt_chapter_sections.dart';
 import '../../../../domain/services/chapter_sections.dart';
 import '../../../../engine/layout/layout_options.dart';
+import '../../../../engine/layout/chapter_layout.dart';
 import '../../../../engine/layout/scroll_chapter.dart';
 import '../../../../engine/layout/block_measurement_cache.dart';
 import '../../../../engine/layout/measured_paragraphs.dart';
@@ -162,6 +163,7 @@ class ScrollWindow extends ChangeNotifier {
     this.prepareFonts,
     this.prepareResources,
     this.preparePaperHeight,
+    this.prepareLastPage,
     this.onError,
     this.paragraphs,
   });
@@ -172,6 +174,9 @@ class ScrollWindow extends ChangeNotifier {
   final Future<ChapterSections?> Function(Chapter)? loadSections;
   final PreparePublicationFonts? prepareFonts;
   final Future<double?> Function(String path, double width)? preparePaperHeight;
+  final Future<ChapterLayout> Function(Chapter, ChapterContent, ChapterSections?,
+      LayoutOptions, LayoutToken)? prepareLastPage;
+  LayoutToken _pageToken = LayoutToken(0);
   final void Function(ChapterContent, Locator, int?) onPosition;
   final Future<void> Function(ScrollChapter, double, double)? prepareResources;
   final void Function(Object, StackTrace)? onError;
@@ -339,6 +344,16 @@ class ScrollWindow extends ChangeNotifier {
         measurementCache: _measurements,
         paragraphs: paragraphs,
         preparePaperHeight: preparePaperHeight,
+        bookEnd: chapterEnd && index == chapters.length - 1,
+        prepareLastPage: prepareLastPage == null ? null : () async {
+          try {
+            return await prepareLastPage!(chapters[index], content, source,
+                value.singlePageForScrollTail, _pageToken);
+          } on LayoutCancelled {
+            if (_disposed || request != _request) throw const ScrollPreparationCancelled();
+            rethrow;
+          }
+        },
       ),
     );
     return (
@@ -393,8 +408,11 @@ class ScrollWindow extends ChangeNotifier {
     Locator? anchor, {
     int? jumpToken,
     bool animated = false,
+    bool chapterOpening = false,
   }) async {
     final request = ++_request;
+    _pageToken.cancel();
+    _pageToken = LayoutToken(request);
     busy = true;
     _opening = true;
     try {
@@ -419,11 +437,23 @@ class ScrollWindow extends ChangeNotifier {
       final heldBefore = entries
           .where((e) => e.before(key))
           .fold<double>(0, (sum, e) => sum + e.layout.height);
-      final heldY =
-          heldBefore +
-          (held == null || anchor == null
-              ? 0
-              : held.layout.viewportOffsetOf(anchor));
+      double localOffset(ScrollEntry entry) {
+        if (anchor == null) return 0;
+        // 真正的文件开头也包括首块前的留白、装饰或隐藏锚点。
+        // 后续读取小节的第一段仍按原文行定位。
+        if (chapterOpening &&
+            entry.chapterStart &&
+            anchor.utf16Offset == 0 &&
+            entry.layout.content.blocks.firstOrNull?.id == anchor.blockId) {
+          return 0;
+        }
+        return entry.layout.viewportOffsetOf(
+          anchor,
+          chapterOpening: chapterOpening,
+        );
+      }
+
+      final heldY = heldBefore + (held == null ? 0 : localOffset(held));
       final covered =
           entries.isNotEmpty &&
           (entries.first.atStart || heldY >= value.contentHeight) &&
@@ -460,9 +490,7 @@ class ScrollWindow extends ChangeNotifier {
         return;
       }
       final target = await _prepare(key, value, request);
-      final local = anchor == null
-          ? 0.0
-          : target.layout.viewportOffsetOf(anchor);
+      final local = localOffset(target);
       final next = await _around(
         target,
         local,
@@ -762,6 +790,7 @@ class ScrollWindow extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _request++;
+    _pageToken.cancel();
     _measurements.clear();
     _recent.clear();
     controller.dispose();

@@ -1,6 +1,28 @@
 part of '../repositories/file_chapter_content_repository.dart';
 
 extension _ChapterTocReading on FileChapterContentRepository {
+  Future<Map<String, List<TxtTocSection>>> _loadTxtTocSections(
+    String bookId,
+    String directory,
+    List<Chapter> chapters,
+  ) async {
+    final index = (await _manifest(directory))?.sourceIndex;
+    if (index?.format == 'txt') {
+      return (await _contentWorker()).txtTocSections(
+        bookId,
+        directory,
+        index!,
+        chapters,
+      );
+    }
+    return {
+      for (final chapter in chapters)
+        chapter.id: TxtChapterSections.tocOf(
+          await _readChapterFile(bookId, chapter, textOnly: true),
+        ),
+    };
+  }
+
   Future<List<TocNode>> _readToc(String bookId, int contentVersion) async {
     final key = '$bookId/$contentVersion';
     if (_tocKey == key && _toc != null) return _toc!;

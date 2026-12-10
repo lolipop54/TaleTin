@@ -85,11 +85,11 @@ class ImportBooksUseCase {
   final bool optimizeLocations;
 
   /// 单本源文件大小上限，与 MOBI／AZW3 原生读取器的 GT_SOURCE_LIMIT 一致。
-  static const int _maxSourceGiB = 1;
+  static const int _maxSourceGiB = 2;
   static const int maxSourceBytes = _maxSourceGiB * 1024 * 1024 * 1024;
   static const _sourceTooLarge = ImportFailure(
     ImportErrorCode.tooLarge,
-    '超过 $_maxSourceGiB GB',
+    '超过 $_maxSourceGiB GiB',
   );
 
   /// 空间校验余量：复制与解析产物会同时存在，按源文件的 2.2 倍加余量估算
@@ -311,7 +311,6 @@ class ImportBooksUseCase {
           ? CopiedFile(byteCount: await File(localPath).length(), sha256Hex: '')
           : await _copyToStaging(
               picked: picked,
-              stagingDir: stagingDir,
               targetPath: sourceTmp,
               onProgress: onProgress,
               cancel: cancel,
@@ -657,30 +656,31 @@ class ImportBooksUseCase {
   /// 非文件路径的平台文档接口保留分块读取；本地文件不经过此方法。
   Future<CopiedFile> _copyToStaging({
     required PickedDocument picked,
-    required String stagingDir,
     required String targetPath,
     required ImportProgressCallback onProgress,
     required CancelToken cancel,
   }) async {
     final session = await _platform.open(picked.uri);
     try {
-      final copied = await _storage.copyStream(
+      final size = session.sizeBytes;
+      if (size != null && size > maxSourceBytes) throw _sourceTooLarge;
+      return await _storage.copyStream(
         targetPath: targetPath,
         readChunk: () => _platform.readChunk(session, chunkBytes),
-        onProgress: (copiedBytes) => onProgress(
-          ImportProgress(
-            key: picked.uri,
-            stage: ImportStage.copying,
-            copiedBytes: copiedBytes,
-            totalBytes: picked.sizeBytes ?? session.sizeBytes,
-          ),
-        ),
+        onProgress: (copiedBytes) {
+          // 文档提供方可能不知道实际大小，超过上限就停止复制并清理暂存。
+          if (copiedBytes > maxSourceBytes) throw _sourceTooLarge;
+          onProgress(
+            ImportProgress(
+              key: picked.uri,
+              stage: ImportStage.copying,
+              copiedBytes: copiedBytes,
+              totalBytes: picked.sizeBytes ?? session.sizeBytes,
+            ),
+          );
+        },
         isCancelled: () => cancel.isCancelled(picked.uri),
       );
-      if (copied.byteCount == 0) {
-        throw const ImportFailure(ImportErrorCode.emptyFile);
-      }
-      return copied;
     } finally {
       await _platform.close(session);
     }
@@ -734,13 +734,14 @@ class ImportBooksUseCase {
       onCover: (bytes) => onProgress(
         ImportProgress(key: key, stage: ImportStage.parsing, coverBytes: bytes),
       ),
-      onProgress: (fraction) => onProgress(
-        ImportProgress(
-          key: key,
-          stage: ImportStage.parsing,
-          fraction: fraction,
-        ),
-      ),
+      onProgress: (fraction) {
+        if (format == BookFormat.pdf && cancel.isCancelled(key)) {
+          throw const ImportFailure(ImportErrorCode.cancelled);
+        }
+        onProgress(
+          ImportProgress(key: key, stage: ImportStage.parsing, fraction: fraction),
+        );
+      },
       cancel: cancel,
     );
     return document;

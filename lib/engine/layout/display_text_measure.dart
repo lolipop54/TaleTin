@@ -38,7 +38,7 @@ extension _DisplayTextMeasurement on BlockMeasurer {
       }
       parts.add(
         _measureText(
-          _sliceDisplayBlock(block, from, to),
+          sliceDisplayBlock(block, from, to),
           withIndent: withIndent && from == 0,
           styleLevel: styleLevel,
           sourceOffset: cuts[i],
@@ -234,63 +234,4 @@ extension _DisplayTextMeasurement on BlockMeasurer {
       inlineBoxes: boxes,
     );
   }
-}
-
-ContentBlock _sliceDisplayBlock(ContentBlock block, int from, int to) {
-  var offset = 0;
-  final runs = <TextRun>[];
-  for (final run in block.runs) {
-    final end = offset + run.text.length;
-    if (end > from && offset < to) {
-      runs.add(
-        TextRun(
-          run.text.substring(
-            math.max(0, from - offset),
-            math.min(run.text.length, to - offset),
-          ),
-          styleId: run.styleId,
-          link: run.link,
-          footnote: run.footnote,
-        ),
-      );
-    }
-    offset = end;
-  }
-  return ContentBlock(
-    id: block.id,
-    kind: block.kind,
-    level: block.level,
-    runs: runs,
-    styleId: block.styleId,
-    nest: block.nest,
-    ordered: block.ordered,
-    ordinal: block.ordinal,
-    isQuoteContainer: block.isQuoteContainer,
-    boxId: block.boxId,
-    parentBox: block.parentBox,
-    breaks: [
-      for (final p in block.breaks)
-        if (p >= from && p < to) p - from,
-    ],
-    inlineImages: [
-      for (final image in block.inlineImages)
-        if (image.offset >= from &&
-            (image.offset < to || to == block.runLength))
-          image.positioned(image.offset - from),
-    ],
-    inlineBoxes: [
-      for (final s in block.inlineBoxes)
-        if (s.start < to && s.end > from)
-          InlineBoxSpan(
-            start: math.max(s.start, from) - from,
-            end: math.min(s.end, to) - from,
-            id: s.id,
-            box: s.box,
-            scale: s.scale,
-            styleId: s.styleId,
-            first: s.first && s.start >= from,
-            last: s.last && s.end <= to,
-          ),
-    ],
-  );
 }

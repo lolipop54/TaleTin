@@ -562,6 +562,21 @@ class ChapterContent {
   final int epubDetailsRevision;
   final PdfPageInfo? pdfPage;
 
+  /// PDF 导入索引把整页扫描保存为覆盖原页的唯一图片。已导入的书也有这组坐标。
+  ContentBlock? get pdfScanImage {
+    final page = pdfPage;
+    if (page == null || page.pendingPictures) return null;
+    final image = blocks.singleOrNull;
+    if (image == null || image.kind != BlockKind.image) return null;
+    return switch (page.blocks[image.id]) {
+      [0, 0, 1, 1] => image,
+      _ => null,
+    };
+  }
+
+  bool get isFixedImagePage =>
+      displaySourceJson?['fixedImagePage'] == true || pdfScanImage != null;
+
   /// 本章样式表的原始 JSON（批次 C 起随正文一起缓存）；null 表示旧缓存。
   ///
   /// 这里刻意存原始 JSON 而不是解析后的对象：ChapterContent 属于领域模型，

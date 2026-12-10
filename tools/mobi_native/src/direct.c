@@ -5,6 +5,7 @@
 #include "direct_internal.h"
 #include "mobi.h"
 #include "read.h"
+#include "file_offset.h"
 #include "memory.h"
 #include "util.h"
 #include "compression.h"
@@ -16,7 +17,7 @@
 #endif
 
 /* Keep in sync with ImportBooksUseCase.maxSourceBytes. */
-#define GT_SOURCE_LIMIT ((size_t)1024 * 1024 * 1024)
+#define GT_SOURCE_LIMIT (INT64_C(2) * 1024 * 1024 * 1024)
 #define GT_RESOURCE_LIMIT ((size_t)50 * 1024 * 1024)
 #define GT_TEXT_LIMIT ((size_t)1024 * 1024 * 1024)
 #define GT_INPUT_WINDOW ((size_t)64 * 1024)
@@ -56,7 +57,7 @@ int gt_load(gt_mobi_session *s, size_t number) {
             size_t take = s->source_size - at;
             if (take > GT_INPUT_WINDOW) take = GT_INPUT_WINDOW;
             s->input_size = 0;
-            if (fseek(s->file, (long)at, SEEK_SET) ||
+            if (mobi_file_seek(s->file, at, SEEK_SET) ||
                 fread(s->input_window, 1, take, s->file) != take) return 5;
             s->input_start = at;
             s->input_size = take;
@@ -96,20 +97,25 @@ void gt_mobi_close(void *pointer) {
 
 void gt_mobi_buffer_input(gt_mobi_session *s) { if (s) s->sequential_input = 1; }
 
+int gt_mobi_source_size(FILE *file, size_t *size) {
+    if (mobi_file_seek(file, 0, SEEK_END)) return 5;
+    int64_t length = mobi_file_tell(file);
+    if (length < 0) return 5;
+    if (length > GT_SOURCE_LIMIT) return 4;
+    if (length < 78) return 1;
+    if (mobi_file_seek(file, 0, SEEK_SET)) return 5;
+    *size = (size_t)length;
+    return 0;
+}
+
 gt_mobi_session *gt_mobi_open(const char *source, int *status) {
     *status = 1;
     gt_mobi_session *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     s->file = gt_open_source(source);
     if (!s->file) { *status = 5; goto failed; }
-    if (fseek(s->file, 0, SEEK_END)) goto failed;
-    long size = ftell(s->file);
-    if (size < 78 || (size_t)size > GT_SOURCE_LIMIT) {
-        *status = size > 0 ? 4 : 1;
-        goto failed;
-    }
-    s->source_size = (size_t)size;
-    rewind(s->file);
+    int size_status = gt_mobi_source_size(s->file, &s->source_size);
+    if (size_status) { *status = size_status; goto failed; }
     s->m = mobi_init();
     if (!s->m || mobi_load_pdbheader(s->m, s->file) != MOBI_SUCCESS) goto failed;
     if ((strcmp(s->m->ph->type, "BOOK") && strcmp(s->m->ph->type, "TEXt")) ||

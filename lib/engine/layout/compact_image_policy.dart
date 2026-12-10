@@ -18,7 +18,7 @@ bool canCompactIllustration(MeasuredBlock image, DisplayTree? tree) {
       image.paperArtwork ||
       image.pageTop != null ||
       image.imageFit?.mode == 'none' ||
-      tree?.coverBlockId == image.blockId ||
+      tree?.fullPageImageId == image.blockId ||
       tree?.openingArtwork?.id == image.blockId ||
       tree?.portraits.containsKey(image.blockId) == true ||
       _detailImageLabel.hasMatch(image.alt ?? '')) {

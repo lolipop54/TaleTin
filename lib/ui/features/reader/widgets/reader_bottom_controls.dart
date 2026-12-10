@@ -141,7 +141,7 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
       // 当前位置对应的条目：用内容文本位置比（与目录索引同一口径）
       final current = tocEntryIndexAt(
         entries,
-        position: session.contentProgress,
+        position: session.tocContentProgress,
         chapterId: session.chapter.id,
         remembered: remembered,
       );
@@ -348,7 +348,7 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
     final progress = _dragProgress ?? session?.readingProgress ?? 0;
     // 章名查询与换章同一口径：拖动时用滑块值（它就是要落到的位置），
     // 其余用内容文本位置
-    final position = _dragProgress ?? session?.contentProgress ?? 0;
+    final position = _dragProgress ?? session?.tocContentProgress ?? 0;
     final titles = ref.watch(progressTitlesProvider(bookId));
     final entries = titles.value;
     final title = entries == null || entries.isEmpty

@@ -1,5 +1,7 @@
 import 'dart:convert';
+
 import '../../styles/chapter_styler.dart';
+
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -20,6 +22,12 @@ typedef PdfPagePreparation = (
   String,
   int,
 );
+
+/// 在文件工作线程写上一批索引时，PDFium 可以接着读下一批页。
+List<(Chapter, Map<String, List<int>>)> preparePdfImportBatch(
+  List<PdfPagePreparation> pages,
+) => [for (final page in pages) preparePdfPage(page)];
+
 (Chapter, Map<String, List<int>>) preparePdfPage(PdfPagePreparation input) {
   final (raw, width, height, rotation, originalFigures, workDir, i) = input;
   var figures = originalFigures;

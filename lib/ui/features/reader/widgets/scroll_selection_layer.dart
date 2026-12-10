@@ -110,9 +110,20 @@ class ScrollSelectionLayerState extends ConsumerState<ScrollSelectionLayer>
     final range = await backend.initialRange(point);
     if (!current() || range == null) return;
     final geometry = (await backend.measure([range])).first;
-    if (!current()) return;
-    // 初次长按只选当前屏幕看得到的那一段，两端手柄都能立即抓到。
-    final visible = geometry.rects.where((r) => r.top >= 0 && r.bottom <= context.size!.height - 44).toList();
+    if (!mounted || request != _startRequest || backend != widget.backend) {
+      return;
+    }
+    final size = context.size!;
+    final viewport = Offset.zero & size;
+    // 自研正文已有准确的字框，屏幕边缘露出的文字也可以起选。
+    final visible = backend.native
+        ? geometry.rects
+              .where((r) => r.top >= 0 && r.bottom <= size.height - 44)
+              .toList()
+        : geometry.rects
+              .where(viewport.overlaps)
+              .map(viewport.intersect)
+              .toList();
     if (visible.isEmpty) return;
     final start = geometry.start == null
       ? await backend.hit(Offset(visible.first.left + 0.5, visible.first.center.dy)) : range.start;
@@ -141,7 +152,10 @@ class ScrollSelectionLayerState extends ConsumerState<ScrollSelectionLayer>
           return true;
         }
       }
-      if (geometry.rects.any((r) => r.contains(point))) {
+      final hit = widget.backend.native
+          ? geometry.rects.any((r) => r.contains(point))
+          : readerHighlightHit(geometry.rects, point);
+      if (hit) {
         ref.read(readerProvider.notifier).startSelection(mark.start, mark.end!, fromMark: true);
         return true;
       }
@@ -198,9 +212,11 @@ class ScrollSelectionLayerState extends ConsumerState<ScrollSelectionLayer>
       Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.translucent,
         onLongPressStart: (event) => unawaited(begin(event.localPosition)),
         onTapUp: widget.backend.native ? null : (event) async {
+          final auto = ref.read(automaticReadingProvider(widget.bookId).notifier);
+          if (auto.consumePauseTap()) return;
           if (!await tap(event.localPosition) && mounted) {
             if (await widget.backend.contentTap?.call(event.localPosition) == true || !mounted) return;
-            ref.read(automaticReadingProvider(widget.bookId).notifier).centerTap();
+            auto.centerTap();
           }
         }, child: defaultTargetPlatform == TargetPlatform.windows && !widget.backend.native
             ? ReaderLinkCursor(isLink: _hasLinkAt, child: widget.child)

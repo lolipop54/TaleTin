@@ -39,6 +39,10 @@ const double kSelectionMenuGap = 20;
 /// 色板一行的高度
 const double kSelectionColorRowHeight = 44;
 
+/// 小幅放宽已有高亮的点击范围，绘制范围仍使用原矩形。
+bool readerHighlightHit(Iterable<Rect> rects, Offset point) =>
+    rects.any((rect) => rect.inflate(2).contains(point));
+
 class SelectionActions extends ConsumerStatefulWidget {
   const SelectionActions({
     super.key,

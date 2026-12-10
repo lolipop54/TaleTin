@@ -289,7 +289,7 @@ mixin _ReaderOriginalPosition on AsyncNotifier<ReaderSession> {
     try {
       return await ref
           .read(chapterContentRepositoryProvider)
-          .chapter(
+          .chapterForDisplay(
             bookId,
             chapter,
             textOnly: session.book.format == BookFormat.pdf && _mode.isOriginal,
@@ -329,7 +329,7 @@ mixin _ReaderOriginalPosition on AsyncNotifier<ReaderSession> {
           preparedContent ??
           await ref
               .read(chapterContentRepositoryProvider)
-              .chapter(
+              .chapterForDisplay(
                 bookId,
                 chapter,
                 textOnly:

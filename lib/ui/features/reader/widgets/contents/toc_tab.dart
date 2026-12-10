@@ -90,7 +90,7 @@ class _TocTabState extends ConsumerState<TocTab> {
         ? null
         : entries[tocEntryIndexAt(
             entries,
-            position: session.contentProgress,
+            position: session.tocContentProgress,
             chapterId: session.chapter.id,
           )];
     if (currentEntry != null &&

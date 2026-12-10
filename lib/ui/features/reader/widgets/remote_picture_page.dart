@@ -55,20 +55,19 @@ Widget pageWithRemotePictures(
                       size,
                       side,
                       edges: page.information?.bookEdges ?? false,
+                      margins: page.layout.options.settings.pageMargins,
                     )
                   : 0,
             ))
               Positioned.fromRect(
                 rect: slot.rect.shift(
-                  Offset(
-                    side * size.width +
-                        (size.width - page.layout.contentSize.width) / 2,
-                    (size.height -
-                            page.layout.contentSize.height +
-                            (page.information?.top ?? 0) -
-                            (page.information?.bottom ?? 0)) /
-                        2,
-                  ),
+                  Offset(side * size.width, 0) +
+                      page.layout.options.pageOrigin(
+                        size,
+                        top: page.information?.top ?? 0,
+                        bottom: page.information?.bottom ?? 0,
+                        side: spread ? side : null,
+                      ),
                 ),
                 child: RemotePictureView(
                   page.layout.bookId,

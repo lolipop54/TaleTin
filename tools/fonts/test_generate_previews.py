@@ -28,7 +28,11 @@ class FontPreviewMaintenanceTest(unittest.TestCase):
             def configure(names):
                 catalog.write_text("const families = {\n" + "".join(
                     f"'{family}': (name: '{name}', file: 'example.ttf', bold: null),\n"
-                    for family, name in names.items()) + "};\n", "utf-8")
+                    for family, name in names.items()) + "};\n"
+                    "// 'gt-preset-old': (name: '旧字体', file: 'old.ttf', bold: null),\n"
+                    "const variableWeightRanges = {\n"
+                    "  'gt-preset-one': (min: 200, max: 700),\n"
+                    "};\n", "utf-8")
                 fonts = [{"family": family, "fonts": [
                     {"asset": "assets/fonts/preset/example.ttf", "weight": weight}
                     for weight in ([400, 700] if family.endswith("two") else [400])

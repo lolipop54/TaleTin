@@ -5,6 +5,7 @@ import 'remote_picture_view.dart';
 
 import 'dart:io';
 
+import '../../../../domain/repositories/chapter_content_repository.dart';
 import '../../../../data/services/book_remote_pictures.dart';
 
 import 'dart:ui' as ui;
@@ -21,10 +22,12 @@ import 'reader_performance.dart';
 import '../../../../engine/layout/book_background.dart';
 import '../../../../engine/layout/book_image_fit.dart';
 import '../../../../engine/layout/layout_options.dart';
+import '../../../core/theme/paper_bar_colors.dart';
 import '../../../core/theme/reading_theme.dart';
 import 'book_colors.dart';
 import 'background_image_color.dart';
 import 'book_box_paint.dart';
+import 'book_paper.dart' show paintReadingBackground;
 import 'book_svg_picture.dart';
 import 'book_raster_size.dart';
 
@@ -34,6 +37,7 @@ class ScrollResources extends ChangeNotifier {
     this.resolve, {
     this.bookId,
     this.pictures,
+    this.pdfScan,
     this.contentVersion,
     this.formulaColor,
     this.readingTheme,
@@ -46,11 +50,13 @@ class ScrollResources extends ChangeNotifier {
   final ValueChanged<ScrollChapter>? onBackdropChanged;
   final ReadingTheme Function()? readingTheme;
   final _backdrops = Expando<Map<int, Color>>();
+  final _chapterBars = PaperBarCache();
   int _backdropRevision = 0;
   int get backdropRevision => _backdropRevision;
   final Color Function()? formulaColor;
   final String Function(String) resolve;
   final String? bookId;
+  final PdfScanResolver? pdfScan;
   final BookRemotePictures Function()? pictures;
   File? cachedPicture(String key) => pictures?.call().cachedFile(key);
   final int Function()? contentVersion;
@@ -75,6 +81,21 @@ class ScrollResources extends ChangeNotifier {
   ui.Image? backgroundImage(String path) => backgroundInfo(path)?.image;
   ImageInfo? backgroundInfo(String path) =>
       _visible(path)?.background ?? _visible(path)?.image;
+
+  PaperBarColors? paperBarsOf(
+    ScrollChapter chapter,
+    ReadingTheme theme,
+    Size paper,
+  ) {
+    final box = chapter.paperBox;
+    if (box == null) return null;
+    if (box.backgroundImage != null) {
+      return _chapterBars.ready((box, theme, paper));
+    }
+    final color = adaptSurface(box.background ?? theme.background, theme.background);
+    return (top: color, bottom: color);
+  }
+
   Color backdropOf(
     ScrollChapter chapter,
     LayoutOptions options,
@@ -221,11 +242,9 @@ class ScrollResources extends ChangeNotifier {
     final options = chapter.options;
     final paper = Size(
       options?.paperWidth ?? geometry.width,
-      paperSize?.call().height ?? viewport,
+      options?.scrollPaperHeight ?? paperSize?.call().height ?? viewport,
     );
-    final root = options == null
-        ? null
-        : chapterBackground(chapter.content, options)?.backgroundImage;
+    final root = chapter.paperBox?.backgroundImage;
     final keys = paths.map(_key).toList();
     for (final path in paths) {
       // 新窗口准备和旧窗口滚动会重叠，等待中的图片不能被旧窗口释放。
@@ -271,10 +290,21 @@ class ScrollResources extends ChangeNotifier {
     }
     try {
       await Future.wait(jobs);
-      final options = chapter.options;
       final theme = readingTheme?.call() ?? ReadingTheme.paper;
       final key = theme.background.toARGB32();
       final box = chapter.paperBox;
+      var appearanceChanged = false;
+      if (!_disposed && box?.backgroundImage != null && !paper.isEmpty) {
+        final barKey = (box!, theme, paper);
+        if (_chapterBars.ready(barKey) == null) {
+          final rect = Offset.zero & paper;
+          await _chapterBars.prepare(barKey, rect, (canvas) {
+            paintReadingBackground(canvas, paper, theme.background, theme.texture?.image);
+            paintBookBoxRect(canvas, rect, box, theme, images: backgroundInfo);
+          });
+          appearanceChanged = true;
+        }
+      }
       if (!_disposed &&
           box?.backgroundImage != null &&
           _backdrops[chapter]?[key] == null) {
@@ -288,9 +318,10 @@ class ScrollResources extends ChangeNotifier {
         if (!_disposed && _backdrops[chapter]?[key] != tone) {
           (_backdrops[chapter] ??= {})[key] = tone;
           _backdropRevision++;
-          onBackdropChanged?.call(chapter);
+          appearanceChanged = true;
         }
       }
+      if (!_disposed && appearanceChanged) onBackdropChanged?.call(chapter);
     } finally {
       for (final path in keys) {
         if (_pins[path] == 1) {
@@ -332,7 +363,9 @@ class ScrollResources extends ChangeNotifier {
         final done = Completer<ImageInfo?>();
         final provider = remote
             ? cachedPictureProvider(file, rasterSize)
-            : bookRasterProvider(file, rasterSize, cover: cover);
+            : bookRasterProvider(
+                file, rasterSize, cover: cover, pdfScan: pdfScan?.call(path),
+              );
         final stream = provider.resolve(ImageConfiguration.empty);
         late final ImageStreamListener listener;
         listener = ImageStreamListener(
@@ -484,6 +517,7 @@ class ScrollResources extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _chapterBars.dispose();
     for (final image in _held.values) {
       image.dispose();
     }

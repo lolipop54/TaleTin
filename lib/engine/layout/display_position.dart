@@ -61,6 +61,7 @@ abstract final class DisplayPosition {
     StyleTable? styles,
   }) {
     final source = tree?.source;
+    if (tree?.fullPageImageId != null && source == null) return null;
     final owner = index == null ? null : source?.ownerOfBlock(index);
     // 一个绝对定位 div 可以包含书名、作者等多块正文；只在首块应用
     // 组的纵向起点，后续块沿用正常流。不能因为 div 不只一块就丢掉 top。

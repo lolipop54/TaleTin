@@ -1,6 +1,6 @@
 /// 章节正文与资源的读取契约（纯 Dart，不引用 Flutter / drift）。
 ///
-/// 路径基准见 `docs/EPUB引擎与直接阅读260921-261013/EPUB渲染引擎实现计划.md` 4.5 节：
+/// 路径规则如下。
 /// - 章节正文：`Chapter.contentPath` 相对**书籍目录** → `library/<bookId>/content/<版本>/<章>.json`
 /// - 正文图片：`ContentBlock.resourcePath` 相对 **content/<版本>/** → `library/<bookId>/content/<版本>/res/...`
 /// - 目录：`library/<bookId>/content/<版本>/manifest.json` 的嵌套 `toc`
@@ -21,6 +21,8 @@ typedef TocLocations = ({
 });
 
 typedef SpreadChapterStart = ({String blockId, int textOffset});
+typedef PdfScanLoader = Future<(int, int, Uint8List)> Function(int width);
+typedef PdfScanResolver = PdfScanLoader? Function(String resource);
 
 /// 正文读取失败。
 ///
@@ -70,6 +72,19 @@ abstract class ChapterContentRepository {
     bool textOnly = false,
   });
 
+  /// 阅读用的扫描图片等画布知道像素宽度才生成；文件型调用仍可取完整大小的图片。
+  Future<ChapterContent> chapterForDisplay(
+    String bookId,
+    Chapter page, {
+    bool textOnly = false,
+  }) => chapter(bookId, page, textOnly: textOnly);
+
+  /// 双页判断图文页的实际分页时，只需取得完整文字和图片尺寸。
+  Future<ChapterContent> chapterForSpreadProbe(String bookId, Chapter page) =>
+      chapterForDisplay(bookId, page);
+
+  PdfScanLoader? pdfScanLoader(String bookId, int version, String path) => null;
+
   /// 有磁盘缓存的仓库核验来源后优先读图，其他仓库沿用按页渲染。
   Future<Uint8List> pdfThumbnail(
     String bookId,
@@ -80,6 +95,16 @@ abstract class ChapterContentRepository {
     await chapter(bookId, page, textOnly: true);
     return render();
   }
+
+  /// 原页滚动偏移使用导入时的高宽比；仅滚动模式需要整书的这张小表。
+  Future<List<double>?> pdfPageRatios(
+    String bookId,
+    List<Chapter> chapters,
+  ) async => null;
+
+  /// 每一个已确认的整页扫描图占一个阅读页。混排页继续按当前版式排版。
+  Future<Set<int>> pdfScanPages(String bookId, List<Chapter> chapters) async =>
+      const {};
 
   /// 简化分页需要正文的精确排版摘要。文件仓库可复用写缓存的字节。
   Future<ChapterContent> chapterForProgressLayout(

@@ -393,6 +393,14 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
     }
 
     if (session.book.format == BookFormat.pdf &&
+        (ref.read(readerSessionProvider(bookId).notifier).layoutMode !=
+                settings.settings.layoutMode ||
+            session.scrolling !=
+                (settings.settings.pageTurnEffect == PageTurnEffect.scroll))) {
+      // 旧页的截图由 ReaderDisplayTransition 保留，目标会话发布后才挂载新显示器。
+      return const SizedBox.expand();
+    }
+    if (session.book.format == BookFormat.pdf &&
         settings.settings.layoutMode.isOriginal) {
       return PdfReaderArea(
         key: _pdfKey,

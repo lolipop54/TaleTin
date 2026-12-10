@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../../../core/diagnostics/app_errors.dart';
+import '../../../core/errors/listening_voice_failure.dart';
 import '../../../domain/models/tts_settings.dart';
 import '../../../domain/models/tts_state.dart';
 import '../../../domain/repositories/tts_settings_repository.dart';
@@ -25,13 +27,49 @@ class ListeningSettings {
     String? enginePackage, {
     bool Function()? canRestore,
   }) async {
+    Object? detectionError;
+    StackTrace? detectionStack;
     try {
-      final init = await engine.initialize(enginePackage: enginePackage);
-      if (!init.ok) throw StateError(init.message ?? '引擎不可用');
-      return await engine.listVoices();
+      final requested = TtsSettings(enginePackage: enginePackage);
+      final result = await _readVoices(requested);
+      // 音色页允许选择非中文音色。所有选项都不可用时，保留本次检测的现场。
+      if (!result.voices.any((v) => v.isInstalled && !v.requiresNetwork)) {
+        AppErrors.report(
+          ListeningVoiceFailure(
+            '该引擎没有可选的离线音色',
+            stage: 'detectVoices',
+            requested: requested,
+            enginePackage: result.enginePackage,
+            voices: result.voices,
+          ),
+          StackTrace.current,
+          operation: '检测听书音色',
+          notify: false,
+        );
+      }
+      return result.voices;
+    } catch (error, stack) {
+      detectionError = error;
+      detectionStack = stack;
+      rethrow;
     } finally {
       // 已切到另一个检测时，旧任务不能再连接原引擎，拖住最新选择。
-      if (voice != null && (canRestore?.call() ?? true)) await apply(value);
+      if (voice != null && (canRestore?.call() ?? true)) {
+        try {
+          await apply(value);
+        } catch (error) {
+          // 恢复失败会取代正在抛出的检测异常，两者都要能从日志中找到。
+          if (detectionError != null) {
+            AppErrors.report(
+              detectionError,
+              detectionStack!,
+              operation: '检测听书音色失败',
+              notify: false,
+            );
+          }
+          rethrow;
+        }
+      }
     }
   }
 
@@ -64,11 +102,9 @@ class ListeningSettings {
     required bool Function() canSpeak,
   }) async {
     validatePreview(selected);
-    final init = await engine.initialize(enginePackage: selected.enginePackage);
-    if (!init.ok ||
-        !await engine.setVoice(selected.voiceId, locale: selected.locale)) {
-      throw StateError('音色不可用');
-    }
+    final requested = TtsSettings.selected(selected, value.speed);
+    final enginePackage = await _initialize(requested);
+    await _setVoice(selected, requested, enginePackage);
     await engine.setRate(value.speed);
     await audioFocus?.acquire();
     if (canSpeak()) await engine.speak(id, '这是离线听书试听，请确认声音是否清晰。');
@@ -104,13 +140,20 @@ class ListeningSettings {
       await repository?.save(next);
       value = next;
       voice = actual;
-    } catch (error) {
+    } catch (error, stack) {
       // 平台切换与落库任一步失败，回滚引擎；旧偏好仅在全部成功后替换。
       if (voice != null) {
         try {
           voice = await apply(previous);
-        } catch (rollback) {
+        } catch (rollback, rollbackStack) {
           voice = null;
+          AppErrors.report(error, stack, operation: '更改听书音色失败', notify: false);
+          AppErrors.report(
+            rollback,
+            rollbackStack,
+            operation: '恢复听书音色失败',
+            notify: false,
+          );
           throw StateError('设置失败：$error；原音色恢复失败：$rollback');
         }
       }
@@ -118,36 +161,106 @@ class ListeningSettings {
     }
   }
 
+  Future<String> _initialize(TtsSettings requested) async {
+    final TtsInitOutcome init;
+    try {
+      init = await engine.initialize(enginePackage: requested.enginePackage);
+    } catch (error, stack) {
+      Error.throwWithStackTrace(
+        ListeningVoiceFailure(
+          '语音引擎初始化失败',
+          stage: 'initialize',
+          requested: requested,
+          cause: error,
+        ),
+        stack,
+      );
+    }
+    if (!init.ok) {
+      throw ListeningVoiceFailure(
+        init.message ?? '语音引擎初始化失败',
+        stage: 'initialize',
+        requested: requested,
+      );
+    }
+    return init.enginePackage;
+  }
+
+  Future<({String enginePackage, List<OfflineVoice> voices})> _readVoices(
+    TtsSettings requested,
+  ) async {
+    final enginePackage = await _initialize(requested);
+    try {
+      return (enginePackage: enginePackage, voices: await engine.listVoices());
+    } catch (error, stack) {
+      Error.throwWithStackTrace(
+        ListeningVoiceFailure(
+          '读取音色列表失败，请重新检测或切换语音引擎',
+          stage: 'listVoices',
+          requested: requested,
+          enginePackage: enginePackage,
+          cause: error,
+        ),
+        stack,
+      );
+    }
+  }
+
   Future<OfflineVoice> apply(TtsSettings requested) async {
-    final init = await engine.initialize(
-      enginePackage: requested.enginePackage,
-    );
-    if (!init.ok) throw StateError(init.message ?? '语音引擎初始化失败');
-    voices = List.unmodifiable(await engine.listVoices());
+    voices = const [];
+    final result = await _readVoices(requested);
+    voices = List.unmodifiable(result.voices);
     final selected = voices
         .where(
           (v) =>
               !v.requiresNetwork &&
               v.isInstalled &&
               (requested.voiceId == null
-                  ? v.locale.toLowerCase().startsWith('zh')
-                  : v.voiceId == requested.voiceId &&
-                        v.enginePackage == requested.enginePackage &&
-                        v.locale == requested.locale),
+                  ? v.isChinese
+                  : requested.matchesVoice(v)),
         )
         .firstOrNull;
     if (selected == null) {
-      throw StateError(
+      throw ListeningVoiceFailure(
         requested.voiceId == null
             ? '没有已安装的离线中文音色，请在系统语音设置安装后重新检测'
             : '已保存的离线音色不可用，请重新选择或安装语音数据',
+        stage: 'selectVoice',
+        requested: requested,
+        enginePackage: result.enginePackage,
+        voices: voices,
       );
     }
-    if (!await engine.setVoice(selected.voiceId, locale: selected.locale)) {
-      throw StateError('音色不可用');
-    }
+    await _setVoice(selected, requested, result.enginePackage, listed: voices);
     await engine.setRate(requested.speed);
     return selected;
+  }
+
+  Future<void> _setVoice(
+    OfflineVoice selected,
+    TtsSettings requested,
+    String enginePackage, {
+    List<OfflineVoice>? listed,
+  }) async {
+    ListeningVoiceFailure rejected([Object? cause]) => ListeningVoiceFailure(
+      '语音引擎未能设置所选音色，请重新选择或安装语音数据',
+      stage: 'setVoice',
+      requested: requested,
+      enginePackage: enginePackage,
+      voices: listed,
+      rejected: selected,
+      cause: cause,
+    );
+    final bool accepted;
+    try {
+      accepted = await engine.setVoice(
+        selected.voiceId,
+        locale: selected.locale,
+      );
+    } catch (error, stack) {
+      Error.throwWithStackTrace(rejected(error), stack);
+    }
+    if (!accepted) throw rejected();
   }
 }
 

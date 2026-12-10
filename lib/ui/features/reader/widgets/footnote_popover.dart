@@ -92,6 +92,7 @@ Future<bool> openReaderLink(
           .goToChapterFromToc(
             chapters[ordinal].id,
             anchorId: fragment.isEmpty ? null : fragment,
+            exactLink: true,
           );
       ReaderLinkInk.forBook(bookId).visit(link);
       return true;
@@ -166,7 +167,11 @@ Future<bool> openReaderLink(
       // 点的是注释里的“返回正文”链接：按普通书内跳转回原位置，并保留返回原进度
       await ref
           .read(readerSessionProvider(bookId).notifier)
-          .goToChapterFromToc(chapters[ordinal].id, anchorId: fragment);
+          .goToChapterFromToc(
+            chapters[ordinal].id,
+            anchorId: fragment,
+            exactLink: true,
+          );
       ReaderLinkInk.forBook(bookId).visit(link);
       return true;
     }
@@ -199,7 +204,11 @@ Future<bool> openReaderLink(
       onJump: () {
         ref
             .read(readerSessionProvider(bookId).notifier)
-            .goToChapterFromToc(chapters[ordinal].id, anchorId: fragment);
+            .goToChapterFromToc(
+              chapters[ordinal].id,
+              anchorId: fragment,
+              exactLink: true,
+            );
       },
     );
     return true;

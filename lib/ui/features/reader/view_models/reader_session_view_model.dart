@@ -37,7 +37,7 @@ export 'reader_session_state.dart';
 
 import '../../../../app/di/app_providers.dart';
 import '../../../../core/diagnostics/reader_work_trace.dart';
-import '../../../../core/diagnostics/pdf_opening_diagnostics.dart';
+import '../../../../core/diagnostics/book_opening_diagnostics.dart';
 import '../../../../core/diagnostics/bookmark_trace.dart';
 import '../../../../app/di/source_book_providers.dart';
 import '../../../../app/di/app_font_providers.dart';
@@ -64,6 +64,7 @@ import '../../../../engine/parsers/epub/publication_section_store.dart';
 import '../../../../engine/parsers/epub/toc_progress_entries.dart';
 
 part 'reader_layout_coordinator.dart';
+part 'reader_opening_position.dart';
 part 'reader_indexed_txt_layout.dart';
 part 'reader_original_position.dart';
 part 'reader_pdf_position.dart';
@@ -315,59 +316,11 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
     // 打开即读：封面页、版权页这类没有正文的章节不占用首屏。
     // 这里只看章节索引里的字数（设计文档 6.3：书架与定位不读章节文件）。
     final start = chapters.indexWhere((c) => c.textLength > 0);
-    var chapterIndex = start < 0 ? 0 : start;
-    // 上次读到哪里就从哪里继续（设计文档 7.1 reading_positions）
-    final stored = await ref
-        .read(readingPositionRepositoryProvider)
-        .load(bookId);
-    final saved =
-        await ref.read(prepareListeningReaderProvider)(bookId) ?? stored;
-    final locator = saved?.locator == null
-        ? null
-        : await ref
-              .read(sourcePositionResolverProvider)
-              .resolve(saved!.locator, chapters);
-    if (locator != null && locator.contentVersion == book.contentVersion) {
-      final index = chapters.indexWhere((c) => c.id == locator.chapterId);
-      if (index >= 0) {
-        chapterIndex = index;
-        _pendingAnchor = locator;
-        final relocated =
-            saved!.locator.needsRelocation ||
-            saved.locator.contentVersion != locator.contentVersion;
-        // 只有原文未变的旧视觉记录保留其旧比例。来源更新后已经找到新坐标，
-        // 首次确认显示应保存这个新版本，不能再次写回更新前的 Locator 和比例。
-        if (saved.source == ReadingPositionSource.visual && !relocated) {
-          _visualRestore = saved;
-        }
-        if (relocated || saved.progressBasis == ReadingProgressBasis.content) {
-          _originalExact = locator;
-          _pendingOriginalFraction = 0;
-        }
-        if (saved.source == ReadingPositionSource.listening && !relocated) {
-          _listeningRestore = saved;
-          _originalExact = locator;
-          _pendingOriginalFraction = 0;
-        }
-        // 未改变原文的旧视觉记录仍用存下来的**进度**恢复：它是上次的页比例。
-        // 新内容口径或重新定位成功的记录走上面的精确坐标，不混用两种比例。
-        // （页 / 页数），乘页数正好回到原来那一页。若由 Locator 现算，算出来的
-        // 是字数比例——图片占版面不计字，比例偏小，落点会退到前一页；而落点
-        // 页首又会被存成新位置，于是反复打开一次比一次往回退（用户反馈）。
-        final landed =
-            saved.source == ReadingPositionSource.listening ||
-                relocated ||
-                saved.progressBasis == ReadingProgressBasis.content
-            ? null
-            : ReaderSession.chapterFractionOf(
-                saved.progress,
-                chapters,
-                book,
-                index,
-              );
-        if (landed != null) _pendingOriginalFraction = landed;
-      }
-    }
+    var chapterIndex = await BookOpeningDiagnostics.measure(
+      bookId,
+      'reader.restore_progress',
+      () => _restoreOpeningProgress(book, chapters, start < 0 ? 0 : start),
+    );
     final opening = ref.read(annotationOpeningProvider.notifier).take(bookId);
     if (opening != null) {
       chapterIndex = chapters.indexWhere(
@@ -382,34 +335,41 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
     }
     // 只读当前章正文；整书按需读取，不整本进内存
     final currentChapter = chapters[chapterIndex];
-    if (book.format == BookFormat.pdf) {
-      PdfOpeningDiagnostics.readingPage(
-        bookId,
-        page: chapterIndex + 1,
-        pageCount: chapters.length,
-        mode: _mode.isOriginal ? 'pdf' : 'ebook',
-        scrolling: scrolling,
-      );
-    }
-    final sections = !_mode.isOriginal
-        ? await contents.chapterSectionsForLayout(
-            bookId,
-            currentChapter,
-            book.format,
-          )
-        : null;
-    final first = sections != null
-        ? null
-        : await traceTurnStep(
-            'load current-content',
-            () => book.format == BookFormat.txt && !scrolling
-                ? contents.chapterForProgressLayout(bookId, currentChapter)
-                : contents.chapter(
-                    bookId,
-                    currentChapter,
-                    textOnly: book.format == BookFormat.pdf && _mode.isOriginal,
-                  ),
-          );
+    BookOpeningDiagnostics.readingLocation(
+      bookId,
+      ordinal: chapterIndex + 1,
+      count: chapters.length,
+      mode: book.format == BookFormat.pdf
+          ? (_mode.isOriginal ? 'pdf' : 'ebook')
+          : _mode.name,
+      scrolling: scrolling,
+    );
+    final first = await BookOpeningDiagnostics.measure(
+      bookId,
+      'reader.load_first_content',
+      () async {
+        final sections = !_mode.isOriginal
+            ? await contents.chapterSectionsForLayout(
+                bookId,
+                currentChapter,
+                book.format,
+              )
+            : null;
+        return sections != null
+            ? null
+            : await traceTurnStep(
+                'load current-content',
+                () => book.format == BookFormat.txt && !scrolling
+                    ? contents.chapterForProgressLayout(bookId, currentChapter)
+                    : contents.chapterForDisplay(
+                        bookId,
+                        currentChapter,
+                        textOnly:
+                            book.format == BookFormat.pdf && _mode.isOriginal,
+                      ),
+              );
+      },
+    );
     // 目录跳转保存的是标题锚点；该标题可能在页中部。续读只按页比例上报
     // 会把标题前的上一章页首存回去，导致“下一章”的章名又倒退。
     final anchor = _pendingAnchor;

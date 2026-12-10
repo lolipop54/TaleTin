@@ -51,7 +51,7 @@ class DisplayTree {
     this.galleryCaptions = const {},
     this.portraits = const {},
     this.openingArtwork,
-    this.coverBlockId,
+    this.fullPageImageId,
   });
 
   final DisplaySourceIndex? source;
@@ -90,7 +90,7 @@ class DisplayTree {
   final Map<int, List<DisplayNode>> inlineLayoutCandidates;
   final Map<String, PortraitEntry> portraits;
   final ({String id, int edges})? openingArtwork;
-  final String? coverBlockId;
+  final String? fullPageImageId;
   final Map<String, ContentBlock> galleryCaptions;
   final Map<int, Set<int>> boundaries;
   final Map<int, int> leadingBreaks;
@@ -145,11 +145,18 @@ class DisplayTree {
     final indexById = <String, int>{
       for (var i = 0; i < content.blocks.length; i++) content.blocks[i].id: i,
     };
+    final fixedImage = content.isFixedImagePage
+        ? content.blocks.singleOrNull
+        : null;
+    final fitFixedImage = fixedImage?.kind == BlockKind.image &&
+        (fixedImage?.resourceWidth ?? 0) > 0 &&
+        (fixedImage?.resourceHeight ?? 0) > 0;
     if (source == null) {
       return DisplayTree(
         source: null,
         chains: List.generate(content.blocks.length, (_) => const []),
         blockIndexById: indexById,
+        fullPageImageId: fitFixedImage ? fixedImage!.id : null,
       );
     }
     final table = ChapterStyler.layoutTableOf(content);
@@ -183,6 +190,16 @@ class DisplayTree {
         if (source.ownerOfBlock(index) case final owner?)
           if (hiddenElements.contains(owner.id)) index,
     };
+    // 图就是整张纸。书内用来定位图片的固定像素画布不参与阅读器的
+    // 分页、滚动或装饰图定位；隐藏图片仍遵循已生效的书内样式。
+    if (fitFixedImage && hiddenBlocks.isEmpty) {
+      return DisplayTree(
+        source: null,
+        chains: const [[]],
+        blockIndexById: indexById,
+        fullPageImageId: fixedImage!.id,
+      );
+    }
     final hiddenText = <int, List<(int, int)>>{};
     final hiddenBreaks = <int, Set<int>>{};
     final visibleBreaks = <int, Set<int>>{};
@@ -471,7 +488,7 @@ class DisplayTree {
     return DisplayTree(
       source: source,
       frameLabels: frameLabels,
-      coverBlockId: standaloneCover(content, hiddenBlocks),
+      fullPageImageId: standaloneCover(content, hiddenBlocks),
       leadingBreaks: leadingBreaks,
       blankLines: blankLines,
       pageBreaks: pageBreaks,

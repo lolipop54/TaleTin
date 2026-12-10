@@ -178,27 +178,34 @@ class _PageAreaState extends ConsumerState<_PageArea> {
         final keyboard = MediaQuery.viewInsetsOf(context).bottom;
         if (keyboard == 0) _stableHeight = constraints.maxHeight;
         final layoutHeight = _stableHeight ?? constraints.maxHeight;
+        final margins = settings.pageMargins.single;
         final contentSize = Size(
           math.max(
             0,
             width -
-                (settings.horizontalPadding +
-                        (settings.bookEdges ? bookEdgeWidth : 0)) *
-                    2,
+                margins.left -
+                margins.right -
+                (settings.bookEdges ? 2 * bookEdgeWidth : 0),
           ),
           math.max(
             0,
             layoutHeight -
                 info.top -
                 info.bottom -
-                ReadingLimits.verticalPadding * 2,
+                margins.top -
+                margins.bottom,
           ),
         );
         final paper = readingPaperBounds(
           constraints.biggest,
           edges: settings.bookEdges,
         );
-        final leftInset = (constraints.maxWidth - contentSize.width) / 2;
+        final leftInset =
+            (constraints.maxWidth -
+                contentSize.width +
+                margins.left -
+                margins.right) /
+            2;
         final options = LayoutOptions(
           cssDark: widget.settings.theme.isNight,
           pageInk: (
@@ -207,9 +214,9 @@ class _PageAreaState extends ConsumerState<_PageArea> {
           ),
           settings: settings,
           contentSize: contentSize,
-          paperBottomInset: info.bottom + ReadingLimits.verticalPadding,
-          paperInset: Offset(leftInset, info.top + ReadingLimits.verticalPadding),
-          paperRightInset: settings.bookEdges
+          paperBottomInset: info.bottom + margins.bottom,
+          paperInset: Offset(leftInset, info.top + margins.top),
+          paperRightInset: settings.bookEdges || margins.left != margins.right
               ? paper.right - leftInset - contentSize.width
               : null,
           textScaler: MediaQuery.textScalerOf(context),
@@ -233,7 +240,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                     _startingSelection = _onLongPress(
                       details.localPosition,
                       constraints,
-                      options.contentSize,
+                      session.layout?.contentSize ?? options.contentSize,
                       viewportContext: context,
                     );
                   },
@@ -247,7 +254,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                     _onLongPress(
                       details.localPosition,
                       constraints,
-                      options.contentSize,
+                      session.layout?.contentSize ?? options.contentSize,
                       viewportContext: context,
                       extend: true,
                     );
@@ -297,13 +304,10 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                       state: widget.state,
                       layout: session.layout!,
                       pageIndex: session.pageIndex,
-                      origin: Offset(
-                        (constraints.maxWidth - options.contentSize.width) / 2,
-                        (constraints.maxHeight -
-                                options.contentSize.height +
-                                info.top -
-                                info.bottom) /
-                            2,
+                      origin: session.layout!.options.pageOrigin(
+                        Size(constraints.maxWidth, layoutHeight),
+                        top: info.top,
+                        bottom: info.bottom,
                       ),
                       theme: widget.settings.theme,
                     ),
@@ -329,13 +333,10 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                               session.chapters,
                             ),
                           ),
-                      origin: Offset(
-                        (constraints.maxWidth - options.contentSize.width) / 2,
-                        (constraints.maxHeight -
-                                options.contentSize.height +
-                                info.top -
-                                info.bottom) /
-                            2,
+                      origin: session.layout!.options.pageOrigin(
+                        Size(constraints.maxWidth, layoutHeight),
+                        top: info.top,
+                        bottom: info.bottom,
                       ),
                       pageSize: Size(constraints.maxWidth, layoutHeight),
                     ),

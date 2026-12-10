@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import '../../core/diagnostics/reader_work_trace.dart';
+import '../../core/diagnostics/app_errors.dart';
 import '../../core/io/publication_cache_path.dart';
 
 import '../../domain/models/book_document.dart';
@@ -78,7 +79,49 @@ class FileChapterContentRepository implements ChapterContentRepository {
   final _storageModes = <String, Future<bool>>{};
   final _pdfBooks = <String>{};
   final _pdfReaders = <String, Future<PdfFile>>{};
+  Future<PdfFile> acquirePdf(String bookId) =>
+      _read(bookId, () async => (await _pdfFile(bookId)).retain());
+
   final _pdfClosings = <Future<void>>{};
+  final _scanResources = <(String, int, String), Chapter>{};
+  int _scanWrites = 0;
+
+  @override
+  Future<ChapterContent> chapterForDisplay(
+    String bookId,
+    Chapter page, {
+    bool textOnly = false,
+  }) {
+    if (textOnly || page.textLength != 1 || page.href != 'pdf:${page.ordinal}') {
+      return chapter(bookId, page, textOnly: textOnly);
+    }
+    return _read(bookId, () => _scanForDisplay(bookId, page));
+  }
+
+  @override
+  PdfScanLoader? pdfScanLoader(String bookId, int version, String path) {
+    final page = _scanResources[(bookId, version, path)];
+    if (page == null) return null;
+    return (width) => _read(bookId, () => _scanPixels(bookId, page, width));
+  }
+
+  @override
+  Future<List<double>?> pdfPageRatios(String bookId, List<Chapter> chapters) =>
+      _read(bookId, () async {
+        if (!await _indexed(bookId, chapters.first)) return null;
+        return await (await _contentWorker()).pdf('ratios', (bookId, chapters))
+            as List<double>?;
+      });
+
+  @override
+  Future<Set<int>> pdfScanPages(String bookId, List<Chapter> chapters) =>
+      _scanOrdinals(bookId, chapters);
+
+  @override
+  Future<ChapterContent> chapterForSpreadProbe(String bookId, Chapter chapter) =>
+      chapter.href == 'pdf:${chapter.ordinal}'
+          ? _read(bookId, () => _pdfLayoutChapter(bookId, chapter))
+          : chapterForDisplay(bookId, chapter);
 
   @override
   Future<void> retainReadingChapters(
@@ -548,7 +591,7 @@ class FileChapterContentRepository implements ChapterContentRepository {
         p.dirname(chapterAbsolutePath(bookId, chapter)),
       );
       content = withPublicationSpreadChapters(
-        content,
+        manifest?.fixedLayout == true ? withFixedImagePage(content) : content,
         manifest?.spreadTitles[chapter.id] ?? const [],
         continuation:
             isKindleContinuation(href) &&
@@ -650,28 +693,6 @@ class FileChapterContentRepository implements ChapterContentRepository {
     return reading;
   });
 
-  Future<Map<String, List<TxtTocSection>>> _loadTxtTocSections(
-    String bookId,
-    String directory,
-    List<Chapter> chapters,
-  ) async {
-    final index = (await _manifest(directory))?.sourceIndex;
-    if (index?.format == 'txt') {
-      return (await _contentWorker()).txtTocSections(
-        bookId,
-        directory,
-        index!,
-        chapters,
-      );
-    }
-    return {
-      for (final chapter in chapters)
-        chapter.id: TxtChapterSections.tocOf(
-          await _readChapterFile(bookId, chapter, textOnly: true),
-        ),
-    };
-  }
-
   @override
   Future<TocLocations?> tocLocations(String bookId, int contentVersion) async {
     await toc(bookId, contentVersion);
@@ -691,6 +712,7 @@ class FileChapterContentRepository implements ChapterContentRepository {
 
   @override
   void invalidate([String? bookId]) {
+    _scanResources.removeWhere((key, _) => bookId == null || key.$1 == bookId);
     _legacySvgPaths.removeWhere(
       (key, _) => bookId == null || key.startsWith('$bookId/'),
     );

@@ -2,9 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
-import '../../../../engine/layout/book_background.dart';
 import '../../../../engine/layout/chapter_paginator.dart';
 import '../../../../engine/layout/scroll_chapter.dart';
+import '../../../core/theme/paper_bar_colors.dart';
 import '../../../core/theme/reading_theme.dart';
 import '../view_models/scroll_window.dart';
 import 'book_box_paint.dart';
@@ -60,64 +60,90 @@ Map<int, Rect> scrollBackgroundAreas(ScrollChapter chapter, ScrollCell cell) {
 
 /// html/body 的背景传播到整张纸面；滚动时跟随它所属的章节，跨章不串图。
 class ScrollCssBackgroundPainter extends CustomPainter {
-  ScrollCssBackgroundPainter(
-    this.window,
-    this.resources,
-    this.theme,
-    this.contentTop,
-  ) : super(repaint: Listenable.merge([window.controller, resources]));
+  ScrollCssBackgroundPainter(this.window, this.resources, this.theme)
+    : super(repaint: Listenable.merge([window.controller, resources]));
   final ScrollWindow window;
   final ScrollResources resources;
   final ReadingTheme theme;
-  final double contentTop;
-  @override
-  void paint(Canvas canvas, Size size) {
+
+  Iterable<(ScrollChapter, Rect)> _visibleChapters(Rect paper) sync* {
     final options = window.options;
     if (options == null || window.entries.isEmpty) return;
-    final paper = readingPaperBounds(size, edges: options.settings.bookEdges);
     final offset = window.controller.hasClients
         ? window.controller.offset
         : 0.0;
     var before = 0.0;
-    for (var i = 0; i < window.entries.length; i++) {
-      final chapter = window.entries[i].layout;
-      final after = before + chapter.height;
-      final chapterArea = Rect.fromLTWH(
-        paper.left,
-        contentTop + before - offset,
-        paper.width,
-        chapter.height,
-      );
-      final viewport = Rect.fromLTWH(
-        paper.left,
-        contentTop,
-        paper.width,
-        options.contentHeight,
-      );
-      final visible = chapterArea.intersect(viewport);
-      if (!visible.isEmpty) {
-        final box = chapter.paperBox ?? chapterBackground(chapter.content, options);
-        if (box != null) {
-          final style = box.backgroundImage?.style;
-          final fixed = style?.attachment == 'fixed';
-          final area = scrollPaperArea(
-            chapterArea,
-            viewport,
-            fixed: fixed,
-            imageHeight: chapter.paperImageHeight,
-          );
-          paintBookBoxRect(
-            canvas,
-            visible,
-            box,
-            theme,
-            images: resources.backgroundInfo,
-            backgroundArea: area,
-          );
-        }
+    var seamInset = 0.0;
+    final entries = window.entries;
+    for (var i = 0; i < entries.length;) {
+      final entry = entries[i++];
+      var after = before + entry.layout.height;
+      // 长章拆开准备时仍共用同一张章底图，交界只在真实章首出现。
+      while (i < entries.length && entries[i].index == entry.index) {
+        after += entries[i++].layout.height;
       }
+      final top = entry.chapterStart
+          ? paper.top + before - offset + seamInset
+          : math.min(paper.top + before - offset, paper.top);
+      if (top >= paper.bottom) break;
+      final tail = entries[i - 1];
+      // 上一章用主题纸时也可能紧接有底图的一章。页眉较高时，
+      // 让接缝至少落到上一章最后一个字下面。
+      seamInset = entry.layout.paperBox == null
+          ? math.max(0, options.scrollContentTop - (tail.layout.cells.lastOrNull?.endGap ?? 0))
+          : 0;
+      final bottom = paper.top + after - offset + seamInset;
+      final chapter = Rect.fromLTRB(
+        paper.left,
+        top,
+        paper.right,
+        !tail.chapterEnd || (i == entries.length && window.reachesBookEnd)
+            ? math.max(bottom, paper.bottom)
+            : bottom,
+      );
+      if (chapter.overlaps(paper)) yield (entry.layout, chapter);
       before = after;
     }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final options = window.options;
+    if (options == null) return;
+    final paper = readingPaperBounds(size, edges: options.settings.bookEdges);
+    for (final (chapter, extent) in _visibleChapters(paper)) {
+      final box = chapter.paperBox;
+      if (box == null) continue;
+      final area = scrollPaperArea(
+        extent,
+        paper,
+        imageHeight: chapter.paperImageHeight,
+      );
+      paintBookBoxRect(
+        canvas,
+        extent.intersect(paper),
+        box,
+        theme,
+        images: resources.backgroundInfo,
+        backgroundArea: area,
+        clipSingleBackgroundPage: true,
+      );
+    }
+  }
+
+  PaperBarColors paperBars(Size size, PaperBarColors fallback) {
+    final options = window.options;
+    if (options == null) return fallback;
+    final paper = readingPaperBounds(size, edges: options.settings.bookEdges);
+    var (:top, :bottom) = fallback;
+    for (final (chapter, extent) in _visibleChapters(paper)) {
+      if (extent.top > paper.top && extent.bottom < paper.bottom) continue;
+      final colors = resources.paperBarsOf(chapter, theme, paper.size);
+      if (colors == null) continue;
+      if (extent.top <= paper.top) top = colors.top;
+      if (extent.bottom >= paper.bottom) bottom = colors.bottom;
+    }
+    return (top: top, bottom: bottom);
   }
 
   @override
@@ -144,22 +170,17 @@ class ScrollBookEdgePainter extends CustomPainter {
   bool shouldRepaint(ScrollBookEdgePainter old) => old.theme != theme || old.chapter != chapter;
 }
 
-/// 每章只有一个背景原点。纹理是否平铺由 CSS 绘制器决定；
-/// fixed 随视口移动，到章尾时仍限制在本章内。
+/// 底图先随章首上移，满屏时固定。章尾进入屏幕时同下一张首尾相接。
 Rect scrollPaperArea(
   Rect chapter,
   Rect viewport, {
-  required bool fixed,
   double? imageHeight,
 }) {
-  // 出版物的整页原画按自身比例占位，纸面高于视口时通过滚动看完。
-  final height = imageHeight ?? math.min(chapter.height, viewport.height);
-  final top = fixed
-      ? viewport.top.clamp(
-        chapter.top,
-        math.max(chapter.top, chapter.bottom - height),
-      ).toDouble()
-      : chapter.top;
+  // 长幅卷首原画保留自己的画幅，普通章底图以整张纸确定大小。
+  final height = imageHeight ?? viewport.height;
+  // 每张分页都有同一章纸。长幅原画先滚到图底，再停到下一章接上。
+  final top = math.max(chapter.top,
+      math.min(viewport.bottom - height, chapter.bottom - height));
   return Rect.fromLTWH(chapter.left, top, chapter.width, height);
 }
 

@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:developer' show Timeline;
 import 'dart:isolate';
 
-import 'pdf_opening_diagnostics.dart';
+import 'book_opening_diagnostics.dart';
 import 'reader_exit_diagnostics.dart';
 import 'reader_turn_diagnostics.dart';
 
@@ -14,31 +14,37 @@ int _sequence = 0;
 abstract final class BookOpeningTrace {
   static final _active = <String, ReaderWorkTrace>{};
   static bool get isActive => _active.isNotEmpty;
-  static void begin(
+  static BookOpeningAttempt begin(
     String bookId, {
     String entry = 'route',
     Map<String, Object?> details = const {},
   }) {
-    if (entry == 'route' || details['format'] == 'pdf') {
-      PdfOpeningDiagnostics.begin(bookId, bytes: details['bytes'] as int?);
+    if (entry == 'shelf') BookOpeningDiagnostics.finish(bookId, 'replaced');
+    final opening = BookOpeningDiagnostics.begin(
+      bookId,
+      format: details['format'] as String?,
+      bytes: details['bytes'] as int?,
+    );
+    if (!readerWorkTraceEnabled ||
+        entry == 'route' && _active.containsKey(bookId)) {
+      return opening;
     }
-    if (!readerWorkTraceEnabled) return;
-    if (entry == 'route' && _active.containsKey(bookId)) return;
     _active.remove(bookId)?.finish(status: 'replaced');
     _active[bookId] = ReaderWorkTrace.start('book.open.total', {
       'bookId': bookId,
       'entry': entry,
       ...details,
     })!;
+    return opening;
   }
 
   static void mark(String bookId, String phase) {
-    PdfOpeningDiagnostics.mark(bookId, phase);
+    BookOpeningDiagnostics.mark(bookId, phase);
     if (readerWorkTraceEnabled) _active[bookId]?.mark(phase);
   }
 
   static void finish(String bookId, {String status = 'ok'}) {
-    PdfOpeningDiagnostics.finish(bookId, status);
+    BookOpeningDiagnostics.finish(bookId, status);
     if (readerWorkTraceEnabled) _active.remove(bookId)?.finish(status: status);
   }
 }
@@ -48,7 +54,7 @@ Future<T> traceReaderWork<T>(
   Future<T> Function() action, [
   Map<String, Object?> details = const {},
 ]) {
-  final opening = PdfOpeningDiagnostics.forWork(scope, details['bookId']);
+  final opening = BookOpeningDiagnostics.forWork(scope, details['bookId']);
   return opening == null
       ? _traceReaderWork(scope, action, details)
       : opening.measure(scope, () => _traceReaderWork(scope, action, details));

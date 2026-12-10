@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../ui/core/widgets/book_loading.dart';
 import '../../ui/core/widgets/frame_fade.dart';
 import '../../core/diagnostics/reader_work_trace.dart';
+import '../../core/diagnostics/book_opening_diagnostics.dart';
 
 class ReaderRoutePage extends Page<void> {
   const ReaderRoutePage({super.key, required this.child, this.bookId});
@@ -63,12 +64,23 @@ class _ReaderEntranceState extends State<_ReaderEntrance>
   bool _ready = false, _revealing = false;
   final _shown = Completer<void>();
   final _opening = ReaderWorkTrace.start('reader.open');
+  BookOpeningAttempt? _attempt;
+  // 同一本书快速退出再打开，旧路由的动画回调仍可能稍后到达。
+  String? get _activeBook {
+    final id = widget.bookId, attempt = _attempt;
+    return id != null &&
+            attempt != null &&
+            BookOpeningDiagnostics.owns(id, attempt)
+        ? id
+        : null;
+  }
+
   @override
   void initState() {
     super.initState();
     final id = widget.bookId;
     if (id != null) {
-      BookOpeningTrace.begin(id);
+      _attempt = BookOpeningTrace.begin(id);
       BookOpeningTrace.mark(id, 'route_created');
     }
   }
@@ -77,7 +89,7 @@ class _ReaderEntranceState extends State<_ReaderEntrance>
     if (_ready || _revealing) return;
     _revealing = true;
     _opening?.mark('first_frame_ready');
-    if (widget.bookId case final String id) {
+    if (_activeBook case final String id) {
       BookOpeningTrace.mark(id, 'first_frame_ready');
     }
     if (!MediaQuery.disableAnimationsOf(context)) {
@@ -94,7 +106,7 @@ class _ReaderEntranceState extends State<_ReaderEntrance>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (!_shown.isCompleted) _shown.complete();
-      if (widget.bookId case final String id) {
+      if (_activeBook case final String id) {
         BookOpeningTrace.mark(id, 'loading_layer_removed');
         BookOpeningTrace.finish(id);
       }
@@ -128,7 +140,7 @@ class _ReaderEntranceState extends State<_ReaderEntrance>
   @override
   void dispose() {
     if (!_shown.isCompleted) _shown.complete();
-    if (widget.bookId case final String id) {
+    if (_activeBook case final String id) {
       BookOpeningTrace.finish(id, status: _ready ? 'ok' : 'disposed');
     }
     _opening?.finish(status: _ready ? 'ok' : 'disposed');

@@ -2,6 +2,7 @@
  * libmobi supplies the structural metadata; spans replace its full flow buffer. */
 #include "book_internal.h"
 #include "read.h"
+#include "file_offset.h"
 #include "index.h"
 #include "memory.h"
 #include "opf.h"
@@ -145,7 +146,7 @@ static int build_resources(gt_mobi_book *b) {
         MOBIPdbRecord *record = s->records[i];
         unsigned char header[64] = {0};
         size_t length = record->size < sizeof(header) ? record->size : sizeof(header);
-        if (fseek(s->file, (long)record->offset, SEEK_SET) || fread(header, 1, length, s->file) != length) return 5;
+        if (mobi_file_seek(s->file, record->offset, SEEK_SET) || fread(header, 1, length, s->file) != length) return 5;
         s->bytes_read += length;
         MOBIPdbRecord view = *record; view.data = header;
         MOBIFiletype type = mobi_determine_resource_type(&view);

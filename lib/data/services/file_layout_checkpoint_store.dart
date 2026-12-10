@@ -66,6 +66,8 @@ class FileLayoutCheckpointStore implements LayoutCheckpointStore {
           utf8.encode(
             jsonEncode([
               'measured-prefix-19',
+              // 旧扫描页断点保存的是正文插图的尺寸和位置，升级后按纸面重新量一次。
+              if (content.pdfScanImage != null) 'pdf-scan-paper-1',
               bookId,
               title,
               digest,

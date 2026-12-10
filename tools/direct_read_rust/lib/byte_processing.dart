@@ -2,6 +2,7 @@
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:ffi/ffi.dart';
 import 'native_buffer.dart';
 import 'src/third_party/scan.g.dart';
 
@@ -42,6 +43,33 @@ Future<String> nativeFileDigest(String path) async {
     return hash.finish();
   } finally {
     hash.close();
+  }
+}
+
+/// 仅在后台 isolate 使用。反复读取同一块原生内存，避免为大文件的每一小块
+/// 分配、复制和释放缓冲区。摘要算法与流式导入完全相同。
+String nativeBufferedFileDigest(String path) {
+  final file = File(path).openSync();
+  try {
+    return using((arena) {
+      final capacity = file.lengthSync().clamp(1, 1024 * 1024);
+      final input = arena<Uint8>(capacity);
+      final bytes = input.asTypedList(capacity);
+      final result = arena<GtScanResult>();
+      final hash = NativeSha256();
+      try {
+        while (true) {
+          final count = file.readIntoSync(bytes);
+          if (count == 0) break;
+          gt_hash_feed(hash._handle, input, count, 0, result);
+        }
+        return hash.finish();
+      } finally {
+        hash.close();
+      }
+    });
+  } finally {
+    file.closeSync();
   }
 }
 

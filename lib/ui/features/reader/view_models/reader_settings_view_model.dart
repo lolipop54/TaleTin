@@ -387,6 +387,14 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
     ),
   );
 
+  void adjustPageMargin(
+    ReaderMarginPage page,
+    ReaderMarginEdge edge,
+    int steps,
+  ) => _applySettings(
+    (s) => s.copyWith(pageMargins: s.pageMargins.adjust(page, edge, steps)),
+  );
+
   void setBookEdges(bool value) =>
       _applySettings((o) => o.copyWith(bookEdges: value));
   void setLandscape(bool value) =>

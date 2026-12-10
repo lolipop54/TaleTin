@@ -88,6 +88,8 @@ class OfflineVoice {
 
   final VoiceVerification verification;
 
+  bool get isChinese => locale.toLowerCase().startsWith('zh');
+
   OfflineVoice copyWith({VoiceVerification? verification}) => OfflineVoice(
     enginePackage: enginePackage,
     voiceId: voiceId,

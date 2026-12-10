@@ -4,6 +4,7 @@ import '../../../../domain/models/locator.dart';
 import '../../../../domain/services/book_progress.dart' as progress;
 import '../../../../engine/layout/chapter_layout.dart';
 import '../../../../engine/normalization/text_anchor.dart';
+import '../../../../engine/parsers/epub/publication_spread_chapters.dart';
 
 /// 阅读会话失败：书没了、正文缺失、没有章节。
 class ReaderFailure implements Exception {
@@ -49,7 +50,7 @@ class ReaderSession {
   final bool pdfAtEnd;
   final Locator? scrollAnchor;
   final int? scrollSectionOffset;
-  final ({int token, Locator locator})? scrollJump;
+  final ({int token, Locator locator, bool chapterOpening})? scrollJump;
 
   /// 完整章正文与排版。按节读取时，当前节正文随排版保存。
   final ChapterContent? content;
@@ -197,6 +198,31 @@ class ReaderSession {
     );
   }
 
+  /// 章首图在目录章题之前。用章题查询当前目录项，实际进度和书签仍在图上。
+  double? get scrollArtworkTocProgress {
+    final body = content, anchor = scrollAnchor;
+    if (!scrolling ||
+        scrollJump?.chapterOpening != true ||
+        anchor?.imageResource == null ||
+        body == null) {
+      return null;
+    }
+    final opening = publicationArtworkHeading(body, anchor!.blockId);
+    if (opening == null || opening.image.id != anchor.blockId) return null;
+    final fraction = _anchorFraction(
+      anchor.copyWith(blockId: opening.heading.id, utf16Offset: 0),
+    );
+    final before = scrollSectionOffset;
+    return bookProgressAt(
+      chapterIndex,
+      before == null
+          ? fraction
+          : (before + fraction * body.textLength) / chapter.textLength,
+    );
+  }
+
+  double get tocContentProgress => scrollArtworkTocProgress ?? contentProgress;
+
   /// [bookProgressAt] 的逆运算：全书进度 → 某一章的章内比例（原书模式的落点用它）。
   static double? chapterFractionOf(
     double progress,
@@ -261,7 +287,7 @@ class ReaderSession {
     bool clearOriginalPosition = false,
     bool? scrolling,
     Locator? scrollAnchor,
-    ({int token, Locator locator})? scrollJump,
+    ({int token, Locator locator, bool chapterOpening})? scrollJump,
     int? scrollSectionOffset,
     bool? pdfAtEnd,
   }) => ReaderSession(

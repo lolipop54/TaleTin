@@ -11,9 +11,15 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
     final size = _size, cache = _barCache;
     final configuration = createLocalImageConfiguration(context);
     final pages = await Future.wait([
-      PreparedPage.load(_canvas(pair.left, 0, current: false), configuration),
+      PreparedPage.load(
+        _canvas(pair.left, 0, current: false),
+        configuration,
+      ),
       if (pair.right != null)
-        PreparedPage.load(_canvas(pair.right!, 1, current: false), configuration),
+        PreparedPage.load(
+          _canvas(pair.right!, 1, current: false),
+          configuration,
+        ),
     ], cleanUp: (page) => page.dispose());
     try {
       if (mounted && cache != null) {
@@ -26,10 +32,11 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
       rethrow;
     }
   }
-  double _artworkShift(int side) => spreadArtworkShift(
+  double _artworkShift(SpreadPageRef page, int side) => spreadArtworkShift(
     Size(_size.width / 2, _size.height),
     side,
-    edges: widget.settings.settings.bookEdges,
+    edges: page.layout.options.settings.bookEdges,
+    margins: page.layout.options.settings.pageMargins,
   );
 
   Offset _origin(SpreadPageRef page, int side) {
@@ -42,12 +49,13 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
       widget.session.chapterIndex,
       widget.session.chapterProgress,
     );
-    return Offset(
-      side * _size.width / 2 +
-          (_size.width / 2 - page.layout.contentSize.width) / 2,
-      (_size.height - page.layout.contentSize.height + info.top - info.bottom) /
-          2,
-    );
+    return Offset(side * _size.width / 2, 0) +
+        page.layout.options.pageOrigin(
+          Size(_size.width / 2, _size.height),
+          top: info.top,
+          bottom: info.bottom,
+          side: side,
+        );
   }
 
   /// 同一个文字边界可能同时属于左页末和右页首。两页都可见时只保留
@@ -139,7 +147,11 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
                   p.layout.pageIndexOf(m.locator) == p.pageIndex,
             ) ??
         false;
+    final images = ref.read(chapterContentRepositoryProvider);
     return PageCanvas(
+      pdfScan: (path) => images.pdfScanLoader(
+        widget.bookId, widget.session.book.contentVersion, path,
+      ),
       layout: page.layout,
       pageIndex: page.pageIndex,
       theme: widget.settings.theme,
@@ -287,7 +299,7 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
           theme: widget.settings.theme,
           tap: false,
           viewImages: true,
-          artworkShift: _artworkShift(side),
+          artworkShift: _artworkShift(page, side),
         );
         if (opened || !mounted || request != _selectionRequest) return false;
       }
@@ -346,7 +358,7 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
     }
     for (final mark in _marks(page)) {
       if (mark.annotation.id != searchPreviewId &&
-          mark.rects.any((r) => r.inflate(2).contains(local))) {
+          readerHighlightHit(mark.rects, local)) {
         ref
             .read(readerProvider.notifier)
             .startSelection(
@@ -357,7 +369,7 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
         return true;
       }
     }
-    final artworkShift = _artworkShift(side);
+    final artworkShift = _artworkShift(page, side);
     final footnote = readerPageHit(
       page.layout,
       page.pageIndex,
@@ -386,6 +398,7 @@ extension _SpreadPageContent on _ReaderSpreadAreaState {
       }
       return true;
     }
+    if (!mounted) return true;
     return openPagedReaderImage(
       context,
       ref,

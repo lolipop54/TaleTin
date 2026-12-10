@@ -114,9 +114,9 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
         final chapter = session.chapters[index];
         final contents = ref.read(chapterContentRepositoryProvider);
         final txt = session.book.format == BookFormat.txt;
-        final content = await (txt
-            ? contents.chapterForProgressLayout(bookId, chapter)
-            : contents.chapter(bookId, chapter));
+        final load = txt ? contents.chapterForProgressLayout
+            : probe ? contents.chapterForSpreadProbe : contents.chapterForDisplay;
+        final content = await load(bookId, chapter);
         if (!ref.mounted || _tokenVersion != version) {
           throw const LayoutCancelled(
             LayoutCancellationReason.requestSuperseded,
@@ -193,17 +193,10 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
   Locator? get displayTarget;
   void reportDisplayArrival(Locator anchor);
 
-  /// 对齐排版参数与正文区尺寸（界面在 LayoutBuilder 里拿到尺寸后调用）。
-  ///
-  /// 参数没变就什么都不做；变了则重排并停在原页首位置（设计文档 6.4）。
-  ///
-  /// [prefetch] 为 false 时不预取相邻章：原书模式下正文由 WebView 画，
-  /// 预取相邻章只在切回简化模式、翻到章末时才用得上，没必要每次都排两章。
-  ///
-  /// [paginate] 为 false 时只记下排版参数、不排：原书模式的正文由 WebView 画，
-  /// 这份简化排版只有切回简化模式才用得上，而排一整章要按字数花时间——
-  /// 《天下刀宗》整本正文是一个章节（26 万字），实测打开时白排了 2.2 秒
-  /// （WebView 自己分栏 1.5 秒）。切回简化模式时按需再排（见 [setLayoutMode]）。
+  /// LayoutBuilder 得到正文尺寸后调用。参数改变时重排并保留页首位置（设计文档 6.4）。
+  /// 原书模式由 WebView 排版，[paginate] 和 [prefetch] 为 false 时只保存参数，
+  /// 跳过当前章和邻章的简化排版，切回时按需补排（见 [setLayoutMode]）。
+  /// 《天下刀宗》26 万字单章曾为重复排版花 2.2 秒，WebView 自己分栏花 1.5 秒。
   Future<void> applyViewport(
     LayoutOptions options, {
     bool prefetch = true,
@@ -249,23 +242,24 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
         resizeAnchor != null &&
         session.currentAnchor?.samePosition(resizeAnchor) == true;
     _sidebarResizeAnchor = null;
-    await _layoutChapter(
-      keepViewportTarget: keepTarget,
-      chapterIndex: speech?.$1 ?? session.chapterIndex,
-      options: options,
-      // 首次排版时用上次退出时的位置落页（设计文档 7.1）
-      anchor:
-          displayTarget ??
-          speech?.$2 ??
-          restored?.locator ??
-          session.currentAnchor ??
-          _pendingAnchor,
-      prefetch: prefetch,
-      targetFirst:
-          session.isReady &&
-          !options.settings.spreadEnabled &&
-          !_mode.isOriginal,
+    // 首次排版用上次退出的落点，已经在读时保留当前目标。
+    final target = displayTarget ?? speech?.$2 ?? restored?.locator ??
+        session.currentAnchor ?? _pendingAnchor;
+    await BookOpeningDiagnostics.measure(
+      bookId,
+      'reader.layout_pages',
+      () => _layoutChapter(
+        keepViewportTarget: keepTarget,
+        chapterIndex: speech?.$1 ?? session.chapterIndex,
+        options: options,
+        anchor: target,
+        prefetch: prefetch,
+        targetFirst: session.isReady && !options.settings.spreadEnabled && !_mode.isOriginal,
+      ),
     );
+    if (ref.mounted && state.hasError) {
+      BookOpeningDiagnostics.markLayoutFailure(bookId);
+    }
   }
 
   /// 翻页过渡需要的下一页：章内下一页，或已预取的下一章首页。
@@ -363,7 +357,7 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
         );
         await ref
             .read(chapterContentRepositoryProvider)
-            .chapter(bookId, chapter);
+            .chapterForDisplay(bookId, chapter);
       }
       checkCurrent();
       return cached;
@@ -476,7 +470,7 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
                       (deliverTargetFirst &&
                           session.book.format.usesOriginalWebView)
                   ? contents.chapterForProgressLayout(bookId, chapter)
-                  : contents.chapter(bookId, chapter));
+                  : contents.chapterForDisplay(bookId, chapter));
         if (token.isCancelled) return false;
         if (target == null &&
             chapterOffset != null &&

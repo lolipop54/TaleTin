@@ -59,7 +59,7 @@ extension ReaderSpreadPages on ReaderSessionNotifier {
         );
         await _sessionRef
             .read(chapterContentRepositoryProvider)
-            .chapter(bookId, chapter);
+            .chapterForDisplay(bookId, chapter);
       }
       return adjacent;
     }
@@ -83,7 +83,7 @@ extension ReaderSpreadPages on ReaderSessionNotifier {
         ? target.layout.content
         : await _sessionRef
               .read(chapterContentRepositoryProvider)
-              .chapter(bookId, chapter);
+              .chapterForDisplay(bookId, chapter);
     await commitScanPage(
       current: origin.layout,
       currentPage: origin.pageIndex,
