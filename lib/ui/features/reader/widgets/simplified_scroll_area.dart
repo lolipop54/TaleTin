@@ -482,7 +482,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
         box.maxWidth,
         settings.landscape ? box.maxWidth : GtSize.readingMaxWidth,
       );
-      final margins = settings.pageMargins.single;
+      final margins = settings.pageMargins;
       final leftInset =
           (box.maxWidth - width) / 2 +
           margins.left +
@@ -528,9 +528,9 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
           (_window.visible()?.entry.layout.content ?? widget.session.content)
                   ?.pdfScanImage != null;
       final top =
-          info.top + (scan ? 0 : visible.settings.pageMargins.single.top);
+          info.top + (scan ? 0 : visible.settings.pageMargins.top);
       final bottom =
-          info.bottom + (scan ? 0 : visible.settings.pageMargins.single.bottom);
+          info.bottom + (scan ? 0 : visible.settings.pageMargins.bottom);
       final edges = visible.settings.bookEdges;
       final visiblePaper = readingPaperBounds(box.biggest, edges: edges);
       final hasChapterPaper = _window.entries.any(

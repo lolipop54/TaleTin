@@ -114,13 +114,13 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                GtIcon(icon, size: 22, color: color),
+                GtIcon(icon, size: 26, color: color),
                 const SizedBox(height: GtSpacing.s0),
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
                     label,
-                    style: TextStyle(fontSize: 13, height: 1.4, color: color),
+                    style: TextStyle(fontSize: 12, height: 1.4, color: color),
                   ),
                 ),
               ],

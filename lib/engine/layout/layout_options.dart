@@ -149,10 +149,10 @@ class LayoutOptions {
     double bottom = 0,
     int? side,
   }) {
-    final profiles = settings.pageMargins;
+    final sharedMargins = settings.pageMargins;
     final margins = side == null
-        ? profiles.single
-        : profiles.forSpreadSide(side);
+        ? sharedMargins
+        : sharedMargins.forSpreadSide(side);
     return Offset(
       (viewport.width - contentWidth) / 2 + margins.horizontalOffset,
       (viewport.height -
@@ -570,10 +570,10 @@ class LayoutOptions {
       'p${settings.horizontalPadding}',
       // 已有镜像布局的缓存键沿用旧格式；旧右页不匹配时自然重新分页。
       if (spreadViewport)
-        'leaves${settings.pageMargins.left}|${settings.pageMargins.forSpreadSide(1)}',
+        'leaves${settings.pageMargins}|${settings.pageMargins.forSpreadSide(1)}',
       if (!spreadViewport &&
-          settings.pageMargins.single.top != settings.pageMargins.single.bottom)
-        'vertical${settings.pageMargins.single.top}',
+          settings.pageMargins.top != settings.pageMargins.bottom)
+        'vertical${settings.pageMargins.top}',
       'i${settings.indent ? 1 : 0}',
       'ct${insertChapterTitle ? 1 : 0}',
       if (settings.spreadEnabled)

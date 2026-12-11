@@ -118,9 +118,13 @@ class BookCover extends StatelessWidget {
       fontWeight: FontWeight.w600,
       letterSpacing: 0.4,
     );
-    final labelCorners = BorderRadius.only(
-      topLeft: Radius.circular(radius),
-      bottomRight: Radius.circular(radius),
+    // 置顶角标沿用格式角标的实色底和对角圆角。
+    final labelDecoration = BoxDecoration(
+      color: const Color(0xFF858580),
+      borderRadius: BorderRadius.only(
+        topLeft: Radius.circular(radius),
+        bottomRight: Radius.circular(radius),
+      ),
     );
     final path = imagePath;
     final Widget cover;
@@ -180,11 +184,7 @@ class BookCover extends StatelessWidget {
               child: Semantics(
                 label: '已置顶',
                 child: DecoratedBox(
-                  // 小号白色线稿需要稳定的底色，避免亮色封面吞掉线条。
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF757570),
-                    borderRadius: labelCorners,
-                  ),
+                  decoration: labelDecoration,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 4,
@@ -208,10 +208,7 @@ class BookCover extends StatelessWidget {
             // 紧贴右下角，只给对角两端圆角；标签不接收点击或长按。
             child: IgnorePointer(
               child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: const Color(0xFF9B9B96),
-                  borderRadius: labelCorners,
-                ),
+                decoration: labelDecoration,
                 child: Padding(
                   padding: EdgeInsets.symmetric(
                     horizontal: labelPadding,

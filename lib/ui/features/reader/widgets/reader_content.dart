@@ -648,11 +648,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
                           child: !toolPanelOpen
                               ? null
                               : ReaderPanelSurface(
-                                  child: _buildPanel(
-                                    ref,
-                                    state,
-                                    MediaQuery.sizeOf(readingContext).width,
-                                  ),
+                                  child: _buildPanel(ref, state),
                                 ),
                         ),
                       ),
@@ -704,7 +700,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
         )
       : reader;
 
-  Widget _buildPanel(WidgetRef ref, ReaderState state, double readingWidth) {
+  Widget _buildPanel(WidgetRef ref, ReaderState state) {
     switch (state.panel) {
       case ReaderPanel.contents:
         return PanelContents(
@@ -725,7 +721,6 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
         // 排版模式开关只对 EPUB 显示，面板需要知道本书格式
         return PanelTypography(
           bookId: bookId,
-          readingWidth: readingWidth,
           bookFormat: ref
               .watch(readerSessionProvider(bookId))
               .value

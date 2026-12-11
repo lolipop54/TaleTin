@@ -38,7 +38,7 @@ double spreadArtworkShift(
   Size half,
   int side, {
   required bool edges,
-  required ReaderMarginProfiles margins,
+  required ReaderPageMargins margins,
 }) =>
     spreadLeafBounds(half, side, edges: edges).center.dx -
     half.width / 2 -

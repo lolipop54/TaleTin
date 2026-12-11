@@ -41,40 +41,37 @@ class _ReadingTrendCardState extends State<ReadingTrendCard> {
   Widget build(BuildContext context) {
     final colors = context.gtColors;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final surface = dark ? colors.surface : GtPalette.navigationBackground;
+    final surface = StatisticsCard.backgroundOf(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const StatisticsSectionTitle('阅读趋势'),
         const SizedBox(height: GtSpacing.s3),
-        ClipRRect(
+        StatisticsCard(
           key: const ValueKey('reading-trend'),
-          borderRadius: BorderRadius.circular(6),
-          child: ColoredBox(
-            color: surface,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // 标签中心位于卡宽的 15%、50%、85%，两端多出的底色由卡片裁齐。
-                FractionallySizedBox(
-                  key: const ValueKey('reading-trend-tabs'),
-                  widthFactor: 1.05,
-                  child: _periodTabs(colors, surface, dark),
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 标签中心位于卡宽的 15%、50%、85%，两端多出的底色由卡片裁齐。
+              FractionallySizedBox(
+                key: const ValueKey('reading-trend-tabs'),
+                widthFactor: 1.05,
+                child: _periodTabs(colors, surface, dark),
+              ),
+              Padding(
+                // 双栏年历用左栏的高度来定方格大小，保留原有的纵向空间。
+                padding: EdgeInsets.symmetric(
+                  horizontal: GtSpacing.s4,
+                  vertical: widget.wide ? GtSpacing.s6 : GtSpacing.s4,
                 ),
-                Padding(
-                  // 双栏年历用左栏的高度来定方格大小，保留原有的纵向空间。
-                  padding: EdgeInsets.symmetric(
-                    horizontal: GtSpacing.s4,
-                    vertical: widget.wide ? GtSpacing.s6 : GtSpacing.s4,
-                  ),
-                  child: _TrendChart(
-                    key: ValueKey(_period),
-                    period: _period,
-                    buckets: _buckets,
-                  ),
+                child: _TrendChart(
+                  key: ValueKey(_period),
+                  period: _period,
+                  buckets: _buckets,
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ],

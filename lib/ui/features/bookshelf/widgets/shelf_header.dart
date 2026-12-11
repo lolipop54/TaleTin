@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/widgets/decorations.dart';
 import '../../../core/widgets/gt_expandable_search.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
@@ -65,9 +64,8 @@ class _ShelfHeaderState extends ConsumerState<ShelfHeader>
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
-                        child: FoldCornerHeading(
+                        child: Text(
                           windows ? '书架' : 'TaleTin',
-                          pageTitle: true,
                           style: GtText.pageTitle(colors.textPrimary).copyWith(
                             fontSize: windows ? GtSize.mainPageTitle : 24,
                             fontFamily: GtFonts.serif,

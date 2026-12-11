@@ -15,12 +15,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../view_models/statistics_providers.dart';
 import '../../../core/widgets/state_views.dart';
 import '../../../core/widgets/main_page_heading.dart';
-import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../widgets/calendar_card.dart';
 import '../widgets/reading_day_sheet.dart';
 import '../widgets/reading_trend_card.dart';
-import '../widgets/statistics_card.dart';
+import '../widgets/statistics_overview.dart';
 
 /// 阅读统计页：概览、阅读日历、阅读趋势和阅读勋章。
 class AchievementsView extends ConsumerWidget {
@@ -178,7 +177,10 @@ class _AchievementsPageState extends State<_AchievementsPage> {
     final data = widget.data;
     final now = widget.now;
     final summary = data.summary(now);
-    final overview = _buildOverview(colors, wide);
+    final overview = StatisticsOverview(
+      key: const ValueKey('statistics-overview'),
+      summary: data.overviewSummary(now),
+    );
     final calendar = CalendarCard(
       key: _calendarKey,
       days: data.statistics.days,
@@ -187,7 +189,11 @@ class _AchievementsPageState extends State<_AchievementsPage> {
       wide: wide,
       onDate: (date) => showReadingDay(context, data, now, date),
     );
-    final trend = ReadingTrendCard(key: _trendKey, summary: summary, wide: wide);
+    final trend = ReadingTrendCard(
+      key: _trendKey,
+      summary: summary,
+      wide: wide,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -238,68 +244,4 @@ class _AchievementsPageState extends State<_AchievementsPage> {
       ],
     );
   }
-
-  Widget _buildOverview(GtColors colors, bool twoRows) {
-    final s = widget.data.overviewSummary(widget.now);
-    final items = [
-      ('今日', readingDuration(s.todayMs)),
-      ('本周', readingDuration(s.weekMs)),
-      ('累计', readingDuration(s.totalMs)),
-      ('连续', '${s.streak}天'),
-    ];
-    Widget row(int first, int end) => Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var index = first; index < end; index++) ...[
-          if (index > first)
-            Container(
-              width: 1,
-              height: 40,
-              margin: const EdgeInsets.symmetric(horizontal: GtSpacing.s2),
-              color: colors.borderSubtle,
-            ),
-          Expanded(child: _metric(colors, items[index].$1, items[index].$2)),
-        ],
-      ],
-    );
-    return Column(
-      key: const ValueKey('statistics-overview'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const StatisticsSectionTitle('总览'),
-        const SizedBox(height: GtSpacing.s4),
-        if (twoRows) ...[
-          row(0, 2),
-          const SizedBox(height: GtSpacing.s8),
-          row(2, 4),
-        ] else
-          row(0, 4),
-      ],
-    );
-  }
-
-  Widget _metric(GtColors colors, String label, String value) => Column(
-    key: ValueKey('statistics-overview-$label'),
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        label,
-        style: GtText.caption(colors.textSecondary).copyWith(fontSize: 13),
-      ),
-      const SizedBox(height: GtSpacing.s1),
-      FittedBox(
-        alignment: Alignment.centerLeft,
-        fit: BoxFit.scaleDown,
-        child: Text(
-          value,
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w600,
-            height: 1.15,
-            color: colors.actionPrimary,
-          ),
-        ),
-      ),
-    ],
-  );
 }

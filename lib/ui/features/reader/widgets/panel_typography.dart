@@ -35,11 +35,9 @@ class PanelTypography extends ConsumerWidget {
     super.key,
     required this.bookId,
     this.bookFormat,
-    this.readingWidth,
   });
 
   final String bookId;
-  final double? readingWidth;
 
   /// 本书格式；null 表示还没读出来（不显示排版模式开关）
   final BookFormat? bookFormat;
@@ -167,15 +165,8 @@ class PanelTypography extends ConsumerWidget {
               )
             else
               ReaderMarginControls(
-                spread:
-                    settings
-                        .forViewport(
-                          readingWidth ?? MediaQuery.sizeOf(context).width,
-                        )
-                        .settings
-                        .spreadEnabled &&
-                    settings.settings.pageTurnEffect != PageTurnEffect.scroll,
-                profiles: settings.settings.pageMargins,
+                margins: settings.settings.pageMargins,
+                adjustment: ReaderSettingsState.marginAdjustment,
                 onAdjust: vm.adjustPageMargin,
               ),
             const SizedBox(height: GtSpacing.s2),

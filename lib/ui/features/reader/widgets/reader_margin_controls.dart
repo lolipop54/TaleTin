@@ -8,13 +8,13 @@ import 'reader_sheet.dart';
 class ReaderMarginControls extends StatelessWidget {
   const ReaderMarginControls({
     super.key,
-    required this.spread,
-    required this.profiles,
+    required this.margins,
+    required this.adjustment,
     required this.onAdjust,
   });
-  final bool spread;
-  final ReaderMarginProfiles profiles;
-  final void Function(ReaderMarginPage, ReaderMarginEdge, int) onAdjust;
+  final ReaderPageMargins margins;
+  final ReaderMarginAdjustment adjustment;
+  final void Function(ReaderMarginEdge, int) onAdjust;
 
   @override
   Widget build(BuildContext context) {
@@ -24,12 +24,14 @@ class ReaderMarginControls extends StatelessWidget {
     final buttonFill = Color.lerp(paper, colors.textPrimary, .13)!;
     final textStyle = TextStyle(fontSize: 14, color: colors.textPrimary);
     final scaledFontSize = MediaQuery.textScalerOf(context).scale(14);
-    final page = spread ? ReaderMarginPage.spread : ReaderMarginPage.single;
-
+    // Windows 可显示三位数，给数字预留足够宽度，避免加到 100 时突然缩小。
+    final numberWidth =
+        scaledFontSize *
+        (adjustment == ReaderMarginAdjustment.desktop ? 1.8 : 1.4);
     Widget cell(ReaderMarginEdge edge, String label) {
-      final value = profiles.forPage(page).valueOf(edge).toInt();
+      final value = margins.valueOf(edge).toInt();
       Widget step(int delta) {
-        final enabled = delta > 0 ? value < 40 : value > 0;
+        final enabled = delta > 0 ? value < adjustment.maximum : value > 0;
         final action = delta > 0 ? '增大' : '减小';
         return Flexible(
           flex: 2,
@@ -37,7 +39,7 @@ class ReaderMarginControls extends StatelessWidget {
             key: ValueKey('margin-${edge.name}-$delta'),
             tooltip: '$action$label',
             showTooltipOnWindows: false,
-            onPressed: enabled ? () => onAdjust(page, edge, delta) : null,
+            onPressed: enabled ? () => onAdjust(edge, delta) : null,
             borderRadius: BorderRadius.circular(24),
             child: SizedBox(
               width: 40,
@@ -96,7 +98,7 @@ class ReaderMarginControls extends StatelessWidget {
                     step(-1),
                     Flexible(
                       child: SizedBox(
-                        width: scaledFontSize * 1.4,
+                        width: numberWidth,
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text('$value', maxLines: 1, style: textStyle),

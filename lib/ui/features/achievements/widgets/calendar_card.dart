@@ -27,15 +27,14 @@ class CalendarCard extends StatefulWidget {
   final Future<void> Function(String)? onDate;
 
   static double preferredWideWidth(TextScaler textScaler) =>
-      CalendarYearHeatmap.preferredWideWidth(textScaler) +
-      2 * (GtSpacing.s4 + 1); // 卡片两侧内边距及 1 dp 边框。
+      CalendarYearHeatmap.preferredWideWidth(textScaler) + 2 * GtSpacing.s4;
 
   @override
   State<CalendarCard> createState() => _CalendarCardState();
 }
 
 class _CalendarCardState extends State<CalendarCard> {
-  static const _heatOpacity = [0.0, .12, .25, .4, .6];
+  static const _heatOpacity = [.12, .25, .4, .6];
 
   late int _year = widget.today.year;
   late String _selected = readingDate(widget.today);
@@ -68,13 +67,6 @@ class _CalendarCardState extends State<CalendarCard> {
     return 4;
   }
 
-  Color _heatColor(GtColors colors, int level) => Color.alphaBlend(
-    level == 0
-        ? colors.subtle.withValues(alpha: .68)
-        : colors.actionPrimary.withValues(alpha: _heatOpacity[level]),
-    colors.surface,
-  );
-
   Future<void> _open(String date) async {
     if (_opening) return;
     setState(() => _selected = date);
@@ -89,12 +81,22 @@ class _CalendarCardState extends State<CalendarCard> {
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
+    final surface = StatisticsCard.backgroundOf(context);
+    // 日期方格和图例使用同一组颜色，透明度以日历卡片的实际底色为基准。
+    final heatColors = [
+      Color.alphaBlend(colors.subtle.withValues(alpha: .68), surface),
+      for (final opacity in _heatOpacity)
+        Color.alphaBlend(
+          colors.actionPrimary.withValues(alpha: opacity),
+          surface,
+        ),
+    ];
     final selected = DateTime.parse(_selected);
     final heatmap = CalendarYearHeatmap(
       year: _year,
       anchor: selected.year == _year ? selected : widget.today,
       wide: widget.wide,
-      dayBuilder: (day) => _dayCell(day, colors),
+      dayBuilder: (day) => _dayCell(day, colors, heatColors),
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -122,7 +124,7 @@ class _CalendarCardState extends State<CalendarCard> {
               const SizedBox(height: GtSpacing.s2),
               if (fill) Expanded(child: heatmap) else heatmap,
               const SizedBox(height: GtSpacing.s2),
-              _legend(colors),
+              _legend(colors, heatColors),
             ],
           ),
         );
@@ -163,7 +165,7 @@ class _CalendarCardState extends State<CalendarCard> {
     );
   }
 
-  Widget _dayCell(DateTime day, GtColors colors) {
+  Widget _dayCell(DateTime day, GtColors colors, List<Color> heatColors) {
     final date = readingDate(day);
     final duration = _daysByDate[date]?.totalMs ?? 0;
     final isToday = date == readingDate(widget.today);
@@ -180,7 +182,7 @@ class _CalendarCardState extends State<CalendarCard> {
         child: Container(
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: _heatColor(colors, _heatLevel(duration ~/ 60000)),
+            color: heatColors[_heatLevel(duration ~/ 60000)],
             borderRadius: radius,
             border: selected ? Border.all(color: colors.actionPrimary) : null,
           ),
@@ -189,7 +191,7 @@ class _CalendarCardState extends State<CalendarCard> {
     );
   }
 
-  Widget _legend(GtColors colors) => Wrap(
+  Widget _legend(GtColors colors, List<Color> heatColors) => Wrap(
     spacing: GtSpacing.s2,
     runSpacing: GtSpacing.s1,
     crossAxisAlignment: WrapCrossAlignment.center,
@@ -212,7 +214,7 @@ class _CalendarCardState extends State<CalendarCard> {
               width: 10,
               height: 10,
               decoration: BoxDecoration(
-                color: _heatColor(colors, index),
+                color: heatColors[index],
                 borderRadius: BorderRadius.circular(3),
                 border: index == 0
                     ? Border.all(color: colors.borderSubtle)

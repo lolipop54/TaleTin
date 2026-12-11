@@ -178,7 +178,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
         final keyboard = MediaQuery.viewInsetsOf(context).bottom;
         if (keyboard == 0) _stableHeight = constraints.maxHeight;
         final layoutHeight = _stableHeight ?? constraints.maxHeight;
-        final margins = settings.pageMargins.single;
+        final margins = settings.pageMargins;
         final contentSize = Size(
           math.max(
             0,

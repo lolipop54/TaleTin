@@ -9,6 +9,7 @@ import '../../../../domain/models/book.dart';
 import '../../../../domain/models/annotation_query.dart';
 import '../../achievements/view_models/notes_providers.dart';
 import '../view_models/notes_export_view_model.dart';
+import '../widgets/windows_settings_layout.dart';
 import '../../../core/theme/gt_tokens.dart';
 
 class NotesExportView extends ConsumerStatefulWidget {
@@ -25,7 +26,8 @@ class _NotesExportViewState extends ConsumerState<NotesExportView> {
     final books = ref.watch(annotatedBooksProvider);
     final state = ref.watch(notesExportProvider);
     final vm = ref.read(notesExportProvider.notifier);
-    return PopScope(
+    const menuOverlay = OverlayChildLocation.rootOverlay;
+    final page = PopScope(
       canPop: !state.busy,
       child: Scaffold(
         appBar: GtAppBar.settings(title: const Text('导出阅读笔记')),
@@ -42,13 +44,17 @@ class _NotesExportViewState extends ConsumerState<NotesExportView> {
                     children: [
                       FSelect<String>.rich(
                         label: const Text('导出范围'),
+                        contentOverlayLocation: menuOverlay,
                         enabled: !state.busy,
                         control: FSelectControl.lifted(
                           value: _book,
                           onChange: (value) => setState(() => _book = value!),
                         ),
-                        format: (id) => id.isEmpty ? '全部书籍' :
-                            _bookLabel(books.value!.firstWhere((b) => b.id == id)),
+                        format: (id) => id.isEmpty
+                            ? '全部书籍'
+                            : _bookLabel(
+                                books.value!.firstWhere((b) => b.id == id),
+                              ),
                         children: [
                           const FSelectItem(title: Text('全部书籍'), value: ''),
                           for (final book in books.value!)
@@ -64,6 +70,7 @@ class _NotesExportViewState extends ConsumerState<NotesExportView> {
                       const SizedBox(height: GtSpacing.s5),
                       FSelect<NoteExportFormat>(
                         label: const Text('文件格式'),
+                        contentOverlayLocation: menuOverlay,
                         enabled: !state.busy,
                         control: FSelectControl.lifted(
                           value: _format,
@@ -102,6 +109,11 @@ class _NotesExportViewState extends ConsumerState<NotesExportView> {
         ),
       ),
     );
+    // 设置子页提供的是面板尺寸。Forui 根据屏幕坐标判断菜单是否越界，
+    // 这里用窗口实际尺寸，并把菜单画在同一坐标系的根弹出层内。
+    return WindowsSettingsPane.contains(context)
+        ? MediaQuery.fromView(view: View.of(context), child: page)
+        : page;
   }
 
   String _bookLabel(AnnotatedBook book) =>

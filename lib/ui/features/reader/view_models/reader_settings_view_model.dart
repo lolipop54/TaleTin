@@ -43,6 +43,10 @@ class ReaderSettingsState {
   static const desktopColumnsMinWidth = 900.0;
 
   bool get _windows => defaultTargetPlatform == TargetPlatform.windows;
+  static ReaderMarginAdjustment get marginAdjustment =>
+      defaultTargetPlatform == TargetPlatform.windows
+      ? ReaderMarginAdjustment.desktop
+      : ReaderMarginAdjustment.mobile;
   bool get _paged => fontSettings.pageTurnEffect != PageTurnEffect.scroll;
 
   /// 兼容版的原书双页只支持仿真。简化排版可直接使用读者选择的翻页方式。
@@ -107,6 +111,10 @@ class ReaderSettingsState {
   /// 仅正文排版解析真实字体，保留“系统字体”选项用于显示与保存。
   ReadingSettings get settings => fontSettings.copyWith(
     layoutMode: layoutMode,
+    // 手机按本机上限显示；从电脑恢复的较大数值仍保留在全局偏好中。
+    pageMargins: _windows
+        ? null
+        : fontSettings.pageMargins.limitTo(marginAdjustment.maximum),
     useBookFontsInSimplified: _bookFonts,
     fontFamily: ReadingFonts.resolve(
       _bookFonts ? 'sans-serif' : fontSettings.fontFamily,
@@ -388,11 +396,16 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
   );
 
   void adjustPageMargin(
-    ReaderMarginPage page,
     ReaderMarginEdge edge,
     int steps,
   ) => _applySettings(
-    (s) => s.copyWith(pageMargins: s.pageMargins.adjust(page, edge, steps)),
+    (s) => s.copyWith(
+      pageMargins: s.pageMargins.adjust(
+        edge,
+        steps,
+        adjustment: ReaderSettingsState.marginAdjustment,
+      ),
+    ),
   );
 
   void setBookEdges(bool value) =>

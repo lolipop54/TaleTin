@@ -3,9 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import '../theme/gt_tokens.dart';
-import 'decorations.dart';
 
-/// 统计和设置各自传入文字，共用字号、折角和落款位置。
+/// 统计和设置各自传入文字，共用字号和落款位置。
 class MainPageHeading extends StatelessWidget {
   const MainPageHeading({
     super.key,
@@ -32,9 +31,8 @@ class MainPageHeading extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              FoldCornerHeading(
+              Text(
                 title,
-                pageTitle: true,
                 style: GtText.pageTitle(colors.textPrimary)
                     .copyWith(fontSize: GtSize.mainPageTitle),
               ),

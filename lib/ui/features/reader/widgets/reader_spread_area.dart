@@ -479,7 +479,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         );
         final half = Size(_size.width / 2, _size.height);
         final leaf = spreadLeafBounds(half, 0, edges: settings.bookEdges);
-        final margins = settings.pageMargins.left;
+        final margins = settings.pageMargins;
         final horizontal = margins.left + margins.right;
         final vertical = margins.top + margins.bottom;
         final spine = settings.bookEdges ? bookSpineWidth : 0.0;

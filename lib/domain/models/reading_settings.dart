@@ -148,8 +148,8 @@ class ReadingSettings {
 
   /// 正文左右页边距
   final double horizontalPadding;
-  final ReaderMarginProfiles? _pageMargins;
-  ReaderMarginProfiles get pageMargins =>
+  final ReaderPageMargins? _pageMargins;
+  ReaderPageMargins get pageMargins =>
       _pageMargins ?? readReaderMargins(null, horizontalPadding);
 
   /// 普通正文首行缩进 2em
@@ -230,7 +230,7 @@ class ReadingSettings {
     double? lineHeight,
     double? paragraphGapEm,
     double? horizontalPadding,
-    ReaderMarginProfiles? pageMargins,
+    ReaderPageMargins? pageMargins,
     bool? indent,
     String? fontFamily,
     bool? fontOnlyInReader,
@@ -487,7 +487,7 @@ class ReadingSettingsOverrides {
   final double? lineHeight;
   final double? paragraphGapEm;
   final double? horizontalPadding;
-  final ReaderMarginProfiles? pageMargins;
+  final ReaderPageMargins? pageMargins;
   final bool? indent;
   final String? fontFamily;
   final int? fontWeight;
@@ -509,7 +509,7 @@ class ReadingSettingsOverrides {
     double? lineHeight,
     double? paragraphGapEm,
     double? horizontalPadding,
-    ReaderMarginProfiles? pageMargins,
+    ReaderPageMargins? pageMargins,
     bool? indent,
     String? fontFamily,
     int? fontWeight,
