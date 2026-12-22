@@ -29,7 +29,7 @@ final appFontFamilyProvider = FutureProvider<String?>((ref) async {
       : ref.read(selectedFontLoaderProvider)(family);
 });
 
-/// 排版设置页只展示当前字体；进入字体选择页才加载完整名单和预览。
+/// 排版设置页只依赖当前字体。完整名单由冷启动和字体选择页共用。
 final currentTypographyFontsProvider = FutureProvider<Map<String, String?>>((
   ref,
 ) async {

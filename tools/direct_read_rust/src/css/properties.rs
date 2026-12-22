@@ -10,6 +10,59 @@ pub(super) fn parse_property(
     parent_size: f64,
 ) -> bool {
     match name {
+        "writing-mode" => {
+            computed.writing_mode = Some(match value.to_ascii_lowercase().as_str() {
+                "vertical-rl" | "tb-rl" => "vertical-rl",
+                "vertical-lr" => "vertical-lr",
+                "horizontal-tb" | "lr-tb" | "rl-tb" => "horizontal-tb",
+                _ => return false,
+            });
+            computed.own_writing_mode = true;
+        }
+        "text-orientation" => {
+            computed.text_orientation = Some(match value.to_ascii_lowercase().as_str() {
+                "mixed" => "mixed",
+                "upright" => "upright",
+                "sideways" | "sideways-right" => "sideways",
+                _ => return false,
+            });
+        }
+        "text-combine-upright" => {
+            let value = value.to_ascii_lowercase();
+            if !matches!(value.as_str(), "all" | "none" | "digits" | "digits 2" | "digits 3" | "digits 4") {
+                return false;
+            }
+            computed.text_combine = Some(value);
+        }
+        "ruby-position" => {
+            computed.ruby_position = Some(match value.to_ascii_lowercase().as_str() {
+                "over" | "before" => "over",
+                "under" | "after" => "under",
+                "inter-character" => "inter-character",
+                _ => return false,
+            });
+        }
+        "column-count" => {
+            computed.column_count = match value.trim() {
+                "auto" => None,
+                n => match n.parse::<u8>() {
+                    Ok(n) if n > 0 => Some(n),
+                    _ => return false,
+                },
+            };
+        }
+        "column-fill" => {
+            computed.column_fill = Some(match value.to_ascii_lowercase().as_str() {
+                "auto" => "auto",
+                "balance" => "balance",
+                "balance-all" => "balance-all",
+                _ => return false,
+            });
+        }
+        "column-gap" => computed.column_gap = Some(value.to_owned()),
+        "column-rule" | "column-rule-style" => {
+            computed.column_rule = Some(!value.split_whitespace().any(|v| matches!(v, "none" | "hidden")));
+        }
         "color" => {
             if let Some(color) = parse_color(value) {
                 computed.color = Some(color);
@@ -59,6 +112,9 @@ pub(super) fn parse_property(
         "text-align" | "text-align-last" => {
             let alignment = match (name, value.trim().to_ascii_lowercase().as_str()) {
                 ("text-align-last", "auto") => Some("auto"),
+                // 继承完成后才能确定起止端，不能在读声明时丢失方向。
+                ("text-align", "start") => Some("start"),
+                ("text-align", "end") => Some("end"),
                 ("text-align", "char") => Some("char"),
                 ("text-align", "match-parent") => Some("match-parent"),
                 _ => text_align(value),
@@ -680,7 +736,7 @@ pub(super) fn parse_property(
 
 fn text_align(value: &str) -> Option<&'static str> {
     Some(match value.trim().to_ascii_lowercase().as_str() {
-        // 书写方向目前只支持 LTR：start→left、end→right，旧排版层只认左右中。
+        // text-align-last 沿用原来的行尾对齐方式。
         "start" => "left",
         "end" => "right",
         "left" => "left",

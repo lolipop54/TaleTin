@@ -47,7 +47,8 @@ Widget pageWithRemotePictures(
         fit: StackFit.expand,
         children: [
           paper,
-          for (final (side, page) in pages.indexed)
+          for (final (index, page) in pages.indexed)
+            for (final side in [page.information?.spreadSide ?? index])
             for (final slot in pictureSlots(
               page,
               shift: spread
@@ -75,7 +76,7 @@ Widget pageWithRemotePictures(
                   slot.key,
                   page.theme.secondary,
                   preparedFrame: (file) =>
-                      materials[side].pictureFrame(slot.key, file),
+                      materials[index].pictureFrame(slot.key, file),
                 ),
               ),
         ],

@@ -414,6 +414,14 @@ impl Engine {
             let (name, value) = match name.as_str() {
                 "page-break-before" => ("break-before", legacy_page_break(value)),
                 "page-break-after" => ("break-after", legacy_page_break(value)),
+                "-epub-writing-mode" | "-webkit-writing-mode" => ("writing-mode", value),
+                "-webkit-column-count" => ("column-count", value),
+                "-webkit-column-fill" => ("column-fill", value),
+                "-webkit-column-gap" => ("column-gap", value),
+                "-webkit-column-rule" => ("column-rule", value),
+                "-epub-text-orientation" | "-webkit-text-orientation" => ("text-orientation", value),
+                "-epub-text-combine" | "-webkit-text-combine" => ("text-combine-upright", if value == "horizontal" { "all" } else { value }),
+                "-epub-ruby-position" | "-webkit-ruby-position" => ("ruby-position", value),
                 _ => (name.as_str(), value),
             };
             for (property, value) in expand_declaration(name, value) {

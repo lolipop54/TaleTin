@@ -62,6 +62,7 @@ import 'scroll_selection_layer.dart';
 import 'reader_image_viewer.dart';
 import 'reader_image_gallery.dart';
 import 'reader_display_transition.dart';
+import 'paper_scroll_drag.dart';
 
 part 'simplified_automatic_motion.dart';
 part 'simplified_scroll_selection.dart';
@@ -116,6 +117,27 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
   ReaderSessionNotifier get _session => _cachedSession;
   bool get isReady =>
       _window.isReady && _window.options?.layoutSignature == _signature;
+
+  late final _paperDrag = PaperDragTarget(
+    () => mounted && isReady && _window.controller.hasClients
+        ? _window.controller.position
+        : null,
+  );
+
+  PaperDragTarget? paperDragAt(Offset point) {
+    if (ReaderDisplayTransition.isCovering(context)) {
+      return ReaderDisplayTransition.switchingDisplay(context) ? _paperDrag : null;
+    }
+    // 补章校正期间仍是同一张纸。先接住留白上的拖动，等列表校正完成后
+    // 再由 _paperDrag.resume 兑现净位移。正文仍由列表处理。
+    final correcting =
+        _window.isCorrectingWindow &&
+        _window.options?.layoutSignature == _signature;
+    if (!isReady && !correcting) return null;
+    final box = _scrollViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || box.size.contains(box.globalToLocal(point))) return null;
+    return _paperDrag;
+  }
 
   Future<void> volumeTurn(bool forward) =>
       scrollBy(forward ? 1 : -1, byPage: true);
@@ -231,6 +253,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
   }
 
   void _changed() {
+    if (isReady) _paperDrag.resume();
     _nearbyText = null;
     if (isReady) _prepareNearbyText();
     _retainNearby();
@@ -321,6 +344,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
       binding.setReaderMoving(this, false, closing: true);
     }
     _disposeAutomatic();
+    _paperDrag.cancel();
     _reportTimer?.cancel();
     _window.removeListener(_changed);
     _window.dispose();
@@ -335,6 +359,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
   void _prepare(LayoutOptions options) {
     final jump = widget.session.scrollJump;
     if (_signature == options.layoutSignature && _jump == jump?.token) return;
+    _paperDrag.cancel();
     final requested = _jump != jump?.token;
     _chapterFailed = false;
     _signature = options.layoutSignature;

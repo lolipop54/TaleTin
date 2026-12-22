@@ -13,7 +13,11 @@ import '../../../../engine/layout/scroll_chapter.dart';
 import '../../../../engine/layout/block_measurement_cache.dart';
 import '../../../../engine/layout/measured_paragraphs.dart';
 import '../../../../engine/normalization/locator_mapper.dart';
+import '../../../../engine/styles/css_layout_styles.dart';
 import '../widgets/reader_performance.dart';
+
+part 'scroll_window_position.dart';
+part 'scroll_window_prefix.dart';
 
 typedef ScrollEntry = ({
   int index,
@@ -69,87 +73,7 @@ class _ScrollSection {
   }
 }
 
-/// 首次列表布局就使用目标距离，不先画零位置再在下一帧跳过去。
-class _AnchorScrollController extends ScrollController {
-  _AnchorScrollController() : super(keepScrollOffset: false);
-  double landingOffset = 0;
-  @override
-  double get initialScrollOffset => landingOffset;
-  @override
-  ScrollPosition createScrollPosition(
-    ScrollPhysics physics,
-    ScrollContext context,
-    ScrollPosition? oldPosition,
-  ) => _AnchorScrollPosition(
-    physics: physics,
-    context: context,
-    initialPixels: landingOffset,
-    oldPosition: oldPosition,
-  );
-}
-
-class _AnchorScrollPosition extends ScrollPositionWithSingleContext {
-  _AnchorScrollPosition({
-    required super.physics,
-    required super.context,
-    required super.initialPixels,
-    super.oldPosition,
-  }) : super(keepScrollOffset: false);
-  double pendingCorrection = 0;
-  bool alignAfterLayout = false;
-  double? _correctedPixels;
-
-  void landAt(double target) {
-    goIdle();
-    pendingCorrection = 0;
-    _correctedPixels = null;
-    // 此时目标正文已备好。即使复用同一棵列表，也要通知视口按新位置布局。
-    if (pixels != target) forcePixels(target);
-  }
-
-  @override
-  ScrollHoldController hold(VoidCallback holdCancelCallback) {
-    final held = super.hold(holdCancelCallback);
-    final binding = WidgetsBinding.instance;
-    if (binding.resamplingEnabled) {
-      // 惯性刚结束或被手指按停时，给取样器接下来两个刷新时刻，让已到达的
-      // 触摸及时交给正常的拖动识别；手指按住不动时不持续请求刷新。
-      binding.scheduleFrameCallback((_) {
-        if (identical(activity, held)) binding.scheduleFrame();
-      });
-    }
-    return held;
-  }
-
-  @override
-  bool applyViewportDimension(double viewportDimension) {
-    if (pendingCorrection != 0) {
-      if (alignAfterLayout) {
-        _correctedPixels = pixels + pendingCorrection;
-      } else {
-        correctBy(pendingCorrection);
-        pendingCorrection = 0;
-      }
-    }
-    return super.applyViewportDimension(viewportDimension);
-  }
-
-  @override
-  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
-    // 惯性先推进。等新列表算出尺寸和自己的位置修正之后，再用新坐标
-    // 落回原句；返回 false 让视口在同一帧按修正后的距离排版。
-    if (_correctedPixels case final target?) {
-      _correctedPixels = null;
-      pendingCorrection = 0;
-      final next = target.clamp(minScrollExtent, maxScrollExtent);
-      if ((next - pixels).abs() > .00001) {
-        correctBy(next - pixels);
-        return false;
-      }
-    }
-    return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
-  }
-}
+enum _ScrollPlacement { idle, target, correction }
 
 /// 保留可见章及前后章。章节增删时补偿滚动距离，屏幕上的文字位置不变。
 class ScrollWindow extends ChangeNotifier {
@@ -174,8 +98,14 @@ class ScrollWindow extends ChangeNotifier {
   final Future<ChapterSections?> Function(Chapter)? loadSections;
   final PreparePublicationFonts? prepareFonts;
   final Future<double?> Function(String path, double width)? preparePaperHeight;
-  final Future<ChapterLayout> Function(Chapter, ChapterContent, ChapterSections?,
-      LayoutOptions, LayoutToken)? prepareLastPage;
+  final Future<ChapterLayout> Function(
+    Chapter,
+    ChapterContent,
+    ChapterSections?,
+    LayoutOptions,
+    LayoutToken,
+  )?
+  prepareLastPage;
   LayoutToken _pageToken = LayoutToken(0);
   final void Function(ChapterContent, Locator, int?) onPosition;
   final Future<void> Function(ScrollChapter, double, double)? prepareResources;
@@ -191,11 +121,12 @@ class ScrollWindow extends ChangeNotifier {
   Map<ScrollCell, int> _cellIndices = Map.identity();
   Key keyAt(int index) => ObjectKey(cellAt(index).cell);
   int? indexOfKey(Key key) => key is ObjectKey ? _cellIndices[key.value] : null;
-  void _replace(List<ScrollEntry> next) {
+  void _replace(List<ScrollEntry> next, {bool notify = false}) {
     final visibleKeys = {for (final entry in next) entry.key};
     for (final entry in entries) {
       // 两章共用现有块测量缓存的段数和字数预算；超长章离屏后正常释放。
-      if (visibleKeys.contains(entry.key) ||
+      if (!entry.layout.isComplete ||
+          visibleKeys.contains(entry.key) ||
           entry.layout.content.displaySourceJson == null ||
           entry.layout.cells.length > _measurements.capacity ~/ 2 ||
           chapters[entry.index].textLength > _measurements.maxTextUnits ~/ 2) {
@@ -219,19 +150,25 @@ class ScrollWindow extends ChangeNotifier {
     }
     cellOffsets = offsets;
     _cellIndices = indices;
+    if (notify) notifyListeners();
   }
 
   LayoutOptions? options;
   bool busy = false;
   bool _opening = false;
-  bool _landing = false;
+  _ScrollPlacement _placement = _ScrollPlacement.idle;
   _ScrollKey? _center;
   final _sectionSources = <int, Future<ChapterSections?>>{};
   final _sections = <(int, int), Future<_ScrollSection>>{};
   bool get reachesBookEnd =>
       entries.isNotEmpty && entries.last.atEnd(chapters.length);
-  bool get isReady => options != null && !_opening && !_landing;
-  bool get isLanding => _landing;
+  bool get isReady => options != null && !_opening && !isLanding;
+  bool get isLanding => _placement != _ScrollPlacement.idle;
+
+  /// 增删章节只校正坐标，和重新打开或跳转到另一个位置分开处理。
+  bool get isCorrectingWindow =>
+      !_opening && _placement == _ScrollPlacement.correction;
+
   bool _disposed = false;
   int _request = 0;
   int? _appliedJump;
@@ -299,11 +236,12 @@ class ScrollWindow extends ChangeNotifier {
   Future<ScrollEntry> _prepare(
     _ScrollKey key,
     LayoutOptions value,
-    int request,
-  ) async {
+    int request, {
+    bool extend = false,
+  }) async {
     if (options?.layoutSignature == value.layoutSignature) {
       final held = entries.where((entry) => entry.key == key).firstOrNull;
-      if (held != null) return held;
+      if (held != null && held.layout.isComplete) return held;
       final recent = _recent[key];
       if (recent != null &&
           recent.layout.options?.layoutSignature == value.layoutSignature) {
@@ -328,10 +266,30 @@ class ScrollWindow extends ChangeNotifier {
     final chapterStart = section == 0 && part == 0;
     final chapterEnd =
         section + 1 == (source?.count ?? 1) && part + 1 == partCount;
+    if (value.settings.useBookFontsInSimplified && prepareFonts != null) {
+      // 字体匹配也需要作者样式，先走滚动的异步准备，后续直接命中同一份结果。
+      await CssLayoutStyles.resolveForScroll(content, value);
+      if (_disposed || request != _request) {
+        throw const ScrollPreparationCancelled();
+      }
+    }
     final prepared =
         value.settings.useBookFontsInSimplified && prepareFonts != null
         ? await prepareFonts!(bookId, content, value)
         : value;
+    ScrollEntry entry(ScrollChapter layout) => (
+      index: index,
+      section: section,
+      part: part,
+      partCount: partCount,
+      chapterStart: chapterStart,
+      chapterEnd: chapterEnd && layout.isComplete,
+      sectioned: source != null,
+      textOffset: source == null
+          ? 0
+          : source.offsetOf(section) + loaded!.offsetOf(part),
+      layout: layout,
+    );
     final layout = await measureReader(
       'simplified.scroll.layout',
       () => ScrollChapter.prepare(
@@ -341,34 +299,35 @@ class ScrollWindow extends ChangeNotifier {
         chapterTitle: chapters[index].title,
         chapterStart: chapterStart,
         chapterEnd: chapterEnd,
+        onPrefix: extend
+            ? (prefix) => _appendPrefix(entry(prefix), value, request)
+            : null,
+        waitForFrame: extend ? () => _waitForFrame(request) : null,
         measurementCache: _measurements,
         paragraphs: paragraphs,
         preparePaperHeight: preparePaperHeight,
         bookEnd: chapterEnd && index == chapters.length - 1,
-        prepareLastPage: prepareLastPage == null ? null : () async {
-          try {
-            return await prepareLastPage!(chapters[index], content, source,
-                value.singlePageForScrollTail, _pageToken);
-          } on LayoutCancelled {
-            if (_disposed || request != _request) throw const ScrollPreparationCancelled();
-            rethrow;
-          }
-        },
+        prepareLastPage: prepareLastPage == null
+            ? null
+            : () async {
+                try {
+                  return await prepareLastPage!(
+                    chapters[index],
+                    content,
+                    source,
+                    value.singlePageForScrollTail,
+                    _pageToken,
+                  );
+                } on LayoutCancelled {
+                  if (_disposed || request != _request) {
+                    throw const ScrollPreparationCancelled();
+                  }
+                  rethrow;
+                }
+              },
       ),
     );
-    return (
-      index: index,
-      section: section,
-      part: part,
-      partCount: partCount,
-      chapterStart: chapterStart,
-      chapterEnd: chapterEnd,
-      sectioned: source != null,
-      textOffset: source == null
-          ? 0
-          : source.offsetOf(section) + loaded!.offsetOf(part),
-      layout: layout,
-    );
+    return entry(layout);
   }
 
   Future<ScrollEntry> _prepareNeighbor(
@@ -384,7 +343,10 @@ class ScrollWindow extends ChangeNotifier {
           : part + 1 < entry.partCount
           ? (index, section, part + 1)
           : (index, section + 1, 0);
-      return _prepare(next, value, request);
+      // 只有已显示窗口的尾端允许原地延长，打开、跳转和向前补章都等完整结果。
+      final extend =
+          !_opening && entries.isNotEmpty && entries.last.key == entry.key;
+      return _prepare(next, value, request, extend: extend);
     }
     if (part > 0) return _prepare((index, section, part - 1), value, request);
     final previousIndex = entry.chapterStart ? index - 1 : index;
@@ -431,7 +393,9 @@ class ScrollWindow extends ChangeNotifier {
             );
       if (_disposed || request != _request) return;
       final key = (index, section, part);
-      final held = options?.layoutSignature == value.layoutSignature
+      final held =
+          options?.layoutSignature == value.layoutSignature &&
+              (entries.isEmpty || entries.last.layout.isComplete)
           ? entries.where((e) => e.key == key).firstOrNull
           : null;
       final heldBefore = entries
@@ -491,13 +455,21 @@ class ScrollWindow extends ChangeNotifier {
       }
       final target = await _prepare(key, value, request);
       final local = localOffset(target);
+      final viewport = value.contentHeight;
+      // 长章内已经有完整首屏和向回拖动的余量。落位后由 maintain 继续补章，
+      // 避免为屏幕下方尚未露出的内容等完整下一章。
+      final canShowNow =
+          !target.sectioned &&
+          _longChapter(target, viewport) &&
+          local >= viewport * 2 &&
+          target.layout.height - local >= viewport;
       final next = await _around(
         target,
         local,
         value,
         request,
-        // 新建滚动窗口时就把锚点附近的短批次备齐，避免交接帧立即改列表起点。
         visibleOnly:
+            canShowNow ||
             target.layout.content.pdfPage != null ||
             target.sectioned && (controller.hasClients || paragraph == 0),
       );
@@ -534,7 +506,7 @@ class ScrollWindow extends ChangeNotifier {
 
   void _commitOffset(double offset, {bool stop = true}) {
     final request = _request;
-    _landing = true;
+    _placement = stop ? _ScrollPlacement.target : _ScrollPlacement.correction;
     controller.landingOffset = offset;
     if (controller.hasClients) {
       final position = controller.position as _AnchorScrollPosition;
@@ -562,7 +534,7 @@ class ScrollWindow extends ChangeNotifier {
           _awaitOffsetLayout(request);
           return;
         }
-        _landing = false;
+        _placement = _ScrollPlacement.idle;
         notifyListeners();
         report();
         _maintainLater();
@@ -618,7 +590,7 @@ class ScrollWindow extends ChangeNotifier {
   }
 
   void report() {
-    if (_opening || _landing) return;
+    if (_opening || isLanding) return;
     final current = visible();
     if (current == null || current.entry.layout.cells.isEmpty) return;
     final layout = current.entry.layout;
@@ -643,28 +615,69 @@ class ScrollWindow extends ChangeNotifier {
     }
   }
 
+  _ScrollKey? _failedLookAhead;
+
   Future<void> maintain() async {
-    if (busy || _landing || options == null) return;
+    if (busy || isLanding || options == null) return;
     final current = visible();
     if (current == null) return;
     final key = current.entry.key;
     final y = controller.offset, viewport = options!.contentHeight;
     // 一章可能只有封面或几十个字，必须按距离补齐，不能只看章数。
-    if (_center == key &&
+    bool? lookAhead;
+    if (entries.last.layout.isComplete &&
+        _center == key &&
         (entries.first.atStart || y >= viewport) &&
         (reachesBookEnd || height - y >= viewport * 2)) {
-      return;
+      // 长图文章节可能要几百毫秒才能排完。只在靠近窗口边界时，
+      // 提前接一章或一节，不扩大短章、扫描页和图片集的常驻范围。
+      if (_failedLookAhead == key || !_longChapter(current.entry, viewport)) {
+        return;
+      }
+      final after = height - y - viewport;
+      final up =
+          !entries.first.atStart &&
+          entries.first.key == key &&
+          y < viewport * 5;
+      final down =
+          !reachesBookEnd && entries.last.key == key && after < viewport * 5;
+      if (!up && !down) return;
+      lookAhead = down && (!up || after < y);
     }
     busy = true;
     final request = _request;
     var retry = false;
     try {
-      final next = await _around(
-        current.entry,
-        current.local,
-        options!,
-        request,
-      );
+      final List<ScrollEntry> next;
+      if (!entries.last.layout.isComplete) {
+        // 中途读取资源失败后保留已经显示的文字。重试补全同一段，不能越过它。
+        final whole = await _prepare(entries.last.key, options!, request);
+        next = [...entries.take(entries.length - 1), whole];
+      } else if (lookAhead == null) {
+        _failedLookAhead = null;
+        next = await _around(current.entry, current.local, options!, request);
+      } else {
+        // 保留当前窗口另一端，防止向前补一章时移除刚读过的内容。
+        // 提前读取失败仍可阅读本章，到原先的补章位置重试并按正常流程报告。
+        try {
+          final before = entries;
+          final extra = await _prepareNeighbor(
+            current.entry,
+            options!,
+            request,
+            forward: lookAhead,
+          );
+          next = lookAhead ? [...before, extra] : [extra, ...before];
+        } on ScrollPreparationCancelled {
+          rethrow;
+        } on Exception {
+          if (!_disposed && request == _request) {
+            _failedLookAhead = key;
+            retry = true;
+          }
+          return;
+        }
+      }
       if (_disposed || request != _request) return;
       final visibleKey = visible()?.entry.key;
       if (visibleKey == null || !next.any((e) => e.key == visibleKey)) {
@@ -673,7 +686,8 @@ class ScrollWindow extends ChangeNotifier {
       }
       _center = key;
       if (next.first.key == entries.first.key &&
-          next.last.key == entries.last.key) {
+          next.last.key == entries.last.key &&
+          entries.last.layout.isComplete) {
         return;
       }
       // 使用完成时的距离，准备期间用户继续拖动也不会被拉回旧位置。
@@ -717,74 +731,6 @@ class ScrollWindow extends ChangeNotifier {
       onError?.call(error, stack);
     }),
   );
-
-  // 脚注可能在章尾。复用已排好的列表时，同屏下一章的图片也要随正文一起交付。
-  // 图片加载器按各章与目标视口的距离选图，远处的资源不会解码。
-  Future<void> _prepareWindowResources(
-    List<ScrollEntry> window,
-    double offset,
-    double viewport,
-    int request,
-  ) async {
-    final prepare = prepareResources;
-    if (prepare == null) return;
-    for (final entry in window) {
-      if (_disposed || request != _request) return;
-      await prepare(entry.layout, offset, viewport);
-      offset -= entry.layout.height;
-    }
-  }
-
-  Future<List<ScrollEntry>> _around(
-    ScrollEntry target,
-    double local,
-    LayoutOptions value,
-    int request, {
-    bool visibleOnly = false,
-  }) async {
-    final next = <ScrollEntry>[target];
-    var above = local, below = target.layout.height - local;
-    // 长 TXT 和 PDF 跳转只等目标屏幕所需的内容。落地后再准备上下余量，
-    // 不让前后数张扫描页的无损编码阻塞目标页显示。
-    final reserve = visibleOnly ? 0.0 : value.contentHeight * 2;
-    final requiredBelow = visibleOnly ? value.contentHeight : reserve * 1.5;
-    // A long current chapter can already cover many screens. Prepare adjacent
-    // chapters only when the same distance reserve requires them; short chapters
-    // still fill two screens above and three below before the window is shown.
-    while (!next.first.atStart && above < reserve) {
-      final entry = await _prepareNeighbor(
-        next.first,
-        value,
-        request,
-        forward: false,
-      );
-      next.insert(0, entry);
-      above += entry.layout.height;
-    }
-    while (!next.last.atEnd(chapters.length) && below < requiredBelow) {
-      final entry = await _prepareNeighbor(
-        next.last,
-        value,
-        request,
-        forward: true,
-      );
-      next.add(entry);
-      below += entry.layout.height;
-    }
-    while (visibleOnly &&
-        !next.first.atStart &&
-        above + below < value.contentHeight) {
-      final entry = await _prepareNeighbor(
-        next.first,
-        value,
-        request,
-        forward: false,
-      );
-      next.insert(0, entry);
-      above += entry.layout.height;
-    }
-    return next;
-  }
 
   @override
   void dispose() {

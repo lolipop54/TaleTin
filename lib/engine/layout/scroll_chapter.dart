@@ -38,7 +38,10 @@ class ScrollChapter {
     this.height, {
     this.options,
     this.paperImageHeight,
+    this.isComplete = true,
   });
+  // 只在向后滚动补章期间为 false，不能据此判断章末或复用整章。
+  final bool isComplete;
   final LayoutOptions? options;
   final double? paperImageHeight;
   bool get fullWidthPaper => paperImageHeight != null;
@@ -105,11 +108,15 @@ class ScrollChapter {
     MeasuredParagraphs? paragraphs,
     Future<double?> Function(String path, double width)? preparePaperHeight,
     Future<ChapterLayout> Function()? prepareLastPage,
+    Future<void> Function(ScrollChapter)? onPrefix,
+    Future<void>? Function()? waitForFrame,
   }) async {
     final cells = <ScrollCell>[];
     final starts = <double>[];
     final setup = ReaderWorkTrace.start('scroll.chapterSetup');
-    content = CssLayoutStyles.resolve(content, options);
+    if (cancelled()) throw const ScrollPreparationCancelled();
+    content = await CssLayoutStyles.resolveForScroll(content, options);
+    if (cancelled()) throw const ScrollPreparationCancelled();
     setup?.mark('styles');
     await EnglishHyphenation.prepare();
     final measurer = BlockMeasurer(
@@ -265,6 +272,17 @@ class ScrollChapter {
     }
 
     final work = Stopwatch()..start();
+    // 单元格、段落和切表共用时间预算。每次让出主线程后先检查定位是否仍有效。
+    bool due() => work.elapsedMicroseconds >= 1500;
+    Future<void> pause() async {
+      final frame = waitForFrame?.call();
+      if (frame != null) await frame;
+      await Future<void>.delayed(Duration.zero);
+      if (cancelled()) throw const ScrollPreparationCancelled();
+      work.reset();
+    }
+
+    final breaks = waitForFrame == null ? null : (due: due, pause: pause);
     final byId = {for (final block in content.blocks) block.id: block};
     final tables = {
       for (final table in content.tables) table.blockIds.first: table,
@@ -278,6 +296,7 @@ class ScrollChapter {
       measurer.displayTree!,
       ChapterStyler.layoutTableOf(content),
       options,
+      paginate: false,
     );
     // 章题和短横线只给 TXT 补；其他格式按原书内容排，不插入标题。
     final contentTitle =
@@ -305,7 +324,13 @@ class ScrollChapter {
         ),
       );
     }
+    // 定位图可能覆盖前文，整章底图、表格和跨段留白仍等全章。纯底色可直接画。
+    final publish = onPrefix != null && pageImages.isEmpty && sizing == null &&
+        tables.isEmpty && measurer.displayTree!.emptyGrids.isEmpty &&
+        parallel.groups.isEmpty && chapterBackgroundPath(content) == null;
+    var threshold = options.contentHeight * 3;
     for (final (blockIndex, block) in content.blocks.indexed) {
+      if (due()) await pause();
       addDecorations(block, blockIndex);
       if (measurer.displayTree!.hiddenBlocks.contains(blockIndex) &&
           !tables.containsKey(block.id)) {
@@ -317,17 +342,27 @@ class ScrollChapter {
       }
       if (tables.containsKey(block.id) ||
           parallel.groups.containsKey(blockIndex)) {
-        final measured = parallel.groups.containsKey(blockIndex)
-            ? parallel.measure(blockIndex, measurer)
-            : measureTable(
-                tables[block.id]!,
-                byId,
-                options,
-                cache: measurementCache,
-                styleTable: ChapterStyler.layoutTableOf(content),
-                displayTree: measurer.displayTree,
-                order: content.blocks,
-              );
+        late final List<MeasuredBlock> measured;
+        if (parallel.groups.containsKey(blockIndex)) {
+          measured = parallel.measure(blockIndex, measurer);
+        } else {
+          // 精排书一个单元格可能包含多行复杂文字。频繁检查用时，
+          // 只在预算用尽时暂停，保留生成器中已算出的列宽和行高。
+          for (final batch in measureTableSteps(
+            tables[block.id]!,
+            byId,
+            options,
+            cache: measurementCache,
+            styleTable: ChapterStyler.layoutTableOf(content),
+            displayTree: measurer.displayTree,
+            order: content.blocks,
+            batchSize: 2,
+          )) {
+            if (batch != null) measured = batch;
+            if (cancelled()) throw const ScrollPreparationCancelled();
+            if (due()) await pause();
+          }
+        }
         if (measured.isEmpty) continue;
         final total = tableHeight(measured);
         final carry = carriedOverlap;
@@ -345,6 +380,7 @@ class ScrollChapter {
             : null;
         var from = 0.0;
         while (from < total - .1) {
+          if (due()) await pause();
           final to = styledCuts?.moveNext() == true
               ? styledCuts!.current
               : measured.first.isParallelFlow
@@ -385,12 +421,18 @@ class ScrollChapter {
           measured.last,
           sizing?.add(measured, gap: firstGap - carry, height: total),
         );
-        await Future<void>.delayed(Duration.zero);
+        if (due()) await pause();
       }
       if (tableIds.contains(block.id) ||
           parallel.members.contains(blockIndex)) {
         continue;
       }
+      // 等下一段有了内容才交付前文，留住末格，章末补留白时不会替换已显示的格子。
+      final boundary = publish && height >= threshold && carriedOverlap == 0 &&
+          intervening == null && block.parentBox == null &&
+          (block.boxId == null || block.boxId != previous?.boxId) &&
+          previous?.containerBoxes.any((frame) => !frame.last) != true
+          ? cells.length : 0;
       final text = blockTextOf(block);
       var offset = 0;
       var first = true;
@@ -407,16 +449,16 @@ class ScrollChapter {
             : sliceDisplayBlock(block, offset, end);
         final trace = ReaderTurnDiagnostics.active;
         final clock = trace == null ? null : (Stopwatch()..start());
-        var measured = measurer.measure(
+        final pending = measurer.measureSteps(
           piece,
+          breaks: breaks,
           sourceOffset: offset,
           withIndent:
               first &&
-              options.settings.indent &&
-              (block.kind == BlockKind.paragraph ||
-                  block.kind == BlockKind.quote),
+              options.readerIndents(block.kind),
           asChapterTitle: contentTitle && block == content.blocks.first,
         );
+        var measured = pending is MeasuredBlock ? pending : await pending;
         if (clock != null && clock.elapsedMicroseconds >= 2000) {
           trace!.event('scroll.measureBlock', [
             clock.elapsedMicroseconds, end - offset, measured.lines.length,
@@ -486,11 +528,18 @@ class ScrollChapter {
         offset = nextOffset;
         first = false;
         // 给触摸和绘制让出执行机会，不一次排完整个长章。
-        if (work.elapsedMicroseconds >= 3000) {
-          await Future<void>.delayed(Duration.zero);
-          work.reset();
-        }
+        if (due()) await pause();
       } while (offset < text.length);
+      if (boundary > 0 && cells.length > boundary && cells[boundary].gap >= 0) {
+        final end = starts[boundary];
+        await onPrefix!(ScrollChapter(
+          content, cells.sublist(0, boundary), starts.sublist(0, boundary), end,
+          options: options, isComplete: false,
+        ));
+        if (cancelled()) throw const ScrollPreparationCancelled();
+        // 每次累计高度翻倍，避免长章每排几段就复制整份列表。
+        threshold = end * 2;
+      }
     }
     // 连续滚动会分格绘制，同一张定位图片可穿过格边界。相邻格共用
     // 图片的章内坐标和资源，不在正文序列重复插块。
@@ -532,7 +581,9 @@ class ScrollChapter {
     );
     final paper = chapterStart && chapterEnd ? fullPageBackground(content) : null;
     final paperHeight = options.scrollPaperHeight ?? options.contentHeight;
-    final paged = rootPaper == null || cells.isEmpty ? null : await prepareLastPage?.call();
+    final paged = rootPaper == null || cells.isEmpty || prepareLastPage == null
+        ? null
+        : await measurer.prepareScrollTail(content, prepareLastPage);
     if (cancelled()) throw const ScrollPreparationCancelled();
     double? artHeight;
     if (paper != null &&
@@ -540,12 +591,7 @@ class ScrollChapter {
         chapterBackground(content, options)?.backgroundImage?.style.size !=
             '100% 100%') {
       // 只含标题的卷首页也可能用定位把部分标题放到首屏以下。
-      final titleOnly = measurer.displayTree!.source?.elements.any(
-        (element) =>
-            element.firstBlock == 0 &&
-            element.lastBlock == content.blocks.length - 1 &&
-            const {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}.contains(element.tag),
-      );
+      final titleOnly = chapterIsHeading(content, measurer.displayTree!.source);
       if ((height <= paperHeight && (paged?.pageCount ?? 1) <= 1) || titleOnly == true) {
         final imageHeight = await preparePaperHeight(
           paper.imageUrl!, options.paperWidth,
@@ -671,67 +717,6 @@ class ScrollChapter {
   }
 
   double? paintedOffsetOf(Locator anchor) => _cellOffset(anchor, paintedTop: true);
-
-  double? _cellOffset(Locator anchor, {bool paintedTop = false}) {
-    // 章首正文对应补画的标题；装饰标题本身不写入阅读位置。
-    if (content.blocks.isNotEmpty &&
-        anchor.blockId == content.blocks.first.id &&
-        anchor.utf16Offset == 0 &&
-        cells.firstOrNull?.measured.isTitleDecoration == true) {
-      return 0;
-    }
-    double? decorationTop;
-    for (var i = 0; i < cells.length; i++) {
-      final cell = cells[i];
-      for (final image in cell.pageImages) {
-        if (image.block.blockId == anchor.blockId) {
-          return starts[i] + image.y;
-        }
-      }
-      if (cell.table.isNotEmpty) {
-        for (final fragment in cell.table) {
-          if (fragment.frameOnly || fragment.block.blockId != anchor.blockId) {
-            continue;
-          }
-          if (fragment.containsSourceOffset(anchor.utf16Offset)) {
-            if (paintedTop && fragment.block.isText) {
-              var y = starts[i] + fragment.y + fragment.block.textTopOf(fragment.lineFrom);
-              for (var line = fragment.lineFrom; line < fragment.lineTo; line++) {
-                final end = fragment.block.lines[line].end - fragment.block.displayPrefixLength;
-                if (anchor.utf16Offset < end || line + 1 == fragment.lineTo) break;
-                y += fragment.block.lines[line].height;
-              }
-              return y;
-            }
-            return starts[i] + fragment.y;
-          }
-        }
-        continue;
-      }
-      // 装饰留白借用相邻正文的块号，恢复正文位置时继续找真正绘制它的单元。
-      if (cell.block.id != anchor.blockId) continue;
-      if (cell.measured.isDecoration) {
-        decorationTop ??= starts[i];
-        continue;
-      }
-      if (!cell.measured.isText) return starts[i] + (paintedTop ? cell.gap : 0);
-      var top = starts[i] + cell.textTop;
-      for (var line = cell.from; line < cell.to; line++) {
-        final end =
-            cell.offset +
-            cell.measured.lines[line].end -
-            cell.measured.displayPrefixLength;
-        // 折行边界属于下一行，整个原文段落的结束位置仍属于它的最后一行。
-        if (anchor.utf16Offset < end ||
-            (anchor.utf16Offset == end && end == cell.block.runLength)) {
-          return top;
-        }
-        top += cell.measured.lines[line].height;
-      }
-    }
-    // 纯背景封面只有装饰单元；它本身就是章首的可见位置。
-    return decorationTop;
-  }
 
   double offsetOf(Locator anchor) {
     final y = _cellOffset(anchor);

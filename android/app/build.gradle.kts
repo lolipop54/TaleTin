@@ -49,6 +49,8 @@ val includeReadingFonts = enabledByDefault("GT_INCLUDE_PRESET_FONTS")
 val offlineDictionaryIncluded = enabledByDefault("GT_INCLUDE_OFFLINE_DICTIONARY").get()
 
 android {
+    // 仅让补字用的霞鹜文楷可直接映射。Flutter 将中文文件名以 UTF-8 百分号编码写进 APK。
+    androidResources.noCompress += "%E9%9C%9E%E9%B9%9C%E6%96%87%E6%A5%B7.ttf"
     namespace = "com.example.gtreader"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion

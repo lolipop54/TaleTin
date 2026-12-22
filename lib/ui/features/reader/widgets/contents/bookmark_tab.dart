@@ -7,9 +7,7 @@ import '../../../../../core/diagnostics/bookmark_trace.dart';
 import '../../../../../domain/models/bookmark.dart';
 import '../../../../../domain/models/book_document.dart';
 import '../../../../core/theme/gt_tokens.dart';
-import '../../../../core/theme/reading_theme.dart';
 import '../../../../core/widgets/gt_icon.dart';
-import '../../../../core/widgets/gt_dialog_action.dart';
 import '../../../../core/widgets/state_views.dart';
 import '../../view_models/reader_session_view_model.dart';
 import '../../view_models/annotation_list_provider.dart';
@@ -17,6 +15,7 @@ import '../../view_models/reader_progress_return.dart';
 import '../../view_models/reader_view_model.dart';
 import '../../view_models/original_layout_controller.dart';
 import 'note_tab.dart';
+import 'note_actions.dart';
 
 /// 书签页签：按摘录或章节名搜索，可跳回原位置或删除。
 class BookmarkTab extends ConsumerStatefulWidget {
@@ -72,16 +71,13 @@ class _BookmarkTabState extends ConsumerState<BookmarkTab> {
     }
     return ListView(
       shrinkWrap: true,
-      padding: const EdgeInsets.symmetric(horizontal: GtSpacing.s4),
+      padding: const EdgeInsets.fromLTRB(GtSpacing.s4, 6, GtSpacing.s4, 0),
       children: [
         for (final bookmark in visible)
           ReaderAnnotationItem(
-            chipLabel: '书签',
-            chipColor: kHighlightGray,
+            key: ValueKey(bookmark.id),
             date: _dateLabel(bookmark.createdAt),
             quote: bookmark.quote.isEmpty ? '（无摘录）' : bookmark.quote,
-            quoteHighlight: null,
-            quoteMaxLines: 3,
             location: _shown!.titles[bookmark.locator.chapterId] ?? '',
             onJump: () async {
               traceBookmark('jump-request', {
@@ -124,6 +120,8 @@ class _BookmarkTabState extends ConsumerState<BookmarkTab> {
               }
             },
             onDelete: () => _delete(context, ref, bookmark),
+            onClear: () =>
+                clearBookEntries(context, ref, bookId, bookmarks: true),
           ),
       ],
     );
@@ -137,27 +135,14 @@ class _BookmarkTabState extends ConsumerState<BookmarkTab> {
   ) async {
     final repository = ref.read(annotationRepositoryProvider);
     final vm = ref.read(readerProvider.notifier);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('删除书签？'),
-        content: const Text('删除后无法恢复，阅读位置和笔记会保留。'),
-        actions: [
-          GtDialogAction(
-            key: const Key('bookmark-delete-cancel'),
-            onPressed: () => Navigator.pop(dialogContext, false),
-            label: '取消',
-          ),
-          GtDialogAction(
-            key: const Key('bookmark-delete-confirm'),
-            role: GtDialogActionRole.danger,
-            onPressed: () => Navigator.pop(dialogContext, true),
-            label: '删除',
-          ),
-        ],
-      ),
+    final confirmed = await confirmEntryRemoval(
+      context,
+      title: '删除书签？',
+      message: '删除后无法恢复，阅读位置和笔记会保留。',
+      cancelKey: const Key('bookmark-delete-cancel'),
+      confirmKey: const Key('bookmark-delete-confirm'),
     );
-    if (confirmed != true) return;
+    if (!confirmed) return;
     try {
       await repository.removeBookmark(bookmark.id);
     } catch (appError, appStack) {

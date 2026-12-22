@@ -1,6 +1,10 @@
 #include "flutter_window.h"
 
 #include <commctrl.h>
+#include <wtsapi32.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Security.Credentials.UI.h>
+#include <UserConsentVerifierInterop.h>
 #include <flutter/standard_method_codec.h>
 #include <optional>
 
@@ -10,6 +14,32 @@
 
 namespace {
 constexpr UINT kSavedClose = WM_APP + 153;
+constexpr UINT kVerified = WM_APP + 155;
+
+// 让 Windows Hello 绑定当前窗口。回调可能来自其他线程，结果交回窗口线程。
+void VerifyDevice(HWND window) {
+  using namespace winrt::Windows::Security::Credentials::UI;
+  using Operation = winrt::Windows::Foundation::IAsyncOperation<UserConsentVerificationResult>;
+  try {
+    const auto interop = winrt::get_activation_factory<UserConsentVerifier,
+                                                      IUserConsentVerifierInterop>();
+    Operation task{nullptr};
+    const winrt::hstring prompt{L"重设分组密码"};
+    winrt::check_hresult(interop->RequestVerificationForWindowAsync(
+        window, static_cast<HSTRING>(winrt::get_abi(prompt)),
+        winrt::guid_of<Operation>(), winrt::put_abi(task)));
+    task.Completed([window](const Operation& operation, auto status) {
+      bool success = false;
+      try {
+        success = status == winrt::Windows::Foundation::AsyncStatus::Completed &&
+                  operation.GetResults() == UserConsentVerificationResult::Verified;
+      } catch (const winrt::hresult_error&) {}
+      PostMessage(window, kVerified, success, 0);
+    });
+  } catch (const winrt::hresult_error&) {
+    PostMessage(window, kVerified, FALSE, 0);
+  }
+}
 
 bool IsValidLogicalSize(const int32_t* value) {
   return value != nullptr && *value > 0 && *value <= 32767;
@@ -105,6 +135,18 @@ bool FlutterWindow::OnCreate() {
     }
     result->Success();
   });
+  private_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "taletin/private",
+      &flutter::StandardMethodCodec::GetInstance());
+  private_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "recover" && !verification_) {
+      verification_ = std::move(result);
+      VerifyDevice(GetHandle());
+    } else {
+      result->Success(flutter::EncodableValue(false));
+    }
+  });
+  WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION);
   listening_ = std::make_unique<WindowsListening>(
       GetHandle(), flutter_controller_->engine()->messenger());
   const HWND view = flutter_controller_->view()->GetNativeWindow();
@@ -129,6 +171,12 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  WTSUnRegisterSessionNotification(GetHandle());
+  if (private_channel_) {
+    private_channel_->SetMethodCallHandler(nullptr);
+    private_channel_.reset();
+    verification_.reset();
+  }
   if (close_channel_) {
     close_channel_->SetMethodCallHandler(nullptr);
     close_channel_.reset();
@@ -150,6 +198,15 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == kVerified && verification_) {
+    auto result = std::move(verification_);
+    result->Success(flutter::EncodableValue(wparam != 0));
+    return 0;
+  }
+  if (private_channel_ && ((message == WM_WTSSESSION_CHANGE && wparam == WTS_SESSION_LOCK) ||
+                           (message == WM_SIZE && wparam == SIZE_MINIMIZED))) {
+    private_channel_->InvokeMethod("lock", nullptr);
+  }
   // MediaPlayer creates other top-level HWNDs. Flutter's last-window check
   // may consequently omit the exit request for our actual reader window.
   if (message == WM_CLOSE && close_ready_) {

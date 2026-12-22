@@ -2,7 +2,7 @@
 ///
 /// 贴着选文摆：优先放在选区下方，下方空间不够就放到上方。
 /// 「复制」始终在第一项；含离线词库的构建在简化排版中接着显示「查词」。
-/// 点「颜色」就地展开色板（黄 / 蓝 / 绿 / 无底色），选一下直接改那条标注，
+/// 点「颜色」就地展开色板（黄 / 蓝 / 绿），选一下直接改那条标注，
 /// 不重新弹一层菜单。
 ///
 /// 保存成功才收起选区；点正文空白处或按返回键都会先收起选区（设计文档 4.1）。
@@ -51,6 +51,7 @@ class SelectionActions extends ConsumerStatefulWidget {
     required this.rects,
     required this.origin,
     required this.pageSize,
+    this.vertical = false,
     this.dictionaryTheme,
   });
 
@@ -66,6 +67,7 @@ class SelectionActions extends ConsumerStatefulWidget {
   /// 页面区域尺寸（用来夹住菜单，别跑出屏幕）
   final Size pageSize;
   final ReadingTheme? dictionaryTheme;
+  final bool vertical;
 
   @override
   ConsumerState<SelectionActions> createState() => _SelectionActionsState();
@@ -89,8 +91,15 @@ class _SelectionActionsState extends ConsumerState<SelectionActions> {
     final existing = overlapping.isEmpty ? null : overlapping.first;
     final dictionaryTheme = widget.dictionaryTheme;
 
+    // 跨列时，末字可能在首字上方。用整个竖排选区找留白，避免菜单盖住选文。
+    final selected = widget.vertical
+        ? widget.rects
+              .reduce((a, b) => a.expandToInclude(b))
+              .shift(widget.origin)
+        : null;
     return CustomSingleChildLayout(
       delegate: _MenuLayout(
+        verticalBounds: selected,
         anchorTop: widget.origin.dy + widget.rects.first.top,
         anchorBottom: widget.origin.dy + widget.rects.last.bottom,
         anchorLeft: widget.origin.dx + widget.rects.first.left,
@@ -240,7 +249,7 @@ class _SelectionActionsState extends ConsumerState<SelectionActions> {
   /// 高亮/改颜色：把这一段与相交的旧标注合成一条，颜色用这次选的，
   /// 想法沿用最新那条已有的（合并口径见 [_mergedTarget]）。
   Future<void> _applyColor(
-    AnnotationColor? color,
+    AnnotationColor color,
     List<Annotation> overlapping,
   ) async {
     final target = await _mergedTarget(ref, overlapping);
@@ -429,18 +438,14 @@ class _SelectionActionsState extends ConsumerState<SelectionActions> {
   }
 }
 
-/// 色板：黄 / 蓝 / 绿 / 无底色，各带文字标签
+/// 色板：黄 / 蓝 / 绿，各带文字标签
 class _ColorRow extends StatelessWidget {
   const _ColorRow({required this.onPick});
 
-  final ValueChanged<AnnotationColor?> onPick;
+  final ValueChanged<AnnotationColor> onPick;
 
-  static const List<AnnotationColor?> _choices = [
-    AnnotationColor.yellow,
-    AnnotationColor.blue,
-    AnnotationColor.green,
-    null,
-  ];
+  // 普通高亮的空颜色保存时会回退为黄色，只提供实际可保存的颜色。
+  static const _choices = AnnotationColor.values;
 
   @override
   Widget build(BuildContext context) {
@@ -468,8 +473,9 @@ class _ColorRow extends StatelessWidget {
                   ),
                   alignment: Alignment.center,
                   child: Text(
-                    color?.label ?? '无',
-                    style: GtText.caption(colors.textPrimary)
+                    color.label,
+                    // 三个色块始终是浅底，夜间模式也需要深色标签。
+                    style: GtText.caption(GtColors.light.textPrimary)
                         .copyWith(fontSize: 12),
                   ),
                 ),
@@ -488,12 +494,15 @@ class _ColorRow extends StatelessWidget {
 /// 位置用实际子组件尺寸算，色板展开后菜单变高也能重新摆对。
 class _MenuLayout extends SingleChildLayoutDelegate {
   const _MenuLayout({
+    this.verticalBounds,
     required this.anchorTop,
     required this.anchorBottom,
     required this.anchorLeft,
     required this.pageSize,
     required this.gap,
   });
+
+  final Rect? verticalBounds;
 
   /// 选区上下沿与左沿（页面坐标）
   final double anchorTop;
@@ -514,20 +523,33 @@ class _MenuLayout extends SingleChildLayoutDelegate {
 
   @override
   Offset getPositionForChild(Size size, Size childSize) {
-    final below = anchorBottom + gap + childSize.height <= size.height;
+    final bottomEdge = verticalBounds?.bottom ?? anchorBottom;
+    final topEdge = verticalBounds?.top ?? anchorTop;
+    final below = bottomEdge + gap + childSize.height <= size.height;
     final double top = below
-        ? anchorBottom + gap
-        : anchorTop - gap - childSize.height;
+        ? bottomEdge + gap
+        : topEdge - gap - childSize.height;
     final horizontalSpace = math.max(0.0, size.width - childSize.width);
     final inset = math.min(GtSpacing.s3, horizontalSpace / 2);
     final left = anchorLeft.clamp(inset, horizontalSpace - inset);
     final double maxTop = math.max(0.0, size.height - childSize.height);
+    if (!below && top < 0 && verticalBounds != null) {
+      final box = verticalBounds!;
+      final y = (box.center.dy - childSize.height / 2).clamp(0.0, maxTop);
+      if (box.left - gap - childSize.width >= inset) {
+        return Offset(box.left - gap - childSize.width, y);
+      }
+      if (box.right + gap <= horizontalSpace - inset) {
+        return Offset(box.right + gap, y);
+      }
+    }
     final double clampedTop = top.clamp(0.0, maxTop).toDouble();
     return Offset(left.toDouble(), clampedTop);
   }
 
   @override
   bool shouldRelayout(covariant _MenuLayout oldDelegate) =>
+      oldDelegate.verticalBounds != verticalBounds ||
       oldDelegate.anchorTop != anchorTop ||
       oldDelegate.anchorBottom != anchorBottom ||
       oldDelegate.anchorLeft != anchorLeft ||

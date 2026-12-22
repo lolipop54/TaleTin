@@ -27,6 +27,9 @@ class PublicationFontLoader {
   final _pending = <Object, Future<PublicationFontSet>>{};
   final _pendingResources = <(Object, String), Future<String?>>{};
   // null 表示该版归档缺少文件或文件头不是字体。临时读取或注册失败仍会重试。
+  // 与别名一起淘汰。各章引用相同字节，按需创建竖排字形，避免再次解压字体。
+  final _fontData = <String, Uint8List>{};
+  int _byteCount = 0;
   final _aliases = <(Object, String), String?>{};
   final _reading = <String, _FontBookWindow>{};
   // Flutter 注册后按进程持有字体。相同字节使用同一个别名，不按书重复注册。
@@ -115,6 +118,7 @@ class PublicationFontLoader {
     EpubSourceSession? source;
     final window = _reading[bookId];
     final families = <String, List<PublicationFace>>{};
+    final sourcesByAlias = <String, Uint8List>{};
     final loadedPaths = <String, String?>{};
     try {
       for (final face in faces) {
@@ -136,7 +140,8 @@ class PublicationFontLoader {
           if (!path.startsWith('res/')) continue;
           final entry = path.substring(4);
           final key = (sourceKey, entry);
-          if (_aliases.containsKey(key)) {
+          if (_aliases.containsKey(key) &&
+              (_aliases[key] == null || _fontData.containsKey(_aliases[key]))) {
             alias = _aliases.remove(key);
             _aliases[key] = alias;
           } else if (loadedPaths.containsKey(entry)) {
@@ -171,7 +176,11 @@ class PublicationFontLoader {
             }
             loadedPaths[entry] = alias;
           }
-          if (alias != null) break;
+          if (alias != null) {
+            final bytes = _fontData[alias];
+            if (bytes != null) sourcesByAlias[alias] = bytes;
+            break;
+          }
         }
         if (alias != null) {
           (families[name] ??= []).add((
@@ -213,7 +222,7 @@ class PublicationFontLoader {
           ),
         )
         .toString();
-    return PublicationFontSet(families, identity);
+    return PublicationFontSet(families, identity, sources: sourcesByAlias);
   }
 
   Future<String?> _registerResource(
@@ -244,6 +253,15 @@ class PublicationFontLoader {
       final alias = 'gt-book-${data.digest}';
       final task = _registered[alias] ??= _register(alias, bytes);
       final result = await task;
+      if (result != null && !_fontData.containsKey(alias)) {
+        while (_fontData.isNotEmpty &&
+            (_byteCount + bytes.length > 24 * 1024 * 1024 ||
+                _fontData.length >= 48)) {
+          _byteCount -= _fontData.remove(_fontData.keys.first)!.length;
+        }
+        _fontData[alias] = bytes;
+        _byteCount += bytes.length;
+      }
       if (result == null && identical(_registered[alias], task)) {
         _registered.remove(alias);
       }

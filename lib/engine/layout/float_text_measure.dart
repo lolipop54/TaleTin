@@ -11,6 +11,8 @@ extension FloatTextMeasurement on BlockMeasurer {
     required double parentWidth,
     required double paragraphTop,
     required bool withIndent,
+    // 仅在浮图组跨页且行宽发生变化时记录实际行顶。页底余白不算入正文高度。
+    ({double height, List<double> tops})? pages,
   }) {
     final parts = <MeasuredBlock>[], limits = <MeasuredBlock, int>{};
     List<({double left, double right})>? intervals;
@@ -102,6 +104,25 @@ extension FloatTextMeasurement on BlockMeasurer {
       var count = part.lines.length, lineTop = y + part.bodyTop;
       for (var i = 0; i < part.lines.length; i++) {
         final line = part.lines[i];
+        final leading = i == 0 ? part.bodyTop : 0.0;
+        if (pages != null) {
+          final top = lineTop - leading;
+          final placed = parallelLineTop(
+            top,
+            parallelLineHeight(part, i),
+            pages.height,
+          );
+          if (placed > top) {
+            // 这一行还没落纸。先到新页再取可用宽度，重试时不退回上页。
+            lineTop = placed + leading;
+            if (i == 0) {
+              y = placed;
+              count = 0;
+              firstHeight = line.height;
+              break;
+            }
+          }
+        }
         final actual = floatLineInterval(
           floats,
           parentWidth,
@@ -135,6 +156,7 @@ extension FloatTextMeasurement on BlockMeasurer {
             break;
           }
         }
+        pages?.tops.add(lineTop - leading - (i == 0 ? gap : 0));
         lineTop += line.height;
       }
       if (count == 0 && first != null) continue;

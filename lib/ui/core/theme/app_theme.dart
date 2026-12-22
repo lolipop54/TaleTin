@@ -34,6 +34,11 @@ abstract final class GtText {
     fontFamily: family,
   );
 
+  static TextStyle mainPageTitle(Color color) => pageTitle(color).copyWith(
+    fontSize: GtSize.mainPageTitle,
+    height: GtSize.mainTitleLineHeight,
+  );
+
   /// text.sectionTitle 15 / w600 / 1.35
   static TextStyle sectionTitle(Color c, {String? family}) => TextStyle(
     fontSize: 15,
@@ -112,7 +117,9 @@ abstract final class GtTheme {
       secondary: c.actionPrimary,
       onSecondary: c.onPrimary,
       error: c.danger,
-      onError: Colors.white,
+      onError: brightness == Brightness.dark
+          ? GtColors.dark.onPrimary
+          : Colors.white,
       surface: c.surface,
       onSurface: c.textPrimary,
       surfaceContainerHighest: c.subtle,
@@ -124,6 +131,21 @@ abstract final class GtTheme {
       useMaterial3: true,
       brightness: brightness,
       colorScheme: colorScheme,
+      // 仅设置 ColorScheme 时，部分旧控件仍会使用 Flutter 默认蓝色。
+      primaryColorLight: GtPalette.primaryLightTone,
+      primaryColorDark: GtPalette.primaryDeepTone,
+      secondaryHeaderColor: brightness == Brightness.dark
+          ? GtPalette.primarySoftToneDark
+          : GtPalette.primarySoftTone,
+      buttonTheme: ButtonThemeData(
+        colorScheme: colorScheme,
+        buttonColor: c.actionPrimary,
+      ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: c.actionPrimary,
+        selectionHandleColor: c.actionPrimary,
+        selectionColor: c.actionPrimary.withValues(alpha: .4),
+      ),
       scaffoldBackgroundColor: c.canvas,
       // 字体文件已在首帧前准备；null 使用 Flutter 的系统默认字体。
       fontFamily: fontFamily,

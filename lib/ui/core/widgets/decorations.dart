@@ -2,47 +2,23 @@ import 'package:flutter/material.dart';
 
 import '../theme/gt_tokens.dart';
 
-/// 设置分区标题，文字右侧保留一个小书页折角。
-class FoldCornerHeading extends StatelessWidget {
-  const FoldCornerHeading(this.title, {super.key, this.style});
-
-  final String title;
-  final TextStyle? style;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Flexible(child: Text(title, style: style)),
-      const SizedBox(width: GtSpacing.s2),
-      const Padding(
-        padding: EdgeInsets.only(top: 2),
-        child: FoldCorner(height: 19),
-      ),
-    ],
-  );
-}
-
 /// 纸角折起装饰（参考图里的蓝色小折角）：
 /// 上端收尖，蓝色折面向右下展开，下面露出白色纸面与轻微投影。
 /// 高度由 [height] 控制，宽度为高度的 0.60。
 class FoldCorner extends StatelessWidget {
-  const FoldCorner({
-    super.key,
-    this.height = 16,
-    this.color = const Color(0xFF2468C9),
-  });
+  const FoldCorner({super.key, this.height = 16, this.color});
 
   final double height;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: height * 0.60,
       height: height,
-      child: CustomPaint(painter: _SmallFoldPainter(color)),
+      child: CustomPaint(
+        painter: _SmallFoldPainter(color ?? context.gtColors.actionPrimary),
+      ),
     );
   }
 }
@@ -68,7 +44,7 @@ class _SmallFoldPainter extends CustomPainter {
         ..color = const Color(0x33000000)
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, h * 0.055),
     );
-    canvas.drawPath(paper, Paint()..color = const Color(0xFFFCFBF8));
+    canvas.drawPath(paper, Paint()..color = GtPalette.bookPaper);
     // 折痕位于左下，蓝面从同一个上端尖点向右下尖点展开。
     final fold = Path()
       ..moveTo(w * 0.24, h * 0.02)
@@ -77,29 +53,27 @@ class _SmallFoldPainter extends CustomPainter {
       ..close();
     canvas.drawPath(
       fold,
-      Paint()..shader = LinearGradient(
-        colors: [Color.lerp(color, Colors.white, 0.16)!, color],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ).createShader(Offset.zero & size),
+      Paint()
+        ..shader = LinearGradient(
+          colors: [Color.lerp(color, Colors.white, 0.16)!, color],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ).createShader(Offset.zero & size),
     );
   }
 
   @override
-  bool shouldRepaint(_SmallFoldPainter oldDelegate) => oldDelegate.color != color;
+  bool shouldRepaint(_SmallFoldPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 /// 卡片右上角的折角：等比放大设置页的蓝白纸张折角，
 /// 贴在卡片右上角的外侧（参考图 04 / 06 的卡片）。
 class CardFoldCorner extends StatelessWidget {
-  const CardFoldCorner({
-    super.key,
-    this.height = 48,
-    this.color = const Color(0xFF2468C9),
-  });
+  const CardFoldCorner({super.key, this.height = 48, this.color});
 
   final double height;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) =>
@@ -112,19 +86,21 @@ class RibbonBookmark extends StatelessWidget {
     super.key,
     this.width = 26,
     this.height = 52,
-    this.color = const Color(0xFF2468C9),
+    this.color,
   });
 
   final double width;
   final double height;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: width,
       height: height,
-      child: CustomPaint(painter: _RibbonPainter(color)),
+      child: CustomPaint(
+        painter: _RibbonPainter(color ?? context.gtColors.actionPrimary),
+      ),
     );
   }
 }
@@ -152,8 +128,7 @@ class _RibbonPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_RibbonPainter oldDelegate) =>
-      oldDelegate.color != color;
+  bool shouldRepaint(_RibbonPainter oldDelegate) => oldDelegate.color != color;
 }
 
 /// 书架封面标签：像夹在书里的书签，只有上半截露在封面之上。
@@ -178,14 +153,15 @@ class CoverFlag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      constraints: const BoxConstraints(minWidth: flagWidth, minHeight: flagHeight),
+      constraints: const BoxConstraints(
+        minWidth: flagWidth,
+        minHeight: flagHeight,
+      ),
       alignment: Alignment.center,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
         color: background,
-        borderRadius: const BorderRadius.vertical(
-          top: Radius.circular(4),
-        ),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
       ),
       child: Text(
         label,
@@ -217,6 +193,7 @@ class VerticalText extends StatelessWidget {
 
   final String text;
   final TextStyle style;
+
   /// 字与字之间的额外间距
   final double spacing;
 

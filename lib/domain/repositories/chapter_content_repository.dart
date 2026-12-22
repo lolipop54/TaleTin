@@ -9,6 +9,7 @@ library;
 import 'dart:typed_data';
 
 import '../models/book_document.dart';
+import '../models/picture_reading.dart';
 import '../models/locator.dart';
 import '../models/book.dart';
 import '../services/chapter_sections.dart';
@@ -47,6 +48,9 @@ class ContentFailure implements Exception {
 }
 
 abstract class ChapterContentRepository {
+  Future<PictureIndex?> pictureIndex(String bookId, int contentVersion) async =>
+      null;
+
   /// 文件仓库可在后台把逐章读取和匹配放在一起，避免整章文字往返界面。
   /// 内存替身保持原有逐章接口；null 表示没有专门的后台实现。
   Future<Map<String, Locator?>?> matchSourcePositions(
@@ -87,6 +91,13 @@ abstract class ChapterContentRepository {
 
   /// 有磁盘缓存的仓库核验来源后优先读图，其他仓库沿用按页渲染。
   Future<Uint8List> pdfThumbnail(
+    String bookId,
+    Chapter page,
+    int width,
+    Future<Uint8List> Function() render,
+  ) => pageThumbnail(bookId, page, width, render);
+
+  Future<Uint8List> pageThumbnail(
     String bookId,
     Chapter page,
     int width,

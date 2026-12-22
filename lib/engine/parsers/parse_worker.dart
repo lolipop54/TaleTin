@@ -1,6 +1,6 @@
 /// 解析工作的可取消 worker isolate（设计文档 6.1）。
 ///
-/// 解压与正文转换放在每任务独立的 worker 里：取消即终止 worker，
+/// 解压与正文转换在独立的 worker 里执行，取消时等待它退出。
 /// worker 只写调用方给出的暂存目录，终止不会留下可见的半本书。
 /// worker 内不能使用平台通道，因此 TXT 的转码在进入 worker 之前完成。
 library;
@@ -17,6 +17,7 @@ import 'package:direct_read_rust/direct_read_rust.dart';
 import '../../core/diagnostics/import_timing.dart';
 import '../../core/concurrency/background_compute.dart';
 import '../../core/errors/import_error.dart';
+import '../../core/io/source_digest.dart';
 import '../../domain/models/book.dart';
 import '../../domain/models/book_document.dart';
 import '../../domain/models/import_job.dart';
@@ -25,6 +26,7 @@ import 'epub/epub_parser.dart';
 import 'mobi/mobi_parser.dart';
 import 'txt/txt_parser.dart';
 import 'pdf/pdf_parser.dart';
+import 'image_archive/image_archive_parser.dart';
 import '../normalization/source_position_cache.dart';
 import '../../domain/models/source_position_preparation.dart';
 
@@ -67,26 +69,61 @@ class ParseWorker {
     final completer = Completer<BookDocument>();
     var settled = false;
     var cancelling = false;
+    Future<void>? digestTask;
 
-    // 取消即终止 worker（设计文档 6.1）：token 不是事件流，这里按固定间隔轮询
-    final cancelWatch = Timer.periodic(const Duration(milliseconds: 200), (_) {
+    SendPort? cancelPort;
+    Timer? stopTimeout;
+    void requestStop() {
       if (settled || cancelling || !cancel.isCancelled()) return;
       cancelling = true;
-      isolate.kill(priority: Isolate.immediate);
-      // 同步 FFI 调用要先返回才能终止 isolate。等 onExit 后再让导入层
-      // 删除暂存目录，避免原生解析还在写文件时就清理或开始下一本。
-    });
+      if (request.format != BookFormat.epub && !request.format.isMobi) {
+        isolate.kill(priority: Isolate.immediate);
+        return;
+      }
+      // Windows 上直接杀掉解析任务会跳过归档的 close，导致原文件无法移动。
+      // 先在批次边界停下，只有解析迟迟不退出时才走原先的强制停止。
+      cancelPort?.send(true);
+      stopTimeout = Timer(const Duration(seconds: 2), () {
+        isolate.kill(priority: Isolate.immediate);
+      });
+    }
+
+    final cancelWatch = Timer.periodic(
+      const Duration(milliseconds: 200),
+      (_) => requestStop(),
+    );
 
     receivePort.listen((message) {
       if (settled) return;
-      if (cancelling && message != null) return;
+      if (message is SendPort) {
+        if (cancelling) {
+          message.send(const ImportFailure(ImportErrorCode.cancelled));
+          return;
+        }
+        // 校验任务由导入入口持有。解析任务即使被取消，清理也会等文件关闭。
+        digestTask = _sendDigest(request.sourcePath, message);
+        return;
+      }
       if (message is Map) {
+        if (message['cancelPort'] case final SendPort port) {
+          cancelPort = port;
+          // 刚启动时就取消，也要先等工作线程送来控制端口。
+          if (cancelling) {
+            port.send(true);
+          } else {
+            requestStop();
+          }
+          return;
+        }
+        if (cancelling) return;
         if (message['cover'] case final Uint8List bytes) {
           onCover?.call(bytes);
+          if (cancelPort != null) requestStop();
           return;
         }
         if (message.containsKey('progress')) {
           onProgress((message['progress'] as num?)?.toDouble());
+          if (cancelPort != null) requestStop();
           return;
         }
         final document = message['document'];
@@ -120,9 +157,19 @@ class ParseWorker {
       return await completer.future;
     } finally {
       cancelWatch.cancel();
+      stopTimeout?.cancel();
       receivePort.close();
       // 正常结束或异常都终止 worker，释放解析期间占用的内存
       isolate.kill(priority: Isolate.immediate);
+      await digestTask;
+    }
+  }
+
+  static Future<void> _sendDigest(String path, SendPort target) async {
+    try {
+      target.send(await parallelImportDigest(path));
+    } catch (error) {
+      target.send(ImportFailure(ImportErrorCode.unknown, '$error'));
     }
   }
 
@@ -162,11 +209,31 @@ class _WorkerRequest {
   final int features;
 }
 
+Future<String> _requestDigest(SendPort parent) async {
+  final reply = ReceivePort();
+  try {
+    parent.send(reply.sendPort);
+    final value = await reply.first;
+    if (value is ImportFailure) throw value;
+    return value as String;
+  } finally {
+    reply.close();
+  }
+}
+
 /// worker 入口：解析 + 写清单，结果与进度经 [SendPort] 回传。
 Future<void> _workerMain(_WorkerRequest message) async {
   ProcessingFeatures.configureExperiment(message.features);
   final sendPort = message.sendPort;
   final request = message.request;
+  final publication =
+      request.format == BookFormat.epub || request.format.isMobi;
+  var cancelled = false;
+  final commands = publication ? ReceivePort() : null;
+  if (commands != null) {
+    commands.listen((_) => cancelled = true);
+    sendPort.send({'cancelPort': commands.sendPort});
+  }
   final timing = traceImportPerf && request.format == BookFormat.epub
       ? ImportTiming('epub_worker')
       : null;
@@ -175,6 +242,16 @@ Future<void> _workerMain(_WorkerRequest message) async {
     final sourceBefore = request.indexedContent
         ? File(request.sourcePath).statSync()
         : null;
+    // 记录原件状态之后再发起校验，完成后仍要核对原件是否变化。
+    Future<String>? pendingDigest;
+    if (publication &&
+        sourceBefore != null &&
+        sourceBefore.size >= 8 * 1024 * 1024 &&
+        ProcessingFeatures.nativeHash) {
+      pendingDigest = _requestDigest(sendPort);
+      // 解析失败时可能提前退出。校验失败仍在生成索引时通过 await 抛出。
+      pendingDigest.ignore();
+    }
     if (request.format == BookFormat.txt) {
       document = await const TxtParser().parse(
         request,
@@ -187,21 +264,30 @@ Future<void> _workerMain(_WorkerRequest message) async {
         onCover: (bytes) => sendPort.send({'cover': bytes}),
         onProgress: (fraction) => sendPort.send({'progress': fraction}),
       );
-    } else if (request.format.isMobi) {
-      document = await const MobiParser().parse(
+    } else if (request.format.isImageArchive) {
+      document = await const ImageArchiveParser().parse(
         request,
         onCover: (bytes) => sendPort.send({'cover': bytes}),
         onProgress: (fraction) => sendPort.send({'progress': fraction}),
-        isCancelled: _neverCancelled,
+      );
+    } else if (request.format.isMobi) {
+      document = await const MobiParser().parse(
+        request,
+        pendingDigest: pendingDigest,
+        onCover: (bytes) => sendPort.send({'cover': bytes}),
+        onProgress: (fraction) => sendPort.send({'progress': fraction}),
+        isCancelled: () => cancelled,
       );
     } else {
       document = await const EpubParser().parse(
         request,
+        pendingDigest: pendingDigest,
         onCover: (bytes) => sendPort.send({'cover': bytes}),
         onProgress: (fraction) => sendPort.send({'progress': fraction}),
-        isCancelled: _neverCancelled,
+        isCancelled: () => cancelled,
       );
     }
+    if (cancelled) throw const ImportFailure(ImportErrorCode.cancelled);
     timing?.mark('parser');
     if (sourceBefore != null) {
       final after = File(request.sourcePath).statSync();
@@ -224,6 +310,8 @@ Future<void> _workerMain(_WorkerRequest message) async {
       'failure': ImportErrorCode.unknown.code,
       'detail': '$error',
     });
+  } finally {
+    commands?.close();
   }
 }
 
@@ -248,7 +336,7 @@ void _writeManifest(ParseRequest request, BookDocument document) {
   SourcePositionCache.write(request.workDir, document.locationMatches);
 }
 
-/// worker 内的取消恒为 false：取消由主 isolate 直接终止 worker 完成。
+/// TXT 的扫描任务沿用直接终止的取消方式。
 bool _neverCancelled() => false;
 
 void _writeManifestSnapshot((ParseRequest, BookDocument) input) =>

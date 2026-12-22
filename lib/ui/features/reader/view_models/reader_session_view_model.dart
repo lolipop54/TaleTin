@@ -18,9 +18,11 @@ import '../../../../core/diagnostics/listening_follow_diagnostics.dart';
 import '../../../../core/diagnostics/reader_recovery_diagnostics.dart';
 import '../../../../data/services/toc_index_compute.dart';
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'reader_session_state.dart';
+import '../../../../engine/layout/vertical/writing_direction.dart';
 import '../../../../core/diagnostics/first_seek_experiments.dart';
 import '../../../../core/diagnostics/reader_delivery_experiments.dart';
 import 'original_layout_controller.dart';
@@ -47,6 +49,7 @@ import '../../../../domain/services/txt_chapter_sections.dart';
 import '../../../../domain/models/book.dart';
 import '../../../../domain/models/bookmark.dart';
 import '../../../../domain/models/locator.dart';
+import '../../../../domain/models/picture_reading.dart';
 import '../../../../domain/models/reading_settings.dart';
 import '../../../../domain/repositories/reading_position_repository.dart';
 import '../../../../domain/repositories/chapter_content_repository.dart';
@@ -64,6 +67,7 @@ import '../../../../engine/parsers/epub/publication_section_store.dart';
 import '../../../../engine/parsers/epub/toc_progress_entries.dart';
 
 part 'reader_layout_coordinator.dart';
+part 'reader_neighbor_preparation.dart';
 part 'reader_opening_position.dart';
 part 'reader_indexed_txt_layout.dart';
 part 'reader_original_position.dart';
@@ -94,7 +98,6 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
   _SpreadOrder? _spreadOrder;
   ReaderSession get _scanSession => state.requireValue;
   ReaderSession? get _progressSession => state.value;
-  Ref get _sessionRef => ref;
   void _publishPdfSession(ReaderSession value) => state = AsyncData(value);
   void _publishScan(ReaderSession session) => state = AsyncData(session);
   Future<void> goToProgress(double fraction, {bool waitForOriginal = false}) =>
@@ -184,7 +187,7 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
   @override
   final _restoreArrivals = <ReadingLayoutMode, Locator>{};
   final _visualPresenters = <Object>{};
-  (Object, int)? _confirmedPage;
+  (Object?, int, PictureReading?, ImageSide?)? _confirmedPage;
   ReadingPosition? _confirmedVisualPosition;
   void attachVisualPresenter(Object owner) => _visualPresenters.add(owner);
   void detachVisualPresenter(Object owner) => _visualPresenters.remove(owner);
@@ -296,6 +299,7 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
       'load chapters',
       () => books.chaptersOf(bookId),
     );
+    if (!ref.mounted) throw const LayoutCancelled();
     if (chapters.isEmpty) {
       throw const ReaderFailure('这本书没有可阅读的正文，请重新导入');
     }
@@ -305,6 +309,7 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
       'load settings-font',
       () => ref.read(readerSettingsProvider(bookId).future),
     );
+    if (!ref.mounted) throw const LayoutCancelled();
     _mode = book.format.supportsOriginalLayout
         ? settings.settings.layoutMode
         : ReadingLayoutMode.simplified;
@@ -397,12 +402,32 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
         'fontSize': settings.settings.fontSize,
       })?.finish();
     }
+    if (book.format.isImageArchive) {
+      ref.listen(
+        readerSettingsProvider(bookId).select((s) => s.value?.pictures),
+        (_, pictures) {
+          final current = state.value;
+          if (pictures == null || current == null) return;
+          // 方向或拆分策略改变前，先把旧方向下隐含的首半固定为物理左右侧。
+          state = AsyncData(
+            current.copyWith(
+              pictures: pictures,
+              spreadTarget: !current.scrolling && current.pictureSide != null
+                  ? current.currentAnchor
+                  : null,
+            ),
+          );
+        },
+      );
+    }
     return ReaderSession(
+      pictures: settings.pictures,
       book: book,
       chapters: chapters,
       chapterIndex: chapterIndex,
       content: first,
-      scrolling: scrolling,
+      scrolling:
+          scrolling && !readsRightToLeft(book.format, first, settings.settings),
     );
   });
 
@@ -471,7 +496,7 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
         _visualPresenters.isNotEmpty &&
         !_mode.isOriginal &&
         !session.scrolling &&
-        _confirmedPage != (session.layout?.identity, session.pageIndex);
+        _confirmedPage != session.visualPageKey;
     final position = waitingForPaint
         ? _confirmedVisualPosition
         : _visualPosition(session);
@@ -716,7 +741,10 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
           state.requireValue.copyWith(
             layout: prepared,
             pageIndex: page,
-            spreadTarget: prepared.options.settings.spreadEnabled
+            spreadTarget:
+                session.book.format.isImageArchive ||
+                    prepared.options.settings.spreadEnabled ||
+                    prepared.rightToLeft
                 ? locator
                 : null,
           ),

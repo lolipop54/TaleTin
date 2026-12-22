@@ -14,7 +14,8 @@ const double kHandleAnchorOffset = kHandleTouchSize / 2 - kHandleCenterOffset;
 
 /// 细竖线贯穿端点字高，底部接带白边的小圆点；分页、拖动与滚动共用。
 class SelectionHandlePainter extends CustomPainter {
-  const SelectionHandlePainter({required this.color, required this.lineHeight});
+  const SelectionHandlePainter({required this.color, required this.lineHeight, this.columnWidth});
+  final double? columnWidth;
 
   final Color color;
   final double lineHeight;
@@ -24,11 +25,12 @@ class SelectionHandlePainter extends CustomPainter {
     Offset anchor, {
     required Color color,
     required double lineHeight,
+    double? columnWidth,
   }) {
     final fill = Paint()..color = color;
     final center = anchor + const Offset(0, kHandleCenterOffset);
     canvas.drawRect(
-      Rect.fromLTRB(
+      columnWidth != null ? Rect.fromCenter(center:anchor, width:columnWidth, height:kHandleStrokeWidth) : Rect.fromLTRB(
         anchor.dx - kHandleStrokeWidth / 2,
         anchor.dy - lineHeight,
         anchor.dx + kHandleStrokeWidth / 2,
@@ -51,9 +53,10 @@ class SelectionHandlePainter extends CustomPainter {
     Offset(size.width / 2, kHandleAnchorOffset),
     color: color,
     lineHeight: lineHeight,
+    columnWidth: columnWidth,
   );
 
   @override
   bool shouldRepaint(SelectionHandlePainter old) =>
-      old.color != color || old.lineHeight != lineHeight;
+      old.color != color || old.lineHeight != lineHeight || old.columnWidth != columnWidth;
 }

@@ -345,7 +345,22 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
     if (positioned) _lastPositionedSession = current;
     final session = positioned ? current : _lastPositionedSession ?? current;
     // 拖动值只用于面板反馈，不等待分页/位置回报，也不连续重载正文。
-    final progress = _dragProgress ?? session?.readingProgress ?? 0;
+    var visibleProgress = session?.readingProgress ?? 0.0;
+    if (session != null &&
+        session.book.format.isImageArchive &&
+        session.usesSimplifiedSpread) {
+      final shown = ref.watch(visibleSpreadProvider(widget.bookId));
+      if (spreadShowsSession(shown, session)) {
+        final last = ref
+            .watch(readerSettingsProvider(widget.bookId))
+            .value
+            ?.pictures
+            ?.index
+            .byId[shown.last.layout.chapterId];
+        if (last != null) visibleProgress = session.readingProgressAt(last, 0);
+      }
+    }
+    final progress = _dragProgress ?? visibleProgress;
     // 章名查询与换章同一口径：拖动时用滑块值（它就是要落到的位置），
     // 其余用内容文本位置
     final position = _dragProgress ?? session?.tocContentProgress ?? 0;
@@ -370,6 +385,16 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
                 .returnToOrigin(),
           )
         : null;
+    // 进度条按钮在截图之外，原位置恢复后与正文一起淡出。
+    Widget returnSlot(EdgeInsets padding) => AnimatedSwitcher(
+      duration: Duration.zero,
+      reverseDuration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : pageFadeDuration,
+      child: returnButton == null
+          ? null
+          : Padding(padding: padding, child: returnButton),
+    );
     if (readerUsesDesktopPanels) {
       return Positioned(
         left: 0,
@@ -387,11 +412,7 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
                     text: notice,
                   ),
                 ),
-              if (returnButton != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: returnButton,
-                ),
+              returnSlot(const EdgeInsets.only(bottom: 8)),
               DesktopReaderProgress(
                 key: const ValueKey('windows-reader-progress'),
                 theme: theme,
@@ -447,11 +468,7 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
                       ),
                     ),
                   ),
-                if (_showProgress && returnButton != null)
-                  Padding(
-                    padding: horizontal.copyWith(bottom: 12),
-                    child: returnButton,
-                  ),
+                if (_showProgress) returnSlot(horizontal.copyWith(bottom: 12)),
                 Container(
                   // 安全区只给按钮让位，面板底色仍需遮住边缘的阅读信息。
                   color: theme.background,
@@ -540,7 +557,7 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
                               ),
                       ),
                       ReaderToolbar(
-                        showListening: !ref.watch(pdfModeProvider(bookId)),
+                        showListening: ref.watch(textToolsProvider(bookId)),
                         theme: theme,
                         onSelect: (panel) => unawaited(_openPanel(panel)),
                       ),

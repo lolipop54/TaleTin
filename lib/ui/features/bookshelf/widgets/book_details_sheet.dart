@@ -27,8 +27,11 @@ Future<void> showBookDetailsSheet(
     await BookCoverResources.prepare();
   } else if (coverPath != null) {
     // 以面板实际使用的尺寸解码，开场时封面和文字一起出现。
-    final width = (_coverWidth * MediaQuery.devicePixelRatioOf(context))
-        .round();
+    final width =
+        (_coverWidth *
+                GtSize.bookFaceFraction *
+                MediaQuery.devicePixelRatioOf(context))
+            .round();
     await precacheImage(
       BookCover.imageProvider(
         coverPath,
@@ -221,12 +224,13 @@ class _BookDetailsSheetState extends State<_BookDetailsSheet> {
                   SizedBox(
                     width: _coverWidth,
                     child: BookCover(
+                      bound: true,
+                      displayWidth: _coverWidth,
                       bookId: _book.id,
                       title: _book.title,
                       author: _book.author,
                       imagePath: widget.coverPath,
-                      preset: _book.coverChoice?.preset,
-                      showImageText: _book.coverChoice?.imagePath != null,
+                      choice: _book.coverChoice,
                     ),
                   ),
                   const SizedBox(width: GtSpacing.s2),

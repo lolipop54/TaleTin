@@ -13,6 +13,7 @@ void completeKindleTocPositions(
   Map<String, Map<String, double?>> positions,
   Map<String, Map<String, double>> headings, {
   bool Function()? isCancelled,
+  bool includeSingle = false,
 }) {
   final titlesByChapter = collectTocTitles(toc);
   final pending = <String, List<String>>{};
@@ -41,7 +42,7 @@ void completeKindleTocPositions(
     final fragments = {
       for (final title in titles ?? const <TocTitleRef>[]) title.anchorId ?? '',
     };
-    if ((titles?.length ?? 0) < 2 ||
+    if ((!includeSingle && (titles?.length ?? 0) < 2) ||
         fragments.every((fragment) => fragment.isEmpty)) {
       positions.remove(path);
       headings.remove(path);

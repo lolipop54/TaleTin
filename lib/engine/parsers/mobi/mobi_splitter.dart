@@ -13,17 +13,27 @@ class MobiSplit {
 /// 在块边界关闭/重新打开祖先标签，让跨片段的字体、缩进和容器样式继续生效。
 Future<MobiSplit?> splitMobiHtml(
   File file, {
+  bool preferPageBreaks = true,
   void Function(int processedBytes)? onProgress,
 }) async {
-  return _scanMobiHtml(file.openRead(), _Splitter(file), onProgress);
+  return _scanMobiHtml(
+    file.openRead(),
+    _Splitter(file, preferPageBreaks: preferPageBreaks),
+    onProgress,
+  );
 }
 
 /// Shares the legacy split decisions, recording source spans instead of files.
 Future<MobiSplit?> indexMobiHtml(
   String name,
   Stream<List<int>> input,
-  MobiSplitRecipes recipes,
-) => _scanMobiHtml(input, _Splitter(File(name), recipes: recipes), null);
+  MobiSplitRecipes recipes, {
+  bool preferPageBreaks = true,
+}) => _scanMobiHtml(
+  input,
+  _Splitter(File(name), recipes: recipes, preferPageBreaks: preferPageBreaks),
+  null,
+);
 
 class MobiSplitRecipes {
   final segments = <String, List<Object>>{};
@@ -96,7 +106,7 @@ Future<MobiSplit?> _scanMobiHtml(
       }
       if (start > at) splitter.text(pending.substring(at, start));
       var end = start + 1;
-      String? quote;
+      int? quote;
       if (pending.startsWith('<!--', start)) {
         final close = pending.indexOf('-->', start + 4);
         if (close < 0) {
@@ -106,12 +116,12 @@ Future<MobiSplit?> _scanMobiHtml(
         end = close + 2;
       } else {
         for (; end < pending.length; end++) {
-          final c = pending[end];
+          final c = pending.codeUnitAt(end);
           if (quote != null) {
             if (c == quote) quote = null;
-          } else if (c == '"' || c == "'") {
+          } else if (c == 34 || c == 39) {
             quote = c;
-          } else if (c == '>') {
+          } else if (c == 62) {
             break;
           }
         }
@@ -132,7 +142,8 @@ Future<MobiSplit?> _scanMobiHtml(
 }
 
 class _Splitter {
-  _Splitter(this.file, {this.recipes});
+  _Splitter(this.file, {this.recipes, required this.preferPageBreaks});
+  final bool preferPageBreaks;
   final File file;
   final MobiSplitRecipes? recipes;
   static const _target = 64 * 1024;
@@ -195,6 +206,7 @@ class _Splitter {
     return (match?[2]?.toLowerCase(), match?[1] == '/');
   }
 
+  static final _mayHaveAnchor = RegExp(r'id|name', caseSensitive: false);
   static final _ids = RegExp(
     r'''\s(?:id|name)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))''',
     caseSensitive: false,
@@ -233,7 +245,7 @@ class _Splitter {
     if (_ended) return null;
     final (name, closing) = _tagParts(value);
     if (closing && name == rawTag) rawTag = null;
-    if (!closing && {'script', 'style', 'title', 'textarea'}.contains(name)) {
+    if (!closing && const {'script', 'style', 'title', 'textarea'}.contains(name)) {
       rawTag = name;
     }
     if (!_body) {
@@ -255,10 +267,15 @@ class _Splitter {
       // HTML 的 p/li 可以省略闭标签；不能让这些标签堆积到后续片段。
       if (_blocks.contains(name)) _implicitClose('p');
       if (name == 'li') _implicitClose('li');
-      if (_length >= _target &&
-          _blocks.contains(name) &&
+      // 只在新导入时优先于原书指定的换页处切开。标记由下一片保留，
+      // 长时间没有标记仍按原上限在安全块前切，不能拆开表格等容器。
+      final atPageBreak =
+          preferPageBreaks &&
+          _length >= _target ~/ 2 &&
+          name == 'mbp:pagebreak';
+      if ((atPageBreak || _length >= _target && _blocks.contains(name)) &&
           !_stack.any(
-            (t) => {
+            (t) => const {
               'table',
               'pre',
               'svg',
@@ -288,7 +305,8 @@ class _Splitter {
     int offset,
     int bytes,
   ) {
-    if (name != null && !closing && value.contains('=')) {
+    if (name != null && !closing && value.contains('=') &&
+        _mayHaveAnchor.hasMatch(value)) {
       for (final id in _ids.allMatches(value)) {
         _anchors[id[1] ?? id[2] ?? id[3]!] = _paths.last;
       }

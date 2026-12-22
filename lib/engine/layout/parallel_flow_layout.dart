@@ -8,6 +8,7 @@ import '../styles/style_table.dart';
 import '../styles/style_box_value.dart';
 import '../styles/style_value.dart';
 import 'block_measure.dart';
+import 'chapter_paginator.dart' show PageFragment;
 import 'compact_image_policy.dart';
 import 'display_box_layout.dart';
 import 'display_position.dart';
@@ -18,199 +19,24 @@ import 'float_line_space.dart';
 import 'table_layout.dart' show measureTable, tableHeight;
 import 'layout_options.dart';
 import 'measured_block.dart';
+import 'parallel_flow_slices.dart';
 import 'vertical_margins.dart';
 
 part 'compact_float_layout.dart';
+part 'float_page_reflow.dart';
+part 'parallel_flow_groups.dart';
 
 /// 相邻浮动图文块使用二维位置，文字仍保留原块号与偏移。
 /// 分页、滚动借用现有二维分组的切片和定位，不转成图片或重建正文。
 class ParallelFlowLayout {
-  ParallelFlowLayout(this.content, this.tree, this.styles, this.options) {
-    final source = tree.source;
-    if (source == null) return;
-    final tableBlocks = {
-      ...content.tables.expand((t) => t.blockIds),
-      ...tree.captionBlockIds,
-    };
-    for (final parent in source.elements) {
-      DisplayElement? previousImage;
-      for (final id in parent.children) {
-        final child = source.element(id)!;
-        final index = child.firstBlock;
-        final style = styles[child.styleId ?? 0];
-        final singleImage =
-            index != null &&
-            child.lastBlock == index &&
-            content.blocks[index].kind == BlockKind.image &&
-            !tableBlocks.contains(content.blocks[index].id) &&
-            !tree.hiddenBlocks.contains(index) &&
-            style.block.position != PositionSpec.absolute &&
-            (style.block.float == null || style.block.float == FloatSpec.none);
-        if (!singleImage) {
-          previousImage = null;
-          continue;
-        }
-        final margin = style.block.margin?.top;
-        final previous = previousImage?.firstBlock;
-        if (previous != null &&
-            previous + 1 == index &&
-            margin != null &&
-            !margin.isAuto &&
-            margin.resolve(
-                  DisplayBoxLayout.context(
-                    style,
-                    options,
-                    options.contentWidth,
-                  ),
-                ) <
-                0 &&
-            !groups.containsKey(previous)) {
-          // 两个相邻的单图盒子可通过负上外边距叠放，例如封面压在书架上。
-          // 把它们交给同一组绘制，分页与滚动才能留下相同的可见重叠部分。
-          groups[previous] = [previousImage!, child];
-          _overlappingImages.add(previous);
-          previousImage = null;
-        } else {
-          previousImage = child;
-        }
-      }
-      final first = parent.firstBlock, last = parent.lastBlock;
-      if (first != null &&
-          last != null &&
-          first < last &&
-          styles[parent.styleId ?? 0].block.position == PositionSpec.relative) {
-        final images = <int, DisplayElement>{};
-        void collect(DisplayElement e) {
-          final position = styles[e.styleId ?? 0].block.position;
-          if (position == PositionSpec.absolute) {
-            final i = e.firstBlock;
-            if (i != null &&
-                i == e.lastBlock &&
-                !tree.hiddenBlocks.contains(i) &&
-                content.blocks[i].kind == BlockKind.image) {
-              images[i] = e;
-            }
-          } else if (position == null || position == PositionSpec.static) {
-            for (final id in e.children) {
-              collect(source.element(id)!);
-            }
-          }
-        }
-
-        for (final id in parent.children) {
-          collect(source.element(id)!);
-        }
-        if (images.isNotEmpty &&
-            tree.chainOf(first).any((c) => c.elementId == parent.id) &&
-            Iterable<int>.generate(last - first + 1, (i) => first + i).any(
-              (i) => !images.containsKey(i) && !tree.hiddenBlocks.contains(i),
-            ) &&
-            !content.blocks
-                .getRange(first, last + 1)
-                .any((b) => tableBlocks.contains(b.id))) {
-          _relativeImages[first] = (parent, images);
-          groups[first] = images.values.toList();
-        }
-      }
-      var pending = <DisplayElement>[];
-      void flush() {
-        if (pending.isNotEmpty) {
-          final group = List<DisplayElement>.of(pending);
-          groups.putIfAbsent(group.first.firstBlock!, () => group);
-        }
-        pending = [];
-      }
-
-      // 普通 div 不建立新的浮动上下文。连续浮动从上一层延入该容器时，
-      // 诗句和标题仍共享同一排可用宽度；clear 在原来的位置结束这一排。
-      Iterable<DisplayElement> children() sync* {
-        for (final child in parent.children) {
-          final e = source.element(child)!;
-          final s = styles[e.styleId ?? 0];
-          if (pending.isNotEmpty &&
-              e.tag == 'div' &&
-              _side(e) == null &&
-              (s.box.isEmpty ||
-                  (s.box.padding == Edges.zero &&
-                      s.box.border == null &&
-                      s.box.background == null &&
-                      s.box.shadow == null &&
-                      s.box.overflow == null)) &&
-              !s.size.hasDimensions &&
-              (s.block.margin == null || s.block.margin == Edges.zero) &&
-              (s.block.position == null ||
-                  s.block.position == PositionSpec.static) &&
-              (s.block.clear == null || s.block.clear == ClearSpec.none) &&
-              (s.block.display == null ||
-                  s.block.display == DisplaySpec.block) &&
-              e.children.isNotEmpty &&
-              e.firstBlock != null &&
-              e.lastBlock != null) {
-            final inner = [for (final id in e.children) source.element(id)!];
-            final columns = inner.where((n) => n.firstBlock != null);
-            if (columns.isNotEmpty &&
-                columns.first.firstBlock == e.firstBlock &&
-                columns.last.lastBlock == e.lastBlock &&
-                columns.every((n) => _side(n) != null)) {
-              yield* inner;
-              continue;
-            }
-          }
-          yield e;
-        }
-      }
-
-      for (final e in children()) {
-        final computed = styles[e.styleId ?? 0];
-        if (computed.block.clear != null &&
-            computed.block.clear != ClearSpec.none) {
-          flush();
-        }
-        final start = e.firstBlock, end = e.lastBlock;
-        if (start == null || end == null || tree.hiddenBlocks.contains(start)) {
-          continue;
-        }
-        final floated =
-            _side(e) != null &&
-            (e.tag != 'img' ||
-                (content.blocks[start].kind == BlockKind.image &&
-                    source.ownerOfBlock(start)?.id == e.id)) &&
-            (e.tag == "table" && e.table != null ||
-                (start == end &&
-                    content.blocks[start].kind == BlockKind.image) ||
-                computed.size.width?.isAuto == false) &&
-            (e.tag == "table" ||
-                !Iterable<int>.generate(
-                  end - start + 1,
-                  (i) => start + i,
-                ).any((b) => tableBlocks.contains(content.blocks[b].id)));
-        // 图旁的段落常被一个 div 包起来，例如人物名称、简介、武器三段。
-        // 逐段沿用同一个浮动范围，容器本身仍保留在段落的样式链里。
-        final prose = pending.isEmpty || floated
-            ? const <DisplayElement>[]
-            : _proseOf(e, tableBlocks);
-        if (floated || prose.isNotEmpty) {
-          if (floated &&
-              (e.tag == 'table' || pending.firstOrNull?.tag == 'table')) {
-            flush();
-          }
-          // 块区间不能交叉，正文之间也不能凭相邻元素关系被吞掉。
-          if (pending.isNotEmpty &&
-              (pending.last.lastBlock! + 1 != start ||
-                  (floated && _side(pending.last) == null))) {
-            flush();
-          }
-          if (floated) {
-            pending.add(e);
-          } else if (pending.isNotEmpty) {
-            pending.addAll(prose);
-          }
-        } else {
-          flush();
-        }
-      }
-      flush();
-    }
+  ParallelFlowLayout(
+    this.content,
+    this.tree,
+    this.styles,
+    this.options, {
+    bool paginate = true,
+  }) {
+    _collectGroups(paginate: paginate);
   }
   final ChapterContent content;
   final DisplayTree tree;
@@ -221,47 +47,6 @@ class ParallelFlowLayout {
   final ends = <int, int>{};
   final _relativeImages = <int, (DisplayElement, Map<int, DisplayElement>)>{};
   final _overlappingImages = <int>{};
-
-  List<DisplayElement> _proseOf(
-    DisplayElement element,
-    Set<String> tableBlocks,
-  ) {
-    final style = styles[element.styleId ?? 0].block;
-    if (style.position == PositionSpec.absolute ||
-        _side(element) != null ||
-        (style.clear != null && style.clear != ClearSpec.none)) {
-      return const [];
-    }
-    final start = element.firstBlock, end = element.lastBlock;
-    if (start == null || end == null || tree.hiddenBlocks.contains(start)) {
-      return const [];
-    }
-    if (start == end &&
-        (const {'paragraph', 'heading'}.contains(element.role) ||
-            (element.tag == 'div' &&
-                tree.source!.ownerOfBlock(start)?.id == element.id)) &&
-        !tableBlocks.contains(content.blocks[start].id) &&
-        tree.emptyBefore(start).isEmpty &&
-        (content.blocks[start].kind == BlockKind.paragraph ||
-            content.blocks[start].kind == BlockKind.heading)) {
-      return [element];
-    }
-    if (element.tag != 'div') return const [];
-    final source = tree.source!;
-    final children = [
-      for (final id in element.children)
-        if (source.element(id)!.firstBlock != null) source.element(id)!,
-    ];
-    final parts = [
-      for (final child in children) ..._proseOf(child, tableBlocks),
-    ];
-    // 包装层有图片、表格或直接文字时不能跨过去吞掉其位置。
-    if (parts.length != end - start + 1 ||
-        parts.indexed.any((part) => part.$2.firstBlock != start + part.$1)) {
-      return const [];
-    }
-    return parts;
-  }
 
   bool? _side(DisplayElement element) =>
       switch (styles[element.styleId ?? 0].block.float) {
@@ -401,21 +186,13 @@ class ParallelFlowLayout {
               options.settings.indent && source.kind == BlockKind.paragraph,
         );
         result.add(
-          measured.inTable(
-            id: id,
-            bounds: Rect.fromLTWH(
-              parent.left + left,
-              top,
-              right - left,
-              measured.height,
-            ),
-            top: top,
-            authorStyle: elements.first.tag == "table",
-            unit: elements.first.tag == "table" ? 0 : 1,
-            header: true,
-            width: measured.layoutWidth!,
-            containerBoxes: measured.containerBoxes,
-            horizontalShift: 0,
+          _placeProse(
+            measured,
+            id,
+            parent.left + left,
+            top,
+            right - left,
+            table: elements.first.tag == 'table',
           ),
         );
         lastProse = measured;
@@ -533,6 +310,27 @@ class ParallelFlowLayout {
     }
     return !resized && original != null ? original : result;
   }
+
+  // 绕排段落借用表格的分页坐标，行首和选文位置仍按实测结果保留。
+  MeasuredBlock _placeProse(
+    MeasuredBlock measured,
+    String id,
+    double left,
+    double top,
+    double width, {
+    bool table = false,
+  }) => measured.inTable(
+    id: id,
+    bounds: Rect.fromLTWH(left, top, width, measured.height),
+    top: top,
+    authorStyle: table,
+    unit: table ? 0 : 1,
+    header: true,
+    width: measured.layoutWidth!,
+    containerBoxes: measured.containerBoxes,
+    cellInset: measured.inset,
+    horizontalShift: 0,
+  );
 
   List<MeasuredBlock> _measureOverlappingImages(
     int start,
@@ -790,11 +588,5 @@ class ParallelFlowLayout {
   }
 
   MeasuredBlock _measure(BlockMeasurer measurer, ContentBlock block) =>
-      measurer.measure(
-        block,
-        withIndent:
-            options.settings.indent &&
-            (block.kind == BlockKind.paragraph ||
-                block.kind == BlockKind.quote),
-      );
+      measurer.measure(block, withIndent: options.readerIndents(block.kind));
 }

@@ -32,6 +32,30 @@ extension _ReaderProgressNavigation on ReaderSessionNotifier {
     _clearRestoredPosition();
     final session = _progressSession;
     if (session == null || session.chapters.isEmpty) return;
+    if (session.book.format.isImageArchive) {
+      final location = session.pictures!.locate(
+        fraction,
+        scrolling: session.scrolling,
+        spread: session.usesSimplifiedSpread,
+      );
+      final page = location.page;
+      final point = Locator(
+        bookId: bookId,
+        contentVersion: session.book.contentVersion,
+        chapterId: session.chapters[page].id,
+        blockId: 'b0',
+        utf16Offset: 0,
+        imageY: location.y,
+        imageSide: location.side,
+      );
+      if (session.scrolling) {
+        requestScrollPosition(point);
+        if (waitForOriginal) await waitForScrollPosition();
+      } else {
+        await goToLocator(point, manual: false);
+      }
+      return;
+    }
     final target = (_bookTotalChars(session) * fraction.clamp(0.0, 1.0))
         .round();
     var consumed = 0;

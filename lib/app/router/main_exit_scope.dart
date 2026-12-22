@@ -7,9 +7,16 @@ import '../../platform/channels/system_toast.dart';
 
 /// 只挂在主导航外壳上；子路由和书架多选先处理自己的返回。
 class MainExitScope extends StatefulWidget {
-  const MainExitScope({super.key, required this.child});
+  const MainExitScope({
+    super.key,
+    required this.child,
+    this.showExitHint = SystemToast.show,
+    this.cancelExitHint = SystemToast.cancel,
+  });
 
   final Widget child;
+  final Future<void> Function(String) showExitHint;
+  final Future<void> Function() cancelExitHint;
 
   @override
   State<MainExitScope> createState() => _MainExitScopeState();
@@ -41,7 +48,7 @@ class _MainExitScopeState extends State<MainExitScope> {
     if (_exitTimer == null) return;
     _exitTimer?.cancel();
     _exitTimer = null;
-    unawaited(SystemToast.cancel());
+    unawaited(widget.cancelExitHint());
   }
 
   void _onBack(bool didPop, Object? result) {
@@ -52,7 +59,7 @@ class _MainExitScopeState extends State<MainExitScope> {
       unawaited(SystemNavigator.pop());
       return;
     }
-    unawaited(SystemToast.show('再按一次返回键退出应用'));
+    unawaited(widget.showExitHint('再按一次返回键退出应用'));
     _exitTimer = Timer(_interval, _reset);
   }
 

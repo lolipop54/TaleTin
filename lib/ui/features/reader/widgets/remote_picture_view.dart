@@ -11,6 +11,7 @@ import '../../../../app/di/remote_picture_providers.dart';
 import '../../../../core/io/remote_picture.dart';
 import '../../../../data/services/book_remote_pictures.dart';
 import '../../../core/widgets/book_loading.dart';
+import '../../../core/widgets/gt_dialog_action.dart';
 import 'reader_image_viewer.dart';
 
 Future<bool> handleRemotePicture(
@@ -45,22 +46,22 @@ Future<bool> handleRemotePicture(
       if (book.host(key) == null) throw const FormatException();
       final all = await showDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
+        builder: (context) => GtDialog(
+          kind: GtDialogKind.download,
           title: const Text('加载网络插图'),
-          content: SingleChildScrollView(
-            child: Text(
-              '此图来自 ${book.host(key)}。加载后，来源网站可以看到你的 IP 和请求时间。'
-              '${book.sources.length > 1 ? '\n全书图片来源：${book.sources.join('、')}' : ''}',
-            ),
+          content: Text(
+            '此图来自 ${book.host(key)}。加载后，来源网站可以看到你的 IP 和请求时间。'
+            '${book.sources.length > 1 ? '\n全书图片来源：${book.sources.join('、')}' : ''}',
           ),
           actions: [
-            TextButton(
+            GtDialogAction(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('仅加载此图'),
+              label: '仅加载此图',
             ),
-            TextButton(
+            GtDialogAction(
+              role: GtDialogActionRole.primary,
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('下载本书全部插图'),
+              label: '下载本书全部插图',
             ),
           ],
         ),
@@ -84,17 +85,19 @@ Future<void> confirmPictureHost(
 ) async {
   final allow = await showDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => GtDialog(
+      kind: GtDialogKind.warning,
       title: const Text('允许新的图片来源？'),
       content: Text('${book.host(key)} 将图片请求转到了 $host。允许后，该网站也能看到你的 IP 和请求时间。'),
       actions: [
-        TextButton(
+        GtDialogAction(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('暂不加载'),
+          label: '暂不加载',
         ),
-        TextButton(
+        GtDialogAction(
+          role: GtDialogActionRole.primary,
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('允许此来源'),
+          label: '允许此来源',
         ),
       ],
     ),

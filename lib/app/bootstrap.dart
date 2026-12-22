@@ -24,7 +24,9 @@ import '../core/diagnostics/app_resume_diagnostics.dart';
 import 'package:flutter/material.dart';
 import 'package:drift/drift.dart' show BooleanExpressionOperators;
 
+import '../ui/core/theme/app_theme.dart';
 import '../ui/core/theme/forui_theme.dart';
+import '../ui/core/theme/gt_tokens.dart';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -359,6 +361,8 @@ class _StartupGateState extends State<StartupGate> {
 
   Future<BootstrapResult> _start() async {
     try {
+    // 设备字体不依赖书库，与数据库并行。导入字体要等书库目录恢复后再注册。
+    ReadingFonts.prepareStartup().ignore();
     final result = await bootstrapApp().timeout(kStartupTimeout);
     if (Platform.isWindows && _holdingFirstFrame) {
       try {
@@ -419,9 +423,10 @@ class _StartupGateState extends State<StartupGate> {
       future: _future,
       builder: (context, snapshot) {
         if (snapshot.hasData) {
-          _releaseFirstFrame();
-          final result = snapshot.data!;
-          return RestorableApp(initial: result);
+          return RestorableApp(
+            initial: snapshot.data!,
+            onHomeBuilt: _releaseFirstFrame,
+          );
         }
         if (snapshot.hasError) {
           _releaseFirstFrame();
@@ -437,10 +442,11 @@ class _StartupLoadingApp extends StatelessWidget {
   const _StartupLoadingApp();
 
   @override
-  Widget build(BuildContext context) => const MaterialApp(
+  Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
-    home: Scaffold(
-      backgroundColor: Color(0xFFF7F8FA),
+    theme: GtTheme.light(),
+    darkTheme: GtTheme.dark(),
+    home: const Scaffold(
       body: Center(child: SizedBox.shrink()),
     ),
   );
@@ -456,30 +462,31 @@ class _StartupErrorApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
+      theme: GtTheme.light(),
+      darkTheme: GtTheme.dark(),
       builder: (context, child) => GtForuiTheme(child: child!),
-      home: Scaffold(
-        backgroundColor: const Color(0xFFF7F8FA),
+      home: Builder(builder: (context) => Scaffold(
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
+                Text(
                   '启动失败',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
-                    color: Color(0xFF20242B),
+                    color: context.gtColors.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 12),
                 Text(
                   '本地数据没有准备好：$error',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
-                    color: Color(0xFF596270),
+                    color: context.gtColors.textSecondary,
                   ),
                 ),
                 const SizedBox(height: 20),
@@ -490,7 +497,7 @@ class _StartupErrorApp extends StatelessWidget {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 }

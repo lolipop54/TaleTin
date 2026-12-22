@@ -2,9 +2,36 @@ import 'dart:io';
 import 'dart:isolate';
 
 import '../../domain/models/book_document.dart';
+import '../../domain/models/display_source_index.dart';
 import '../../engine/parsers/epub/epub_archive.dart';
 import '../../engine/parsers/epub/epub_package.dart';
+import '../../engine/parsers/epub/epub_opening_direction.dart';
 import '../../engine/parsers/epub/xhtml_blocks.dart';
+
+/// 逐章文件只有在缺少当前排版实际使用的资料时才重新读取原书。
+bool needsLegacyDisplayRefresh(Chapter chapter, ChapterContent content) {
+  final source = content.displaySourceJson;
+  return chapter.href != null &&
+      (missingOpeningDirection(chapter, content) ||
+          source == null ||
+          source['spreadChapters'] == null ||
+          source['htmlPresentation'] !=
+              DisplaySourceIndex.presentationRevision ||
+          (source['coverPage'] == null &&
+              source['coverImage'] == null &&
+              (chapter.ordinal == 0 || content.blocks.length == 1) &&
+              content.blocks.any((b) => b.kind == BlockKind.image)) ||
+          (source['tableGridRevision'] != 3 &&
+              (content.tables.isNotEmpty ||
+                  (source['elements'] as List? ?? const []).any(
+                    (e) => e['tag'] == 'table',
+                  ))) ||
+          source['linkSemantics'] != true ||
+          source['codeLines'] == null ||
+          (source['computed'] == true &&
+              source['fontSizeDeclarations'] == null &&
+              source['css'] == null));
+}
 
 /// 旧的逐章JSON曾漏存显示来源。只在完整正文、图片位置都相同时补显示资料，
 /// 原文件及持久正文不重写；不能靠标题默认倍率猜作者是否明确写了1em。
@@ -94,6 +121,11 @@ Future<ChapterContent> refreshLegacyPublicationStyles(
         package.coverEntries,
         item.entryPath,
         first: chapter.ordinal == 0,
+        openingVertical:
+            openingCandidate(chapter.ordinal, chapter.textLength) &&
+                !book.legacyMobi
+            ? chapter.ordinal < verticalOpeningCount(book, package)
+            : null,
         title: chapter.title,
       ),
     );

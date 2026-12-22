@@ -44,7 +44,9 @@ class BookRasterSizes {
   final _sizes = <String, Size>{};
 
   void include(String path, Size box, BookImageFit? fit) {
-    final size = fit?.destination(Offset.zero & box).size ?? box;
+    final size = fit?.quarterTurn == true
+        ? box.flipped
+        : fit?.destination(Offset.zero & box).size ?? box;
     if (size.isEmpty) return;
     _sizes.update(
       path,

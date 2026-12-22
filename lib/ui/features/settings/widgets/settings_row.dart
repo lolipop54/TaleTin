@@ -15,7 +15,7 @@ class SettingsRow extends StatelessWidget {
     this.trailing,
     this.onTap,
     this.divider = true,
-    this.wrapValue = false,
+    this.scaleValueDown = false,
   });
 
   final String label;
@@ -26,12 +26,38 @@ class SettingsRow extends StatelessWidget {
   final VoidCallback? onTap;
   final bool divider;
 
-  /// 桌面分类卡里的长值优先分配宽度，窄窗或大字号允许换行。
-  final bool wrapValue;
+  /// 格式清单优先使用标签以外的宽度，放不下时只缩小右侧文字。
+  final bool scaleValueDown;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
+    final title = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: GtText.body(colors.textPrimary).copyWith(fontSize: 14),
+        ),
+        if (subtitle != null) ...[
+          const SizedBox(height: 2),
+          Text(subtitle!, style: GtText.caption(colors.textSecondary)),
+        ],
+      ],
+    );
+    final valueText = value == null || trailing != null
+        ? null
+        : Text(
+            value!,
+            textAlign: TextAlign.right,
+            maxLines: 1,
+            softWrap: scaleValueDown ? false : null,
+            overflow: scaleValueDown
+                ? TextOverflow.clip
+                : TextOverflow.ellipsis,
+            style: GtText.caption(colors.textSecondary).copyWith(fontSize: 12),
+          );
     final row = Container(
       constraints: const BoxConstraints(minHeight: 48),
       decoration: divider
@@ -41,40 +67,20 @@ class SettingsRow extends StatelessWidget {
           : null,
       child: Row(
         children: [
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: GtText.body(colors.textPrimary).copyWith(fontSize: 14),
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 2),
-                  Text(subtitle!, style: GtText.caption(colors.textSecondary)),
-                ],
-              ],
-            ),
-          ),
+          if (scaleValueDown) title else Expanded(child: title),
           const SizedBox(width: GtSpacing.s3),
           if (trailing != null)
             trailing!
           else ...[
-            if (value != null)
-              Flexible(
-                flex: wrapValue ? 3 : 1,
-                fit: FlexFit.tight,
-                child: Text(
-                  value ?? '',
-                  textAlign: TextAlign.right,
-                  maxLines: wrapValue ? null : 1,
-                  overflow: wrapValue
-                      ? TextOverflow.clip
-                      : TextOverflow.ellipsis,
-                  style: GtText.caption(colors.textSecondary)
-                      .copyWith(fontSize: 12),
-                ),
+            if (valueText != null)
+              Expanded(
+                child: scaleValueDown
+                    ? FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: valueText,
+                      )
+                    : valueText,
               ),
             const SizedBox(width: GtSpacing.s1),
             if (onTap != null)

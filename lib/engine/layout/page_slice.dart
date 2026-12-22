@@ -17,6 +17,7 @@ class PageFragment {
     this.omitSharedTop = false,
     this.clipSharedBottom = false,
     this.repeatedTableFrame = false,
+    this.imagePlacement,
   });
 
   /// 整块放入（图片、分隔线、标题）：
@@ -69,6 +70,7 @@ class PageFragment {
   /// 本片段占用的高度
   final double height;
   final Rect? tableFrame;
+  final Rect? imagePlacement;
 
   /// 跨行格自身的片段与实际画边线的网格可能不同高。后者沿相邻行的物理断点投影。
   final Rect? tableGridFrame;
@@ -99,6 +101,7 @@ class PageFragment {
     omitSharedTop: omitTop,
     clipSharedBottom: clipBottom,
     repeatedTableFrame: repeatedTableFrame,
+    imagePlacement: imagePlacement,
   );
 
   Size? get imageSize => block.imageSize;
@@ -118,7 +121,9 @@ class PageFragment {
 
   /// 页内图片的真实位置；横屏按高度缩小时仍位于容器中央。
   Rect? imageRectIn(double availableWidth, {double artworkShift = 0}) {
-    final bounds = frameOnly ? null : block.imageRectIn(availableWidth, top: y);
+    final bounds = frameOnly
+        ? null
+        : imagePlacement ?? block.imageRectIn(availableWidth, top: y);
     return block.paperArtwork && artworkShift != 0
         ? bounds?.translate(artworkShift, 0)
         : bounds;
@@ -178,6 +183,7 @@ class PageSlice {
     required this.fragments,
     List<PageFragment>? paintFragments,
     this.backgroundAreas = const {},
+    this.vertical,
     required this.usedHeight,
     required this.start,
     required this.end,
@@ -189,6 +195,7 @@ class PageSlice {
   /// 原文片段供位置、选文和朗读使用。绘制另包含续页的表头副本。
   final List<PageFragment> fragments;
   final List<PageFragment> paintFragments;
+  final VerticalPage? vertical;
 
   /// 分页时跨页背景图的定位框，坐标相对于本页。
   final Map<int, Rect> backgroundAreas;
@@ -202,6 +209,7 @@ class PageSlice {
     start: start,
     end: end,
     backgroundAreas: Map.unmodifiable(areas),
+    vertical: vertical,
   );
 
   /// 普通图片按来源顺序绘制，定位图片叠在普通内容上。定位仍用原片段。

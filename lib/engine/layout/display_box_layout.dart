@@ -44,6 +44,19 @@ class DisplayBoxLayout {
   final BlockMargins? margins;
   final bool expandQuotes;
 
+  /// 行内框的外距只占位置，不进入背景与边框。竖排在此后换算方向。
+  static EdgeInsets inlineMargin(ComputedStyle style, LengthContext context) {
+    final m = style.block.margin?.resolve(context);
+    return m == null
+        ? EdgeInsets.zero
+        : EdgeInsets.fromLTRB(
+            m.left ?? 0,
+            m.top ?? 0,
+            m.right ?? 0,
+            m.bottom ?? 0,
+          );
+  }
+
   static LengthContext context(
     ComputedStyle style,
     LayoutOptions options,
@@ -92,6 +105,7 @@ class DisplayBoxLayout {
     double origin = 0,
     bool constrainOwnWidth = true,
     bool ownHeading = false,
+    double? intrinsicTextWidth,
     int? blockOwnerId,
     int initialIndentDepth = 0,
     bool expandQuotes = false,
@@ -215,6 +229,7 @@ class DisplayBoxLayout {
                 style.block.margin?.left?.isAuto == true &&
                 style.block.margin?.right?.isAuto == true),
         ignoreHorizontalMargins: nestedIndent,
+        intrinsic: c.elementId == blockOwnerId ? intrinsicTextWidth : null,
         rightFloat: c.tag == 'table' && style.block.float == FloatSpec.right,
         contentWidth: c.elementId == floatContentWidth?.elementId
             ? floatContentWidth!.width
@@ -269,6 +284,7 @@ class DisplayBoxLayout {
         containerWidth,
         ownBox,
         fitToColumn: ownHeading,
+        intrinsic: intrinsicTextWidth,
       );
       left += marginLeft;
       right += marginRight;
@@ -396,6 +412,21 @@ class DisplayBoxLayout {
           style.box.overflow != 'clip');
 
   /// 表格先按声明的宽度占位，等列宽和表题确定后，按同一套外边距规则移动整张表。
+  // 竖排表格的行内轴从上向下。共用横排的表宽、自动边距和浮动解析。
+  static (double, double, double) tableInlineOffsets(
+    ComputedStyle style,
+    LayoutOptions options,
+    double available,
+    BlockBox? box,
+  ) => _horizontal(
+    style,
+    options,
+    available,
+    box,
+    fitToColumn: true,
+    rightFloat: style.block.float == FloatSpec.right,
+  );
+
   static double tableWidthOffset(
     ComputedStyle style,
     LayoutOptions options,
@@ -433,6 +464,7 @@ class DisplayBoxLayout {
     bool fitToColumn = false,
     bool rightFloat = false,
     double? contentWidth,
+    double? intrinsic,
   }) {
     final ctx = context(style, options, available);
     double? px(Length? value) =>
@@ -447,11 +479,12 @@ class DisplayBoxLayout {
         contentWidth ??
         math.max(
           0.0,
-          BoxSizeResolver.widthOf(
-            ctx,
-            style.size,
-            box,
-          ).use(available - padding - left - right),
+          BoxSizeResolver.widthOf(ctx, style.size, box).use(
+            math.min(
+              intrinsic ?? double.infinity,
+              available - padding - left - right,
+            ),
+          ),
         );
     if (style.block.position == PositionSpec.absolute) {
       final start = px(style.block.inset?.left);

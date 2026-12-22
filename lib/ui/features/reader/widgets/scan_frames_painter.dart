@@ -14,16 +14,23 @@ class ScanFramesPainter extends CustomPainter {
     required this.line,
     this.frameBounds,
     this.columns = 1,
+    this.vertical = false,
   });
   final ScanFrames frames;
   final double progress;
   final Rect bounds;
   final Rect? frameBounds;
   final int columns;
+  final bool vertical;
   final Color paper, line;
 
   /// 正文和独立更新的页脚使用同一条扫描边界。
   Path get revealed {
+    // 竖列向左推进，右页扫完自然接左页，末尾空白半页已排除在 bounds 外。
+    if (vertical) {
+      return Path()..addRect(Rect.fromLTRB(bounds.right - bounds.width * progress,
+          bounds.top, bounds.right, bounds.bottom));
+    }
     final step = progress * columns;
     final column = step.floor().clamp(0, columns - 1);
     final width = bounds.width / columns;
@@ -56,6 +63,13 @@ class ScanFramesPainter extends CustomPainter {
   }
 
   void paintLine(Canvas canvas) {
+    if (vertical) {
+      if (progress <= 0 || progress >= 1) return;
+      final x = bounds.right - bounds.width * progress;
+      canvas.drawLine(Offset(x, bounds.top), Offset(x, bounds.bottom),
+          Paint()..color = line..strokeWidth = 1);
+      return;
+    }
     final step = progress * columns;
     final column = step.floor().clamp(0, columns - 1);
     final width = bounds.width / columns;
@@ -80,5 +94,6 @@ class ScanFramesPainter extends CustomPainter {
       frameBounds != old.frameBounds ||
       paper != old.paper ||
       line != old.line ||
+      vertical != old.vertical ||
       columns != old.columns;
 }

@@ -18,6 +18,7 @@ import 'inline_box_placement.dart';
 import 'collapsed_table_borders.dart';
 import 'measured_text_geometry.dart';
 import 'vertical_margins.dart';
+import 'text_flow_rules.dart';
 export 'measured_text_geometry.dart';
 export 'inline_box_placement.dart';
 
@@ -401,16 +402,17 @@ class MeasuredBlock {
   final bool isTitleDecoration;
 
   /// 只在正文自动折行时拉开字距，或补回避头尾多移走的宽度。
-  bool justifiesLine(int lineIndex) =>
-      !lines[lineIndex].hardBreak &&
-      lineIndex < lines.length - 1 &&
-      (justify || lines[lineIndex].punctuationTargetWidth != null);
+  bool justifiesLine(int lineIndex) => TextFlowRules.shouldSpace(
+    justify: justify || lines[lineIndex].wrapTargetWidth != null,
+    hasMore: lineIndex < lines.length - 1,
+    hardBreak: lines[lineIndex].hardBreak,
+  );
 
   /// 行的水平起点，居中与右对齐按补偿后的宽度计算。
   double horizontalOffset(int lineIndex, double maxWidth) {
     final line = lines[lineIndex];
     final available = maxWidth - line.left;
-    final occupied = line.punctuationTargetWidth ?? line.width;
+    final occupied = line.wrapTargetWidth ?? line.width;
     final aligned = switch (align) {
       'center' => (available - occupied) / 2,
       'right' => available - occupied,
@@ -509,7 +511,7 @@ class MeasuredBlock {
         letterSpacing,
         scriptColor: scriptColor,
         adaptColor: adaptColor,
-        addLetterSpacing: !justify && line.punctuationTargetWidth != null,
+        addLetterSpacing: !justify && line.wrapTargetWidth != null,
       ),
     );
     if (letterSpacing > 0) {
@@ -672,7 +674,7 @@ class MeasuredBlock {
   }) {
     if (!enabled || lineIndex >= lines.length - 1) return 0;
     final target =
-        (justify ? null : lines[lineIndex].punctuationTargetWidth) ?? maxWidth;
+        (justify ? null : lines[lineIndex].wrapTargetWidth) ?? maxWidth;
     final cache = _spacingCache[this] ??= {};
     final key = (lineIndex, target, textScaler);
     return cache.putIfAbsent(key, () {
@@ -692,8 +694,7 @@ class MeasuredBlock {
       final natural = width(0);
       if (natural >= target) return 0;
       final gain = width(1) - natural;
-      if (gain <= 0) return 0;
-      return (target - natural) / gain;
+      return TextFlowRules.spacing(target - natural, gain);
     });
   }
 

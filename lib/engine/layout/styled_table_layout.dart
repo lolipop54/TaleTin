@@ -1,7 +1,7 @@
 part of 'table_layout.dart';
 
 /// 有来源样式的表格直接使用书内的单元格几何。旧数据继续走基础表格规则。
-List<MeasuredBlock>? _measureStyledTable(
+Iterable<List<MeasuredBlock>?> _measureStyledTable(
   ContentTable table,
   Map<String, ContentBlock> blocks,
   LayoutOptions options,
@@ -9,11 +9,12 @@ List<MeasuredBlock>? _measureStyledTable(
   StyleTable? styles,
   DisplayTree? tree,
   BlockMeasurementCache? cache,
-  _DisplayTable display,
-) {
-  if (tree?.authoritative != true || styles == null) return null;
+  DisplayTableGrid display, {
+  int batchSize = 32,
+}) sync* {
+  if (tree?.authoritative != true || styles == null) return;
   final element = display.element?.element;
-  if (element == null) return null;
+  if (element == null) return;
   final tableStyle = styles[element.styleId ?? 0];
   final cellStyles = {
     for (final entry in display.cells.entries)
@@ -32,58 +33,9 @@ List<MeasuredBlock>? _measureStyledTable(
       )
       .toList();
   // 页内双列同样按阅读纸面断页。avoid-column 只约束 CSS 栏，不约束纸面。
-  bool avoidsPage(String? value) => value == 'avoid' || value == 'avoid-page';
-  final keptGroups = <int, int>{};
-  var headerRows = 0;
-  for (var i = 0; i < display.rows.length;) {
-    final first = i;
-    final parent = display.rows[i++].parent;
-    while (i < display.rows.length && display.rows[i].parent == parent) {
-      i++;
-    }
-    if (parent == null || parent == display.element) continue;
-    final group = styles[parent.element.styleId ?? 0].block;
-    // 已入库的样式保存作者声明。thead 的默认避断也适用于这些书。
-    final avoid =
-        group.breakInside ??
-        TagDefaults.forTag(parent.element.tag)?['break-inside'];
-    if (first == 0 &&
-        parent.display == DisplaySpec.tableHeaderGroup &&
-        avoidsPage(avoid)) {
-      headerRows = i;
-    }
-    if (avoidsPage(avoid)) keptGroups[first] = i;
-  }
-  if (headerRows > 0) {
-    for (var r = headerRows; r < rowStyles.length; r++) {
-      final avoid = rowStyles[r].block.breakInside;
-      if (avoidsPage(avoid)) {
-        keptGroups.putIfAbsent(r, () => r + 1);
-      }
-    }
-  }
-  // 相邻行的两个声明约束的是同一个断点。与已有的行组范围有交集时，
-  // 组首也要预留连接的行；仅仅首尾相接的两个独立行组仍可在组间分页。
-  var firstKept = -1;
-  const forced = {'page', 'left', 'right', 'recto', 'verso'};
-  for (var i = 0; i < rowStyles.length; i++) {
-    final after = rowStyles[i].block.breakAfter;
-    if (i + 1 < rowStyles.length) {
-      final before = rowStyles[i + 1].block.breakBefore;
-      if (!forced.contains(after) &&
-          !forced.contains(before) &&
-          (avoidsPage(after) || avoidsPage(before))) {
-        keptGroups[i] = math.max(keptGroups[i] ?? 0, i + 2);
-      }
-    }
-    final end = keptGroups[i];
-    if (end == null) continue;
-    if (i < (keptGroups[firstKept] ?? 0)) {
-      keptGroups[firstKept] = math.max(keptGroups[firstKept]!, end);
-    } else {
-      firstKept = i;
-    }
-  }
+  final breaks = tableBreakRules(display, styles, rowStyles);
+  final headerRows = breaks.headerRows;
+  final keptGroups = breaks.keptGroups;
   final authored =
       keptGroups.isNotEmpty ||
       table.blockIds.isEmpty ||
@@ -120,7 +72,7 @@ List<MeasuredBlock>? _measureStyledTable(
         return sizesText(styles[block.styleId ?? 0]) ||
             block.runs.any((run) => sizesText(styles[run.styleId ?? 0]));
       });
-  if (!authored) return null;
+  if (!authored) return;
 
   final available = math.max(
     1.0,
@@ -139,7 +91,7 @@ List<MeasuredBlock>? _measureStyledTable(
   final tableMarginBottom = wrapperMargin(tableStyle.block.margin?.bottom);
   final rtl = tableStyle.table.direction == 'rtl';
   int physicalColumn(ContentTableCell cell) =>
-      rtl ? table.columns - cell.column - cell.columnSpan : cell.column;
+      tableVisualColumn(cell, table.columns, rtl);
   final collapse = tableStyle.table.borderCollapse == 'collapse';
   final gap = collapse
       ? 0.0
@@ -158,19 +110,13 @@ List<MeasuredBlock>? _measureStyledTable(
     available,
     authorTableCell: true,
   );
-  final boxes = [
-    for (final cell in table.cells)
-      resolveBlockBox(
-        cellStyles[cell]!.box,
-        contextOf(cell),
-        collapsedCell: collapse,
-        tableColor: cellStyles[cell]!.text.color?.argb,
-      ),
-  ];
-  final hidden = [
-    for (final cell in table.cells)
-      collapse ? hiddenTableBorders(cellStyles[cell]!.box.border) : 0,
-  ];
+  final boxes = resolveTableCellBoxes(
+    display,
+    styles,
+    options,
+    available,
+    collapse,
+  );
   final borderInsets = [for (final _ in table.cells) List.filled(4, 0.0)];
   final horizontalBorders = [
     for (final _ in table.cells) <TableHorizontalBorder>[],
@@ -178,23 +124,8 @@ List<MeasuredBlock>? _measureStyledTable(
   final verticalBorders = [
     for (final _ in table.cells) <TableVerticalBorder>[],
   ];
-  final grid = CollapsedTableBorders(rtl: rtl);
   if (collapse) {
-    _structuralBorders(grid, table, display, styles, options, available);
-    for (var i = 0; i < table.cells.length; i++) {
-      final cell = table.cells[i];
-      grid.add(
-        i,
-        Rect.fromLTWH(
-          physicalColumn(cell).toDouble(),
-          cell.row.toDouble(),
-          cell.columnSpan.toDouble(),
-          cell.rowSpan.toDouble(),
-        ),
-        boxes[i],
-        hidden[i],
-      );
-    }
+    final grid = resolveTableGrid(display, styles, options, available, boxes);
     grid.resolve((horizontal, _, start, end, edge, cells) {
       for (final (:cell, :side) in cells) {
         borderInsets[cell][side] = math.max(
@@ -326,32 +257,42 @@ List<MeasuredBlock>? _measureStyledTable(
               ) -
               outerWidth,
   );
-  final widths = fixed
-      ? _fixedColumnWidths(
-          table,
-          cellStyles,
-          styles,
-          options,
-          width,
-          boxes,
-          cellInsets,
-          gap: gap,
-        )
-      : _autoColumnWidths(
-          table,
-          cellStyles,
-          styles,
-          options,
-          width,
-          boxes,
-          cellInsets,
-          gap: gap,
-          shrink: tableStyle.size.width?.isAuto ?? true,
-          minimum: minWidth - (table.columns + 1) * gap,
-          blocks: blocks,
-          tree: tree!,
-          probe: probe,
-        );
+  late final List<double> widths;
+  if (fixed) {
+    widths = _fixedColumnWidths(
+      table,
+      cellStyles,
+      styles,
+      options,
+      width,
+      boxes,
+      cellInsets,
+      gap: gap,
+    );
+  } else {
+    for (final batch in _autoColumnWidths(
+      table,
+      cellStyles,
+      styles,
+      options,
+      width,
+      boxes,
+      cellInsets,
+      gap: gap,
+      shrink: tableStyle.size.width?.isAuto ?? true,
+      minimum: minWidth - (table.columns + 1) * gap,
+      blocks: blocks,
+      tree: tree!,
+      probe: probe,
+      batchSize: batchSize,
+    )) {
+      if (batch == null) {
+        yield null;
+      } else {
+        widths = batch;
+      }
+    }
+  }
   // 等自然列宽算出后再决定是否缩小。小宽度的竖题表允许靠内容撑开，
   // 直到碰到父栏的留白；作者声明可横向滚动的表则使用自己的窗口宽度。
   final parentWidth = containers.marginReference ?? available;
@@ -471,6 +412,7 @@ List<MeasuredBlock>? _measureStyledTable(
         })
       >{};
   for (var i = 0; i < table.cells.length; i++) {
+    if (i > 0 && i % batchSize == 0) yield null;
     final cell = table.cells[i];
     final style = cellStyles[cell]!;
     final context = contextOf(cell);
@@ -562,33 +504,15 @@ List<MeasuredBlock>? _measureStyledTable(
       measure.baseline,
     );
   }
-  rows.distribute(rowGap, gridHeight);
-  // 行组高度约束组内所有行的合计，只分配一次额外空间。
-  for (var i = 0; i < display.rows.length;) {
-    final first = i;
-    final parent = display.rows[i++].parent;
-    while (i < display.rows.length && display.rows[i].parent == parent) {
-      i++;
-    }
-    if (parent == null || parent == display.element) continue;
-    final group = styles[parent.element.styleId ?? 0];
-    final height = group.size.height;
-    if (height == null ||
-        height.isAuto ||
-        height is PercentLength && gridHeight == null) {
-      continue;
-    }
-    final context = DisplayBoxLayout.context(group, options, width);
-    final target = height.resolve(
-      context.copyWith(reference: gridHeight ?? width),
-    );
-    rows._grow(
-      first,
-      i - first,
-      target - (i - first - 1) * rowGap,
-      span: false,
-    );
-  }
+  _distributeTableRows(
+    rows,
+    display,
+    styles,
+    options,
+    width,
+    rowGap,
+    gridHeight,
+  );
   final tops = [beforeCaption + gridTop + rowGap];
   for (final height in rows.heights) {
     tops.add(tops.last + height + rowGap);
@@ -669,37 +593,19 @@ List<MeasuredBlock>? _measureStyledTable(
     tableLeft + wrapperWidth,
   );
   final backdrops = List.generate(table.rows, (_) => <TableBackdrop>[]);
-  void addBackdrop(ComputedStyle style, int first, int end) {
-    if (style.box.background == null) return;
-    final box = resolveBlockBox(
-      style.box,
-      DisplayBoxLayout.context(style, options, width),
-    );
-    if (box == null) return;
+  for (final layer in tableBackgrounds(display, styles, options, width)) {
     final area = Rect.fromLTRB(
       lefts.first,
-      tops[first],
+      tops[layer.first],
       lefts.last - gap,
-      tops[end] - rowGap,
+      tops[layer.end] - rowGap,
     );
-    for (var row = first; row < end; row++) {
-      backdrops[row].add((area: area, box: box));
-    }
-  }
-
-  for (var i = 0; i < display.rows.length;) {
-    final first = i, parent = display.rows[i++].parent;
-    while (i < display.rows.length && display.rows[i].parent == parent) {
-      i++;
-    }
-    if (parent != null && parent != display.element) {
-      addBackdrop(styles[parent.element.styleId ?? 0], first, i);
-    }
-    for (var r = first; r < i; r++) {
-      addBackdrop(rowStyles[r], r, r + 1);
+    for (var row = layer.first; row < layer.end; row++) {
+      backdrops[row].add((area: area, box: layer.box));
     }
   }
   for (final (index, cell) in table.cells.indexed) {
+    if (index > 0 && index % (batchSize * 2) == 0) yield null;
     final measured = measurements[cell]!;
     final box = measured.box;
     final bounds = Rect.fromLTRB(
@@ -788,5 +694,5 @@ List<MeasuredBlock>? _measureStyledTable(
     math.max(tops.last + gridBottom, beforeCaption + sideHeight),
     tableLeft,
   );
-  return result;
+  yield result;
 }

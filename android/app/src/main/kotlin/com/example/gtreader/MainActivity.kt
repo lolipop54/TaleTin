@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewTreeObserver
 import android.os.SystemClock
 import android.util.Log
 import android.os.Handler
@@ -30,6 +31,7 @@ import io.flutter.embedding.engine.FlutterEngine
  */
 class MainActivity : AudioServiceActivity(), DocumentPicker {
     private val resumeDiagnostics by lazy { AppResumeDiagnostics(this) }
+    private var privateAuth: PrivateAuth? = null
 
     // 诊断包只记触摸边界，对照 Android 收到事件与 Flutter 接到事件的时差。
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -41,6 +43,9 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
     }
     private var localBookFiles: LocalBookFiles? = null
     private var backupDocuments: BackupDocuments? = null
+    private var updateInstaller: UpdateInstaller? = null
+    private var updateDocuments: BackupDocuments? = null
+    private var appreciationImage: AppreciationImage? = null
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         if (ReadingWindow.onKey(event)) true else super.dispatchKeyEvent(event)
 
@@ -89,6 +94,7 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
     }
 
     override fun onDestroy() {
+        privateAuth?.dispose()
         resumeDiagnostics.destroy()
         ReaderTurnLog.detach()
         PageCapture.setForeground(false)
@@ -103,12 +109,32 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
         ErrorDiagnostics.install(applicationContext)
         resumeDiagnostics.record("create", mapOf("restored" to (savedInstanceState != null)))
         super.onCreate(savedInstanceState)
+        // 只有从桌面新开主窗口时才保留启动图。切回、恢复任务和外部打开书籍都不加等待。
+        if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        ) {
+            keepLaunchScreenUntil(SystemClock.uptimeMillis() + MIN_SPLASH_MS)
+        }
         // 进程被回收后重建时，选择器结果已经无法交付，清掉悬挂回调
         pendingPick = null
         if (savedInstanceState == null ||
             (!savedInstanceState.getBoolean("external_book_handled") && !ExternalBookOpen.hasPending)) {
             ExternalBookOpen.accept(this, intent)
         }
+    }
+
+    // Flutter 会等首帧准备好才允许窗口绘制。这里并行等最短展示时间，二者都满足才交接。
+    // 不阻塞主线程，不另画一层启动图，也不在首页加载完后再等一整段时间。
+    private fun keepLaunchScreenUntil(deadline: Long) {
+        val content = window.decorView
+        content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (SystemClock.uptimeMillis() < deadline) return false
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -124,8 +150,14 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        privateAuth = PrivateAuth(this, flutterEngine.dartExecutor.binaryMessenger)
         ExternalBookOpen.register(flutterEngine)
+        PictureRegions.register(flutterEngine)
         backupDocuments = BackupDocuments(this, flutterEngine)
+        updateInstaller = UpdateInstaller(this, flutterEngine)
+        // 更新页可在传输期间关闭。单独持有输出流，导出失败不能中止另一份书库备份。
+        updateDocuments = BackupDocuments(this, flutterEngine, "gtreader/update_documents", 8215)
+        appreciationImage = AppreciationImage(this, flutterEngine)
         localBookFiles = LocalBookFiles(this, flutterEngine)
         PageCapture.register(applicationContext, flutterEngine)
         ReadingWindow.register(this, flutterEngine)
@@ -162,7 +194,7 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 // 系统选择器按 MIME 类型筛选，返回后再核对文件后缀。
                 type = "*/*"
-                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/epub+zip", "application/pdf", "application/x-mobipocket-ebook", "application/vnd.amazon.ebook", "application/octet-stream"))
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/epub+zip", "application/pdf", "application/vnd.comicbook+zip", "application/x-cbz", "application/zip", "application/x-zip-compressed", "application/x-mobipocket-ebook", "application/vnd.amazon.ebook", "application/octet-stream"))
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
             pendingPick = onResult
@@ -180,12 +212,16 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (localBookFiles?.onResult(requestCode) == true) return
         if (backupDocuments?.onResult(requestCode, resultCode, data) == true) return
+        if (updateInstaller?.onResult(requestCode) == true) return
+        if (updateDocuments?.onResult(requestCode, resultCode, data) == true) return
+        if (appreciationImage?.onResult(requestCode, resultCode, data) == true) return
         if (requestCode == REQUEST_PICK_DOCUMENTS) {
             val callback = pendingPick
             pendingPick = null
             callback?.invoke(readPickedDocuments(resultCode, data))
             return
         }
+        if (privateAuth?.onResult(requestCode, resultCode) == true) return
         super.onActivityResult(requestCode, resultCode, data)
     }
 
@@ -215,10 +251,12 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
                 it.name.endsWith(".epub", ignoreCase = true) ||
                 it.name.endsWith(".mobi", ignoreCase = true) ||
                 it.name.endsWith(".azw3", ignoreCase = true) ||
-                it.name.endsWith(".pdf", ignoreCase = true)
+                it.name.endsWith(".pdf", ignoreCase = true) ||
+                it.name.endsWith(".cbz", ignoreCase = true) ||
+                it.name.endsWith(".zip", ignoreCase = true)
         }
         if (supported.size != documents.size) {
-            Toast.makeText(this, "仅支持选择 TXT、EPUB、MOBI、AZW3、PDF 文件", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "仅支持选择 TXT、EPUB、MOBI、AZW3、PDF、CBZ、ZIP 文件", Toast.LENGTH_SHORT).show()
         }
         return supported
     }
@@ -250,6 +288,7 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
     }
 
     private companion object {
+        const val MIN_SPLASH_MS = 350L
         const val REQUEST_PICK_DOCUMENTS = 0x6701
     }
 }

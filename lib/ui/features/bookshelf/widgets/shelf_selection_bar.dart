@@ -11,7 +11,6 @@ import '../../../../domain/services/shelf_books.dart';
 import '../../../../domain/use_cases/delete_books.dart';
 import '../../../../platform/channels/system_toast.dart';
 import '../../../core/theme/gt_tokens.dart';
-import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/gt_button.dart';
 import '../../../core/widgets/gt_dialog_action.dart';
 import '../../../core/widgets/gt_icon.dart';
@@ -68,6 +67,12 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
     if (_showingDetails) return;
     setState(() => _showingDetails = true);
     try {
+      final current = await ref.read(bookRepositoryProvider).findById(book.id);
+      if (!mounted ||
+          current == null ||
+          !ref.read(bookshelfProvider).permits(current)) {
+        return;
+      }
       await showBookDetailsSheet(context, ref, book);
     } catch (error, stack) {
       AppErrors.report(error, stack, operation: '打开书籍详情失败');
@@ -81,10 +86,13 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
     final colors = context.gtColors;
     final shelf = ref.watch(bookshelfProvider);
     final books = ref.watch(libraryBooksProvider).value ?? <Book>[];
-    final visible =
-        ref.watch(visibleShelfBooksProvider).value ?? const <Book>[];
+    final visible = shelf.locked
+        ? const <Book>[]
+        : shelf.displayed(
+            ref.watch(visibleShelfBooksProvider).value ?? const <Book>[],
+          );
     final selected = books
-        .where((b) => shelf.selectedIds.contains(b.id))
+        .where((b) => shelf.permits(b) && shelf.selectedIds.contains(b.id))
         .toList();
     final allPinned = selected.isNotEmpty && selected.every((b) => b.isPinned);
     final all =
@@ -243,7 +251,7 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
     final shelf = ref.read(bookshelfProvider);
     final selected = [
       for (final book in visible)
-        if (shelf.selectedIds.contains(book.id)) book,
+        if (shelf.permits(book) && shelf.selectedIds.contains(book.id)) book,
     ];
     if (selected.isEmpty) return;
 
@@ -253,13 +261,12 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => GtDialog(
+        kind: GtDialogKind.delete,
         title: Text('删除 ${selected.length} 本书籍？'),
         content: Text(
           '会清理正文、封面、阅读进度、笔记、单书设置和统计，不能恢复；不删除目录中的原文件，'
           '共约 ${formatBytes(size)}，删除后书架不再显示。',
-          style: GtText.body(context.gtColors.textSecondary)
-              .copyWith(fontSize: 14, height: 1.6),
         ),
         actions: [
           GtDialogAction(
@@ -276,7 +283,18 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !context.mounted) return;
+    final current = ref.read(bookshelfProvider);
+    final currentIds = ref
+        .read(libraryBooksProvider)
+        .value
+        ?.where(current.permits)
+        .map((b) => b.id)
+        .toSet();
+    if (currentIds == null ||
+        selected.any((book) => !currentIds.contains(book.id))) {
+      return;
+    }
 
     try {
       final result = await deleteBooks.run(

@@ -14,6 +14,7 @@ import 'contents_pager.dart';
 import 'contents_scroll_area.dart';
 import 'toc_tab.dart';
 import 'pdf_toc_tab.dart';
+import 'picture_toc_tab.dart';
 import '../../view_models/pdf_book_provider.dart';
 
 /// 目录、书签与笔记的综合面板装配入口。
@@ -41,9 +42,10 @@ class PanelContents extends ConsumerStatefulWidget {
 class _PanelContentsState extends ConsumerState<PanelContents> {
   final _searchController = TextEditingController();
   final _pagerKey = GlobalKey();
+  bool _pictureList = false;
   late final _tabPosition = ValueNotifier<double>(
     widget.state.contentsTab
-        .clamp(0, ref.read(pdfModeProvider(widget.bookId)) ? 1 : 2)
+        .clamp(0, ref.read(textToolsProvider(widget.bookId)) ? 2 : 1)
         .toDouble(),
   );
 
@@ -61,8 +63,55 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
     final colors = context.gtColors;
     final pdf = ref.watch(pdfModeProvider(widget.bookId));
     final inDrawer = widget.pinButton != null;
-    final titles = ['目录', '书签', if (!pdf) inDrawer ? '想法' : '笔记'];
+    final pictures = ref.watch(pictureModeProvider(widget.bookId));
+    final textTools = !pdf && !pictures;
+    final titles = ['目录', '书签', if (textTools) inDrawer ? '想法' : '笔记'];
     final tab = state.contentsTab.clamp(0, titles.length - 1);
+
+    final searchField = Padding(
+      padding: const EdgeInsets.fromLTRB(
+        GtSpacing.s5,
+        GtSpacing.s3,
+        GtSpacing.s5,
+        GtSpacing.s2,
+      ),
+      child: TextField(
+        controller: _searchController,
+        onChanged: (_) => setState(() {}),
+        style: GtText.body(colors.textPrimary).copyWith(fontSize: 13),
+        decoration: InputDecoration(
+          hintText: switch (state.contentsTab) {
+            0 => '搜索章节',
+            1 => '搜索书签',
+            _ => inDrawer ? '搜索章节或想法' : '搜索章节或笔记',
+          },
+          hintStyle: GtText.body(colors.textMuted).copyWith(fontSize: 13),
+          prefixIcon: Padding(
+            padding: const EdgeInsets.only(left: 12, right: 8),
+            child: GtIcon(GtIcons.search, size: 16, color: colors.textMuted),
+          ),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 0,
+            minHeight: 0,
+          ),
+          filled: true,
+          fillColor: Color.lerp(
+            ReaderSheet.backgroundOf(context),
+            colors.textPrimary,
+            .045,
+          ),
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: GtSpacing.s3,
+            vertical: GtSpacing.s2 + 2,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(GtRadius.control),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    );
 
     final content = Column(
       mainAxisSize: MainAxisSize.min,
@@ -78,9 +127,8 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
                   children: [
                     Row(
                       children: [
-                        _tab(context, ref, 0, '目录'),
-                        _tab(context, ref, 1, '书签'),
-                        if (!pdf) _tab(context, ref, 2, titles[2]),
+                        for (final (index, title) in titles.indexed)
+                          _tab(context, index, title, selected: tab == index),
                       ],
                     ),
                     Positioned(
@@ -124,55 +172,8 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
             ],
           ),
         ),
-        if (!pdf)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              GtSpacing.s5,
-              GtSpacing.s3,
-              GtSpacing.s5,
-              GtSpacing.s2,
-            ),
-            child: TextField(
-              controller: _searchController,
-              onChanged: (_) => setState(() {}),
-              style: GtText.body(colors.textPrimary).copyWith(fontSize: 13),
-              decoration: InputDecoration(
-                hintText: switch (state.contentsTab) {
-                  0 => '搜索章节',
-                  1 => '搜索书签',
-                  _ => inDrawer ? '搜索章节或想法' : '搜索章节或笔记',
-                },
-                hintStyle: GtText.body(colors.textMuted).copyWith(fontSize: 13),
-                prefixIcon: Padding(
-                  padding: const EdgeInsets.only(left: 12, right: 8),
-                  child: GtIcon(
-                    GtIcons.search,
-                    size: 16,
-                    color: colors.textMuted,
-                  ),
-                ),
-                prefixIconConstraints: const BoxConstraints(
-                  minWidth: 0,
-                  minHeight: 0,
-                ),
-                filled: true,
-                fillColor: Color.lerp(
-                  ReaderSheet.backgroundOf(context),
-                  colors.textPrimary,
-                  .045,
-                ),
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: GtSpacing.s3,
-                  vertical: GtSpacing.s2 + 2,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(GtRadius.control),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-          ),
+        // 搜索框留在横滑区域外，目录列表与书签切换时只更新提示文字。
+        if (textTools || (pictures && (_pictureList || tab == 1))) searchField,
         Flexible(
           child: Focus(
             focusNode: widget.listFocus,
@@ -184,19 +185,28 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
                 onChanged: vm.setContentsTab,
                 onPositionChanged: (position) => _tabPosition.value = position,
                 children: [
-                  pdf
-                      ? PdfTocTab(bookId: widget.bookId)
-                      : TocTab(
-                          bookId: widget.bookId,
-                          query: _searchController.text,
-                          onJumped: widget.onJumped,
-                        ),
+                  if (pictures)
+                    PictureTocTab(
+                      bookId: widget.bookId,
+                      onJumped: widget.onJumped,
+                      query: _searchController.text,
+                      onListChanged: (show) =>
+                          setState(() => _pictureList = show),
+                    )
+                  else if (pdf)
+                    PdfTocTab(bookId: widget.bookId)
+                  else
+                    TocTab(
+                      bookId: widget.bookId,
+                      query: _searchController.text,
+                      onJumped: widget.onJumped,
+                    ),
                   BookmarkTab(
                     onJumped: widget.onJumped,
                     bookId: widget.bookId,
                     query: _searchController.text,
                   ),
-                  if (!pdf)
+                  if (textTools)
                     BookNotesTab(
                       onJumped: widget.onJumped,
                       bookId: widget.bookId,
@@ -219,14 +229,13 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
           );
   }
 
-  Widget _tab(BuildContext context, WidgetRef ref, int index, String label) {
+  Widget _tab(
+    BuildContext context,
+    int index,
+    String label, {
+    required bool selected,
+  }) {
     final colors = context.gtColors;
-    final selected =
-        widget.state.contentsTab.clamp(
-          0,
-          ref.watch(pdfModeProvider(widget.bookId)) ? 1 : 2,
-        ) ==
-        index;
     return Expanded(
       child: GtButton.raw(
         onPressed: () {

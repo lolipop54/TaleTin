@@ -1,6 +1,8 @@
 import '../../../../domain/models/book.dart';
 import '../../../../domain/models/book_document.dart';
 import '../../../../domain/models/locator.dart';
+import '../../../../domain/models/picture_reading.dart';
+import '../../../../domain/models/reading_settings.dart';
 import '../../../../domain/services/book_progress.dart' as progress;
 import '../../../../engine/layout/chapter_layout.dart';
 import '../../../../engine/normalization/text_anchor.dart';
@@ -26,6 +28,7 @@ class ReaderSession {
     this.layout,
     this.pageIndex = 0,
     this.spreadTarget,
+    this.pictures,
     this.viewportSignature,
     this.originalAnchor,
     this.originalFraction = 0,
@@ -59,6 +62,19 @@ class ReaderSession {
 
   /// 双列跳转和目录固定引起的重排都保留原文字位，翻到另一页后清除。
   final Locator? spreadTarget;
+
+  final PictureReading? pictures;
+
+  // 切回整图时保留锚点的原侧，但整图的显示、进度和书签仍按整张计算。
+  ImageSide? get pictureSide => pictures?.sideAt(
+    chapterIndex,
+    saved: (scrolling ? scrollAnchor : spreadTarget)?.imageSide,
+    scrolling: scrolling,
+    spread: usesSimplifiedSpread,
+  );
+
+  (Object?, int, PictureReading?, ImageSide?) get visualPageKey =>
+      (layout?.identity, pageIndex, pictures, pictureSide);
 
   /// 本次排版使用的参数签名；与新的参数不一致时需要重排
   final String? viewportSignature;
@@ -103,19 +119,54 @@ class ReaderSession {
     if (originalAnchor != null) return originalAnchor;
     final current = layout;
     if (current == null || !isReady) return null;
-    return spreadTarget ?? current.beginLocatorOf(current.page(pageIndex));
+    final point =
+        spreadTarget ?? current.beginLocatorOf(current.page(pageIndex));
+    if (book.format.isImageArchive) {
+      final side = pictureSide;
+      if (point.imageResource != null &&
+          (side == null || point.imageSide == side)) {
+        return point;
+      }
+      return point.copyWith(
+        imageResource:
+            point.imageResource ?? content?.blocks.firstOrNull?.resourcePath,
+        imageSide: side,
+      );
+    }
+    return point;
   }
+
+  // 竖排连续滚动复用双页排版。它的可见位置由右端文字列上报，
+  // 不应把普通双页翻页时用于重定位的 spreadTarget 当成滚动进度。
+  Locator? get _visibleColumn =>
+      spreadTarget != null &&
+          spreadTarget!.chapterId == chapter.id &&
+          layout?.options.settings.pageTurnEffect == PageTurnEffect.scroll &&
+          layout?.page(pageIndex)?.vertical != null
+      ? spreadTarget
+      : null;
 
   /// 当前页首的摘录（加书签时一起存，列表里展示）
   ///
   /// 原书模式没有排版结果，用上报位置换算出的 `Locator` 自带的摘录
   /// （它是从标准化正文里截出来的，与简化模式的摘录同源）。
   String get currentPageExcerpt {
+    if (book.format.isImageArchive) {
+      final fraction = scrolling ? scrollAnchor?.imageY : null;
+      final side = switch (pictureSide) {
+        ImageSide.left => ' · 左半',
+        ImageSide.right => ' · 右半',
+        null => '',
+      };
+      return '第 ${chapterIndex + 1} 页$side${fraction != null && fraction > 0 ? ' · ${(fraction * 100).toStringAsFixed(1)}%' : ''}';
+    }
     if (scrolling) return scrollAnchor?.exact ?? '';
     final original = originalAnchor;
     if (original != null) return original.exact;
     final current = layout;
     if (current == null || !isReady) return '';
+    final visible = _visibleColumn;
+    if (visible != null && visible.exact.isNotEmpty) return visible.exact;
     final text = current.textOfPage(pageIndex).trim();
     return text.length <= 40 ? text : '${text.substring(0, 40)}…';
   }
@@ -127,7 +178,7 @@ class ReaderSession {
       ? (originalContentProgress
             ? _anchorFraction(originalAnchor)
             : originalFraction)
-      : (layout?.progressOfPage(pageIndex) ?? 0);
+      : (layout?.progressOfPage(pageIndex, visible: _visibleColumn) ?? 0);
 
   double _anchorFraction(Locator? anchor) => content == null || anchor == null
       ? 0
@@ -140,6 +191,10 @@ class ReaderSession {
         );
 
   double get _scrollFraction {
+    if (book.format.isImageArchive) {
+      final y = scrollAnchor?.imageY ?? 0;
+      return pictures?.fraction(pictureSide, y) ?? y;
+    }
     final current = content;
     if (current == null || scrollAnchor == null) return 0;
     final fraction = fractionOfLocator(
@@ -157,13 +212,14 @@ class ReaderSession {
 
   /// 全书进度 0–1：已完成章节的字数 + 本章已读位置（与排版无关）
   double get bookProgress {
+    if (book.format.isImageArchive) return contentProgress;
     if (scrolling) return bookProgressAt(chapterIndex, _scrollFraction);
     if (isOriginal) {
       return bookProgressAt(chapterIndex, chapterProgress);
     }
     final current = layout;
     if (current == null) return 0;
-    return bookProgressAt(chapterIndex, current.progressOfPage(pageIndex));
+    return bookProgressAt(chapterIndex, chapterProgress);
   }
 
   /// 按**内容文本长度**算的当前位置，与目录索引同一口径。
@@ -174,6 +230,9 @@ class ReaderSession {
   /// 「下一章」会停在上一章、再点不动。这里用当前 `Locator` 反算文本比例，
   /// 与原书模式「按标题落点」后的上报位置正好对上（两边都是同一块的位置）。
   double get contentProgress {
+    if (book.format.isImageArchive) {
+      return bookProgressAt(chapterIndex, scrolling ? _scrollFraction : 0);
+    }
     // 长 TXT 窗口已按真实段落累计字数，直接复用，避免首次绘制再扫整章。
     if (!scrolling && !isOriginal && layout?.paginatesInWindows == true) {
       return bookProgress;
@@ -248,11 +307,23 @@ class ReaderSession {
 
   /// 按「章内比例」算全书进度：已完成章的字数 + 本章字数 × 比例。
   double bookProgressAt(int index, double fraction) {
+    if (book.format.isImageArchive) {
+      return (index + fraction.clamp(0.0, 1.0)) / chapters.length;
+    }
     return progress.bookProgressAt(chapters, book.textLength, index, fraction);
   }
 
   /// PDF原页按当前页数显示进度，最后一页显示100%；内容坐标继续供跳转使用。
-  double readingProgressAt(int index, double fraction) {
+  double readingProgressAt(int index, double fraction, {ImageSide? side}) {
+    if (book.format.isImageArchive) {
+      if (!scrolling) {
+        final part = side ?? (index == chapterIndex ? pictureSide : null);
+        return (index + (pictures?.fraction(part, 1) ?? 1)) / chapters.length;
+      }
+      return pdfAtEnd && index == chapterIndex
+          ? 1
+          : bookProgressAt(index, fraction);
+    }
     if (book.format == BookFormat.pdf) {
       if (scrolling && pdfAtEnd && index == chapterIndex) return 1;
       if (!scrolling && (isOriginal || layout == null)) {
@@ -278,6 +349,7 @@ class ReaderSession {
     ChapterLayout? layout,
     int? pageIndex,
     Locator? spreadTarget,
+    PictureReading? pictures,
     String? viewportSignature,
     Locator? originalAnchor,
     double? originalFraction,
@@ -293,6 +365,7 @@ class ReaderSession {
   }) => ReaderSession(
     book: book,
     chapters: chapters,
+    pictures: pictures ?? this.pictures,
     chapterIndex: chapterIndex ?? this.chapterIndex,
     scrolling: scrolling ?? this.scrolling,
     scrollAnchor: scrollAnchor ?? this.scrollAnchor,

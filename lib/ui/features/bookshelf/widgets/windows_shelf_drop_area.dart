@@ -116,58 +116,51 @@ class _WindowsShelfDropAreaState extends State<WindowsShelfDropArea> {
             if (_hover)
               Positioned.fill(
                 child: IgnorePointer(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: DecoratedBox(
-                      key: const ValueKey('windows-shelf-drop-highlight'),
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: .07),
-                        border: Border.all(
-                          color: accent.withValues(alpha: .72),
-                          width: 1.5,
-                        ),
-                        borderRadius: BorderRadius.circular(14),
+                  // 与发给 Windows 的整个拖放区域贴齐，避免边缘露出一圈书架。
+                  child: DecoratedBox(
+                    key: const ValueKey('windows-shelf-drop-highlight'),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: .07),
+                      border: Border.all(
+                        color: accent.withValues(alpha: .72),
+                        width: 1.5,
                       ),
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 14,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.surface,
-                            border: Border.all(color: colors.borderSubtle),
-                            borderRadius: BorderRadius.circular(12),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: .12),
-                                blurRadius: 22,
-                                offset: const Offset(0, 6),
-                              ),
-                            ],
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              GtIcon(
-                                GtIcons.folderPlus,
-                                size: 23,
-                                color: accent,
-                              ),
-                              const SizedBox(width: 10),
-                              Flexible(
-                                child: Text(
-                                  '松开导入书籍',
-                                  style: GtText.body(
-                                    colors.textPrimary,
-                                    weight: FontWeight.w600,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                    ),
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 14,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          border: Border.all(color: colors.borderSubtle),
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: .12),
+                              blurRadius: 22,
+                              offset: const Offset(0, 6),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            GtIcon(GtIcons.folderPlus, size: 23, color: accent),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                '松开导入书籍',
+                                style: GtText.body(
+                                  colors.textPrimary,
+                                  weight: FontWeight.w600,
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ),

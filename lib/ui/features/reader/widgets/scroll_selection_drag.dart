@@ -103,7 +103,7 @@ class _ScrollMarkPainter extends CustomPainter {
       for (final rect in value.rects) { canvas.drawRect(rect, Paint()..color = color); }
     }
     if (hasRange && geometry.isNotEmpty) {
-      if (paintRange) paintRects(geometry.first, const Color(0x66B7D3F6));
+      if (paintRange) paintRects(geometry.first, kSelectionHighlight);
       index++;
     }
     for (final mark in marks) {

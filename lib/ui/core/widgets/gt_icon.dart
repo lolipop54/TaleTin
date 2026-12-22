@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-/// assets/icons 下的 SVG 图标名（24×24，轮廓图标线宽 1.75）。
+/// assets/icons 下的 SVG 图标名（24×24，轮廓图标默认线宽 1.75）。
 /// 通过 [GtIcon] 渲染并用主题色覆盖 currentColor。
 /// 只登记当前界面使用的图标；删除素材时同步移除对应常量。
 abstract final class GtIcons {
@@ -12,6 +12,7 @@ abstract final class GtIcons {
   static const chevronRight = 'chevron-right';
   static const close = 'close';
   static const check = 'check';
+  static const shelfCheck = 'shelf-check';
   static const checkCircle = 'check-circle';
   static const circle = 'circle';
   static const search = 'search';
@@ -22,6 +23,17 @@ abstract final class GtIcons {
   static const settings = 'settings';
   static const folderPlus = 'folder-plus';
   static const folder = 'folder';
+  static const groupLock = 'group-lock';
+  // 笔杆两条斜线靠得近，分组栏的铅笔用 1.40dp 描边，锁头保留约 1.60dp。
+  static const shelfPencil = 'shelf-pencil';
+  static const shelfGroupLock = 'shelf-group-lock';
+  static const groupFolder = 'group-folder';
+  static const inbox = 'group-inbox';
+  static const backspace = 'group-backspace';
+  static const eye = 'group-eye';
+  static const eyeOff = 'group-hide';
+  static const plus = 'group-plus';
+  static const biometric = 'group-bio';
   static const folderInput = 'folder-input';
   static const filter = 'filter';
   static const checkbox = 'checkbox';

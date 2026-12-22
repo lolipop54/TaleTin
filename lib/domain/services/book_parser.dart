@@ -64,6 +64,7 @@ class ParseRequest {
     this.textPath,
     this.txt,
     this.indexedContent = false,
+    this.preserveLegacyChapterBoundaries = false,
     this.locationAnchors = const [],
     this.txtPositionHints,
   });
@@ -87,6 +88,9 @@ class ParseRequest {
 
   /// 正式导入只保存来源索引；旧文件比对和兼容测试仍可生成章节文件。
   final bool indexedContent;
+
+  /// 旧书由章节文件换成来源索引时，必须复现旧的章号。阅读小段可以独立更新。
+  final bool preserveLegacyChapterBoundaries;
   final List<Locator> locationAnchors;
   final TxtSourcePositionHints? txtPositionHints;
 }
@@ -94,6 +98,11 @@ class ParseRequest {
 /// 解析进度回调：0–1；null 表示无法估算，界面显示不定进度。
 typedef ParseProgress = void Function(double? fraction);
 typedef ParseCover = void Function(Uint8List bytes);
+
+/// 部分文件共用 ZIP 文件头。只对候选图片集在后台核对容器结构。
+abstract interface class ZipFormatResolver {
+  Future<BookFormat> resolveZip(String path, BookFormat candidate);
+}
 
 abstract class BookParserRegistry {
   /// 真实格式探测；返回 null 表示不支持。

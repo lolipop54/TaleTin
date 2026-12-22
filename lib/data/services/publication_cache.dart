@@ -60,7 +60,8 @@ class PublicationCache {
   // 旧章节缺少多看图片 alt 的脚注身份，读到时从 EPUB 重新生成。
   // content68：重新取得原书超链接的颜色规则，区分它与正文的继承色。
   // content69：恢复 EPUB 图片占位，重新生成缺少外链图片的章节。
-  static const _contentRevision = 'content69';
+  // content70：重新解析被 XHTML 自闭合脚本、样式或标题截断的章节。
+  static const _contentRevision = 'content70';
   static String get contentRevision => _contentRevision;
   static final processEpoch = DateTime.now().microsecondsSinceEpoch.toString();
   static const budget = 64 * 1024 * 1024;

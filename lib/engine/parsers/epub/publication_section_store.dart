@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:direct_read_rust/direct_read_rust.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../domain/models/book_document.dart';
@@ -161,9 +162,14 @@ class PublicationSectionStore {
     : directory = p.join(root, folder, chapterId),
       chapterId = chapterId;
 
-  static const folder = 'publication-sections-v7';
+  // 旧书保留已导入的章节和块号，首次访问该章时仅补建新的分段。
+  static const folder = 'publication-sections-v11';
   static const derivedFolders = [
     folder,
+    'publication-sections-v10',
+    'publication-sections-v9',
+    'publication-sections-v8',
+    'publication-sections-v7',
     'publication-sections-v6',
     'publication-sections-v5',
     'publication-sections-v4',
@@ -263,11 +269,24 @@ class PublicationSectionStore {
     return body;
   }
 
+  // 一章可能拆出多份正文，直接校验待写入的字节，避免在 Dart 里重复逐块计算。
+  static String _pieceDigest(List<int> bytes) {
+    if (!ProcessingFeatures.nativeHash) return sha256.convert(bytes).toString();
+    final hash = NativeSha256();
+    try {
+      hash.add(bytes);
+      return hash.finish();
+    } finally {
+      hash.close();
+    }
+  }
+
   PublicationSectionPlan write(
     ChapterContent body,
     List<int> cuts,
-    Map<String, (String, int)> anchors,
-  ) {
+    Map<String, (String, int)> anchors, {
+    bool importing = false,
+  }) {
     final rows = <PublicationSectionRow>[];
     final source = body.displaySourceJson;
     final headings = declaredPublicationSpreadStarts(body);
@@ -275,6 +294,9 @@ class PublicationSectionStore {
         ? const <String, String>{}
         : PublicationSectionPlan.headingIds(body);
     if (cuts.isNotEmpty) {
+      // 新书导入的暂存区由当前任务独占。只有首次生成且还没有清单时，分段
+      // 文件才不必逐一改名。已有目录、旧书补建和清单仍逐文件原子替换。
+      final fresh = importing && !Directory(directory).existsSync();
       _write(
         _shared,
         utf8.encode(
@@ -294,12 +316,22 @@ class PublicationSectionStore {
           (key, _) => _sharedKeys.contains(key),
         );
         final bytes = utf8.encode(jsonEncode(json));
-        _write(_piece(rows.length), bytes);
+        final file = _piece(rows.length);
+        if (fresh) {
+          try {
+            file.writeAsBytesSync(bytes);
+          } on FileSystemException {
+            if (file.existsSync()) file.deleteSync();
+            rethrow;
+          }
+        } else {
+          _write(file, bytes);
+        }
         rows.add((
           blockId: part.blocks.first.id,
           offset: offset,
           length: part.textLength,
-          digest: sha256.convert(bytes).toString(),
+          digest: _pieceDigest(bytes),
         ));
         offset += part.textLength;
       }

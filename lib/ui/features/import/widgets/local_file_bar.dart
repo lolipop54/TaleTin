@@ -60,7 +60,7 @@ class LocalFileBar extends StatelessWidget {
               GtButton(
                 onPressed: busy || count == 0 ? null : onDelete,
                 style: TextButton.styleFrom(
-                  foregroundColor: colors.textPrimary,
+                  foregroundColor: colors.danger,
                 ),
                 child: const Text('删除'),
               ),

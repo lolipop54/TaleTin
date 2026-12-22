@@ -1,136 +1,164 @@
-import 'package:taletin/ui/core/widgets/gt_button.dart';
 import 'package:flutter/material.dart';
 
-import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/gt_tokens.dart';
-import '../../../../core/widgets/gt_icon.dart';
+import '../../../../core/theme/reading_theme.dart';
+import '../../../../core/widgets/gt_button.dart';
+import '../reader_list_card.dart';
 import 'annotation_text.dart';
 
-/// 笔记与书签共用的真实列表条目。
-class ReaderAnnotationItem extends StatelessWidget {
+/// 书签与想法共用卡片，只有想法（包括纯高亮）提供编辑入口。
+class ReaderAnnotationItem extends StatefulWidget {
   const ReaderAnnotationItem({
     super.key,
-    required this.chipLabel,
-    required this.chipColor,
     required this.date,
     required this.quote,
-    required this.quoteHighlight,
     required this.location,
-    this.onJump,
-    this.onDelete,
+    required this.onJump,
+    required this.onDelete,
+    required this.onClear,
     this.onEdit,
+    this.quoteHighlight,
     this.body = '',
-    this.quoteMaxLines = 5,
   });
 
-  final String chipLabel;
-  final Color chipColor;
   final String date;
   final String quote;
   final Color? quoteHighlight;
   final String location;
-  final VoidCallback? onJump;
-  final VoidCallback? onDelete;
+  final VoidCallback onJump;
+  final VoidCallback onDelete;
+  final VoidCallback onClear;
   final VoidCallback? onEdit;
   final String body;
-  final int quoteMaxLines;
+
+  @override
+  State<ReaderAnnotationItem> createState() => _ReaderAnnotationItemState();
+}
+
+enum _CardAction { edit, delete, clear }
+
+class _ReaderAnnotationItemState extends State<ReaderAnnotationItem> {
+  bool _menuOpen = false;
+
+  Future<void> _showActions() async {
+    final bookmark = widget.onEdit == null;
+    final colors = context.gtColors;
+    final danger = ReadingCardColors.of(context).delete;
+    // 长按松手后仍标出操作对象。取消、点遮罩或返回时一起恢复底色。
+    setState(() => _menuOpen = true);
+    final action = await showModalBottomSheet<_CardAction>(
+      context: context,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+      showDragHandle: false,
+      useSafeArea: true,
+      isScrollControlled: true,
+      backgroundColor: colors.surface,
+      barrierColor: Colors.black.withValues(alpha: .18),
+      builder: (context) {
+        Widget option(String text, _CardAction? value) => GtButton.raw(
+          onPressed: () => Navigator.pop(context, value),
+          borderRadius: BorderRadius.zero,
+          child: Container(
+            alignment: Alignment.center,
+            constraints: const BoxConstraints(minHeight: 52),
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 16,
+                color: value == _CardAction.delete || value == _CardAction.clear
+                    ? danger
+                    : colors.textPrimary,
+              ),
+            ),
+          ),
+        );
+        final line = Divider(
+          height: 1,
+          thickness: .5,
+          color: colors.borderSubtle,
+        );
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!bookmark) ...[option('编辑想法', _CardAction.edit), line],
+                option(bookmark ? '删除书签' : '删除想法', _CardAction.delete),
+                line,
+                option(bookmark ? '清空书签' : '清空想法', _CardAction.clear),
+                Container(
+                  height: 6,
+                  color: colors.borderSubtle.withValues(alpha: .4),
+                ),
+                option('取消', null),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted) return;
+    setState(() => _menuOpen = false);
+    switch (action) {
+      case _CardAction.edit:
+        widget.onEdit!();
+      case _CardAction.delete:
+        widget.onDelete();
+      case _CardAction.clear:
+        widget.onClear();
+      case null:
+        break;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: GtSpacing.s4),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: colors.borderSubtle)),
+    final palette = ReadingCardColors.of(context);
+    final bookmark = widget.onEdit == null;
+    return ReaderListCard(
+      chapter: widget.location,
+      onJump: widget.onJump,
+      onLongPress: _showActions,
+      menuOpen: _menuOpen,
+      footer: LayoutBuilder(
+        builder: (context, constraints) => Text(
+          widget.date,
+          style: TextStyle(
+            color: colors.textSecondary,
+            fontSize: constraints.maxWidth <= 256 ? 10.5 : 11.5,
+            height: 1.45,
+          ),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: double.infinity,
-            child: Wrap(
-              spacing: GtSpacing.s3,
-              runSpacing: GtSpacing.s2,
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                Text(
-                  location,
-                  style: GtText.caption(colors.textSecondary)
-                      .copyWith(fontSize: 12),
-                ),
-                Text(
-                  date,
-                  style: GtText.caption(colors.textMuted)
-                      .copyWith(fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: GtSpacing.s2),
-          AnnotationText(
-            text: quote,
-            label: '原文',
-            maxLines: quoteMaxLines,
-            expandable: false,
-            // 夜间降低高亮底色亮度，让浅色摘录文字仍保持清晰。
-            highlight: Theme.of(context).brightness == Brightness.dark
-                ? quoteHighlight?.withValues(alpha: .24)
-                : quoteHighlight,
-            style: GtText.body(colors.textPrimary)
-                .copyWith(fontSize: 14, fontWeight: FontWeight.w500),
-          ),
-          const SizedBox(height: GtSpacing.s2),
-          if (body.isNotEmpty) ...[
+          if (widget.quote.isNotEmpty)
             AnnotationText(
-              text: body,
-              label: '想法',
-              style: GtText.body(colors.textSecondary),
+              text: widget.quote,
+              label: '原文',
+              maxLines: bookmark ? 3 : 5,
+              expandable: false,
+              highlight: widget.quoteHighlight?.withValues(
+                alpha: palette.highlightOpacity,
+              ),
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: bookmark ? 15 : 14,
+              ),
             ),
-            const SizedBox(height: GtSpacing.s1),
+          if (widget.body.isNotEmpty) ...[
+            if (widget.quote.isNotEmpty) const SizedBox(height: 10),
+            AnnotationText(
+              text: widget.body,
+              label: '想法',
+              style: TextStyle(color: palette.thought, fontSize: 12.5),
+            ),
           ],
-          // 三颗按钮统一用小号尺寸，触摸范围贴合文字，避免互相误触。
-          Row(
-            children: [
-              const Spacer(),
-              if (onEdit != null)
-                GtButton(
-                  onPressed: onEdit,
-                  style: GtButton.compactStyle,
-                  child: const Text('编辑', style: TextStyle(fontSize: 12)),
-                ),
-              if (onDelete != null)
-                GtButton(
-                  onPressed: onDelete,
-                  style: GtButton.compactStyle,
-                  child: const Text('删除', style: TextStyle(fontSize: 12)),
-                ),
-              if (onJump != null)
-                GtButton(
-                  onPressed: onJump,
-                  style: GtButton.compactStyle.copyWith(
-                    padding: WidgetStatePropertyAll(
-                      EdgeInsets.only(left: 8, top: 4, bottom: 4),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '跳转',
-                        style: GtText.caption(
-                          colors.actionPrimary,
-                        ).copyWith(fontSize: 12, fontWeight: FontWeight.w500),
-                      ),
-                      GtIcon(
-                        GtIcons.chevronRight,
-                        size: 14,
-                        color: colors.actionPrimary,
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
         ],
       ),
     );

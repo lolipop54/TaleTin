@@ -12,7 +12,12 @@ import java.io.OutputStream
 import java.util.concurrent.Executors
 
 /** SAF 导出单独串行执行 IO；不在主线程写大文件，不取得整个存储的权限。 */
-class BackupDocuments(private val activity: Activity, engine: FlutterEngine) {
+class BackupDocuments(
+    private val activity: Activity,
+    engine: FlutterEngine,
+    channel: String = "gtreader/backup_documents",
+    private val requestCode: Int = REQUEST
+) {
     private val io = Executors.newSingleThreadExecutor()
     private var pending: MethodChannel.Result? = null
     private var multiple = false
@@ -20,7 +25,7 @@ class BackupDocuments(private val activity: Activity, engine: FlutterEngine) {
     private var outputUri: Uri? = null
 
     init {
-        MethodChannel(engine.dartExecutor.binaryMessenger, "gtreader/backup_documents")
+        MethodChannel(engine.dartExecutor.binaryMessenger, channel)
             .setMethodCallHandler { call, result ->
                 if (call.method == "pick" || call.method == "create" || call.method == "pickImage" || call.method == "pickImages") {
                     if (pending != null) {
@@ -49,7 +54,7 @@ class BackupDocuments(private val activity: Activity, engine: FlutterEngine) {
                         }
                         pending = result
                         try {
-                            activity.startActivityForResult(intent, REQUEST)
+                            activity.startActivityForResult(intent, requestCode)
                         } catch (error: Exception) {
                             pending = null
                             result.error("picker", error.message, null)
@@ -99,7 +104,7 @@ class BackupDocuments(private val activity: Activity, engine: FlutterEngine) {
     }
 
     fun onResult(request: Int, code: Int, data: Intent?): Boolean {
-        if (request != REQUEST) return false
+        if (request != requestCode) return false
         val callback = pending
         pending = null
         if (multiple) {

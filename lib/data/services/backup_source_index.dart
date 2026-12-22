@@ -4,6 +4,7 @@ import 'dart:isolate';
 
 import '../../domain/models/backup_manifest.dart';
 import '../../domain/models/source_content_index.dart';
+import '../../engine/parsers/image_archive/image_archive_parser.dart';
 import '../../engine/parsers/epub/epub_archive.dart';
 import '../../core/io/publication_cache_path.dart';
 import '../../engine/parsers/mobi/mobi_source.dart';
@@ -49,6 +50,14 @@ Future<Set<String>> validateBackupSourceIndexes(
     final chapters = await (db.select(
       db.chapters,
     )..where((c) => c.bookId.equals(book.id))).get();
+    final imageOrder = <String, int>{};
+    if (index.isImageArchive) {
+      final path = '${root.path}/${source.path}';
+      await Isolate.run(() => validatePictureIndex(path, index));
+      for (final id in index.chapters.keys) {
+        imageOrder[id] = imageOrder.length;
+      }
+    }
     final mobi = index.format == 'mobi' || index.format == 'azw3';
     if (verifySourceRecipes &&
         index.format == 'epub' &&
@@ -105,7 +114,15 @@ Future<Set<String>> validateBackupSourceIndexes(
           meta['href'] != chapter.href) {
         throw const FormatException('章节索引与数据库不一致');
       }
-      if (book.format == 'txt') {
+      if (index.isImageArchive) {
+        if (location.first != chapter.href ||
+            imageOrder[chapter.id] != chapter.ordinal ||
+            chapter.textLength != 1 ||
+            chapter.contentPath !=
+                'content/${book.contentVersion}/${chapter.id}.json') {
+          throw const FormatException('图片集章节索引不一致');
+        }
+      } else if (book.format == 'txt') {
         if (location.length != 2 ||
             location[0] is! int ||
             location[1] is! int ||
@@ -213,6 +230,9 @@ Future<Set<String>> _validateDirectMobi(
         source,
         isCancelled: () => false,
         legacyNavigationTitles: legacyTitles,
+        // 备份按原有分片方式重建并核对字节摘要，旧包没有该标记。
+        preferPageBreaks:
+            (sourceIndex['mobiIndex'] as Map)['pageBreakSplits'] == 1,
       );
       try {
         if (sha256.convert(fresh.exportIndex()).toString() != digest) {

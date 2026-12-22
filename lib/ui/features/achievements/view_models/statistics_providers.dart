@@ -1,5 +1,6 @@
 import '../../../core/widgets/book_cover_resources.dart';
 import '../../../../domain/models/book_cover_choice.dart';
+import '../../../../domain/models/book_group.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -17,9 +18,9 @@ class StatisticsPageData {
     this.bookTitles, {
     this.includeAudio = true,
     this.bookCovers = const {},
-    this.bookCoverPresets = const {},
+    this.privateIds = const {},
+    this.coverChoices = const {},
     this.bookAuthors = const {},
-    this.customImageBookIds = const {},
     this.loadDay,
     PreparedStatistics? prepared,
   }) : _all = prepared?.$1,
@@ -30,9 +31,9 @@ class StatisticsPageData {
   bool _sameDay(ReadingStatisticsSummary? summary, DateTime now) =>
       summary?.today == DateTime.utc(now.year, now.month, now.day);
   final Map<String, String> bookCovers;
-  final Map<String, BookCoverPreset> bookCoverPresets;
+  final Map<String, BookCoverChoice> coverChoices;
   final Map<String, String> bookAuthors;
-  final Set<String> customImageBookIds;
+  final Set<String> privateIds;
   final bool includeAudio;
   final Future<StatisticsPageData> Function(String date)? loadDay;
   ReadingStatisticsSummary overviewSummary(DateTime now) {
@@ -89,31 +90,40 @@ final statisticsPageProvider = StreamProvider<StatisticsPageData>((ref) async* {
     );
     final ids = data.sessions.map((s) => s.bookId).toSet();
     final covers = <String, String>{};
-    final presets = <String, BookCoverPreset>{};
+    final choices = <String, BookCoverChoice>{};
     final authors = <String, String>{};
-    final customImages = <String>{};
+    final privateIds = <String>{};
     final coverFile = ref.read(bookCoverFileProvider);
     final titles = await Future.wait(
       ids.map((id) async {
         final book = await books.findById(id);
+        if (book?.groupId == privateGroupId) {
+          privateIds.add(id);
+          return MapEntry(id, '');
+        }
         if (book != null) {
           authors[id] = book.author;
-          if (book.coverChoice?.imagePath != null) customImages.add(id);
+          if (book.coverChoice case final choice?) choices[id] = choice;
           if (coverFile(book) case final path?) covers[id] = path;
-          if (book.coverChoice?.preset case final preset?) presets[id] = preset;
         }
         return MapEntry(id, book?.title ?? '已移除书籍');
       }),
     );
-    if (presets.isNotEmpty) await BookCoverResources.prepare();
+    if (choices.values.any((c) => c.preset != null)) {
+      await BookCoverResources.prepare();
+    }
     return StatisticsPageData(
       data,
-      Map.unmodifiable(Map.fromEntries(titles)),
+      Map.unmodifiable(
+        Map.fromEntries(
+          titles.where((entry) => !privateIds.contains(entry.key)),
+        ),
+      ),
+      privateIds: Set.unmodifiable(privateIds),
       prepared: prepared,
       bookCovers: Map.unmodifiable(covers),
-      bookCoverPresets: Map.unmodifiable(presets),
+      coverChoices: Map.unmodifiable(choices),
       bookAuthors: Map.unmodifiable(authors),
-      customImageBookIds: Set.unmodifiable(customImages),
       includeAudio: settings.includeAudio,
       loadDay: !overview
           ? null

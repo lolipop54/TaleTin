@@ -20,6 +20,7 @@ abstract final class ReadingFonts {
   static final _names = <String, String?>{...PresetFonts.names};
   static Future<Map<String, String?>>? _pending;
   static Future<String?>? _system;
+  static Future<Map<String, String?>>? _startupDeviceFonts;
   static final _layoutDigests = <String, Future<String?>>{};
   static final _fileDigests = <String, String>{};
   static Future<String?>? _environmentDigest;
@@ -169,7 +170,22 @@ abstract final class ReadingFonts {
     }
   }
 
-  /// 首页只准备当前系统字体，完整目录仍在字体页打开前准备。
+  /// Android 的完整目录已经包含当前系统字体。冷启动只扫描、提取和注册一次，
+  /// 字体页和应用主题共享结果。后台排版进程仍只调用 loadSystem。
+  static Future<String?> prepareStartup() {
+    if (_system != null) return loadSystem();
+    final device = _startupDeviceFonts = _load('list');
+    return _system = device.then<String?>(
+      (_) => resolve('sans-serif'),
+      onError: (Object error, StackTrace stack) async {
+        // 某个候选字体有问题时，仍可单独加载系统字体，不影响正常启动。
+        _startupDeviceFonts = null;
+        await _load('system');
+        return resolve('sans-serif');
+      },
+    );
+  }
+
   static Future<String?> loadSystem() =>
       _system ??= _load('system').then((_) => resolve('sans-serif'));
 
@@ -177,10 +193,11 @@ abstract final class ReadingFonts {
     await loadSystem();
     final imported = await ImportedFonts.load();
     _names.addAll(imported);
-    return {...await _load('list'), ...PresetFonts.names, ...imported};
+    final device = await (_startupDeviceFonts ?? _load('list'));
+    return {...device, ...PresetFonts.names, ...imported};
   }();
 
-  /// 阅读只准备实际选择的字体；完整名单和所有预览留到字体选择页。
+  /// 阅读只请求实际选择的字体，已注册的设备字体直接复用。
   static Future<String?> loadSelected(String? family) =>
       traceReaderWork('font.load_selected', () => _loadSelected(family), {
         'family': family,
@@ -208,6 +225,8 @@ abstract final class ReadingFonts {
       PresetFonts.prepare(family);
       return family;
     }
+    // 冷启动时设备字体可能还在注册，等别名发布后再决定是否需要单独查询。
+    if (_startupDeviceFonts != null) await loadSystem();
     final selected = resolve(family)!;
     if (!_paths.containsKey(selected)) {
       await _load('selected', family: selected);
@@ -226,6 +245,7 @@ abstract final class ReadingFonts {
     }
     _pending = null;
     _system = null;
+    _startupDeviceFonts = null;
     _layoutDigests.clear();
     environmentRevision++;
     _environmentDigest = null;
@@ -321,6 +341,28 @@ abstract final class ReadingFonts {
     return _paths.containsKey(id)
         ? '@font-face{font-family:"$id";src:url("/__gt_fonts/$id");}'
         : '';
+  }
+
+  /// 只读已安装的应用资源。压缩包、拆分安装或没有原生通道时，调用方仍可读取字体字节。
+  static Future<({String path, int start, int length})?> presetRegion(
+    String id,
+  ) async {
+    final font = PresetFonts.families[id];
+    if (font == null || !Platform.isAndroid) return null;
+    try {
+      final value = await const MethodChannel('gtreader/reading_fonts')
+          .invokeMethod<Object?>('presetRegion', {
+            'asset': '${PresetFonts.root}${font.file}',
+          });
+      if (value case [final String path, final int start, final int length]) {
+        return (path: path, start: start, length: length);
+      }
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+    return null;
   }
 
   static Future<Uint8List?> bytes(String id) async {

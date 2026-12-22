@@ -3,7 +3,6 @@
 // trimming at style boundaries. UTF-16 lengths are used for all reader positions.
 use crate::display_source::{DisplaySource, role_of};
 use crate::dom::{Dom, Handle, attr, tag};
-use html5ever::{parse_document, tendril::TendrilSink};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -11,6 +10,7 @@ pub struct Html {
     pub output: Vec<u8>,
     dom: Dom,
     optimized: bool,
+    pub(crate) preview_math: bool,
 }
 // All Rc nodes belong exclusively to this tree; none escape the native API.
 // Moving the entire owner between workers never shares an Rc or a RefCell.
@@ -91,6 +91,8 @@ fn find(node: &Handle, name: &str) -> Option<Handle> {
 }
 #[path = "html_styles.rs"]
 mod styles;
+#[path = "html_position_query.rs"]
+mod position_query;
 #[path = "html_tables.rs"]
 mod tables;
 #[path = "html_text.rs"]
@@ -99,34 +101,27 @@ mod text;
 mod text_helpers;
 #[path = "html_walk.rs"]
 mod walk;
-
 #[path = "html_style_sources.rs"]
 mod style_sources;
-
+#[path = "xhtml_parser.rs"]
+mod xhtml_parser;
 impl Html {
     pub fn new(input: &[u8]) -> Self {
         Self::with_options(input, false)
     }
     pub fn with_options(input: &[u8], optimized: bool) -> Self {
-        // Source is already decoded by the EPUB archive boundary.
-        let dom = parse_document(
-            if optimized {
-                Dom::with_options(true)
-            } else {
-                Dom::new()
-            },
-            Default::default(),
-        )
-        .one(String::from_utf8_lossy(input).as_ref());
+        let dom = xhtml_parser::parse(input, optimized);
         crate::note_links::repair(&dom);
         Self {
             dom,
             optimized,
+            preview_math: false,
             output: Vec::new(),
         }
     }
-    fn build(&self, metadata: Value, flags: u32) -> Builder {
+    fn build(&self, metadata: Value, flags: u32, toc_query: bool) -> Builder {
         let mut build = Builder::new(metadata, flags | if self.optimized { 4 } else { 0 });
+        build.positions_only = toc_query && !build.source.enabled && build.engine.is_none();
         if let Some(body) = find(&self.dom.document, "body") {
             build.source.set_root_node(body.id);
             let (root_style, root_block) = build.root_context(&body);
@@ -165,7 +160,7 @@ impl Html {
         }
         let anchors = metadata.get("anchors").cloned();
         let anchor_metadata = metadata.clone();
-        let mut build = self.build(metadata, flags);
+        let mut build = self.build(metadata, flags, false);
         if build.metadata["cssBook"].is_string() && build.engine.is_none() {
             return json!({"cssError":"无法加载当前章节的样式树"});
         }
@@ -174,6 +169,24 @@ impl Html {
             crate::style_table::attach_with_elements(&mut build.blocks, &build.element_styles);
         build.source.apply_styles(&element_style_ids);
         let mut source = build.source.to_json();
+        // Keep writing hints outside the style table. They do not change horizontal
+        // style ids, text runs or source offsets already saved by the reader.
+        if let Some(elements) = source.get_mut("elements").and_then(Value::as_array_mut) {
+            for element in elements {
+                let Some(node) = element["n"].as_u64() else { continue; };
+                let Some(css) = build.computed_cache.get(&(node as usize)) else { continue; };
+                if let Some(mode) = css.writing_mode { element["wm"] = json!(mode); }
+                if css.own_writing_mode { element["owm"] = json!(true); }
+                if let Some(orientation) = css.text_orientation { element["vo"] = json!(orientation); }
+                if let Some(combine) = &css.text_combine { element["tc"] = json!(combine); }
+                if let Some(language) = &css.language { element["lang"] = json!(language); }
+                if let Some(position) = css.ruby_position { element["rp"] = json!(position); }
+                if let Some(count) = css.column_count { element["cc"] = json!(count); }
+                if let Some(fill) = css.column_fill { element["cf"] = json!(fill); }
+                if let Some(gap) = &css.column_gap { element["cg"] = json!(gap); }
+                if let Some(rule) = css.column_rule { element["cr"] = json!(rule); }
+            }
+        }
         style_sources::attach(&self.dom, &build, &mut source);
         if source.is_object()
             && let (Some(book), Some(path)) = (
@@ -227,13 +240,6 @@ impl Html {
             result["tocPositions"] = self.anchor_positions(anchor_metadata);
         }
         result
-    }
-    pub fn anchor_positions(&self, metadata: Value) -> Value {
-        let wanted = metadata["anchors"].as_array().cloned().unwrap_or_default();
-        // Use the same conversion and source pieces, but keep its large DOM
-        // graph native; only the requested targets and their blocks leave Rust.
-        let build = self.build(metadata, 2);
-        crate::html_anchors::positions(&self.dom, &build.blocks, &build.maps, &wanted)
     }
     fn export(&self, node: &Handle) -> Value {
         let attrs: serde_json::Map<String, Value> = node
@@ -383,6 +389,7 @@ struct Builder {
     stats: bool,
     optimized: bool,
     map: bool,
+    positions_only: bool,
     blocks: Vec<Value>,
     tables: Vec<Value>,
     runs: Vec<Run>,
@@ -411,6 +418,8 @@ struct Builder {
     ordered: bool,
     ordinal: Option<i64>,
     marks: Vec<Mark>,
+    // run、段内位置、空格数、额外空行数。只供竖排恢复 pre 的空白，正文仍按原规则折叠。
+    code_gaps: Vec<(usize, usize, usize, usize)>,
     /// `<br>` 产生的换行标记位置；裁剪 run 时保护这个尾空格，否则换行会被吞掉。
     hard_breaks: Vec<(usize, usize)>,
     pending_spaces: Vec<(usize, usize, usize, bool)>,
@@ -581,6 +590,7 @@ impl Builder {
             stats: flags & 1 != 0,
             optimized: flags & 4 != 0,
             map: flags & 2 != 0,
+            positions_only: false,
             blocks: vec![],
             tables: vec![],
             runs: vec![],
@@ -606,6 +616,7 @@ impl Builder {
             ordered: false,
             ordinal: None,
             marks: vec![],
+            code_gaps: vec![],
             hard_breaks: vec![],
             pending_spaces: vec![],
             scripts: vec![],

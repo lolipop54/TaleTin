@@ -58,6 +58,8 @@ class _PageAreaState extends ConsumerState<_PageArea> {
 
   bool get isReady =>
       widget.session.isReady &&
+      // 提交新方向后，旧页仍可能是会话当前页，不能据此提前揭开画面。
+      widget.session.viewportSignature == _submitted &&
       (_preparedLayout?.samePageAs(
             widget.session.layout,
             _preparedPage ?? -1,
@@ -130,7 +132,8 @@ class _PageAreaState extends ConsumerState<_PageArea> {
   void didUpdateWidget(_PageArea oldWidget) {
     super.didUpdateWidget(oldWidget);
     final effect = widget.settings.settings.pageTurnEffect;
-    if (effect != PageTurnEffect.curl && effect != PageTurnEffect.cover &&
+    if (effect != PageTurnEffect.curl &&
+        effect != PageTurnEffect.cover &&
         effect != PageTurnEffect.slide) {
       _rasterCache.clear();
     }
@@ -272,7 +275,11 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                       ready: readyLayout == options.layoutSignature,
                       child: body!,
                     ),
-                    child: _page(session, settings, Size(constraints.maxWidth, layoutHeight)),
+                    child: _page(
+                      session,
+                      settings,
+                      Size(constraints.maxWidth, layoutHeight),
+                    ),
                   ),
                 ),
                 // 选区在的时候正文只收拖动（点按先收选区）：拖手柄不会顺手翻页，
@@ -319,6 +326,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
                     session.isReady)
                   Positioned.fill(
                     child: SelectionActions(
+                      vertical: session.layout!.rightToLeft,
                       bookId: widget.bookId,
                       dictionaryTheme: widget.settings.theme,
                       state: widget.state,
@@ -351,10 +359,11 @@ class _PageAreaState extends ConsumerState<_PageArea> {
 
   /// 参数或尺寸变化时在帧后重排：不在 build 期间改状态（设计文档 4.2）
   void _submitIfChanged(LayoutOptions options) {
-    if (_submitted == options.layoutSignature) return;
-    _submitted = options.layoutSignature;
+    final signature = options.layoutSignature;
+    if (_submitted == signature) return;
+    _submitted = signature;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || _submitted != signature) return;
       ref
           .read(readerSessionProvider(widget.bookId).notifier)
           .applyViewport(options);

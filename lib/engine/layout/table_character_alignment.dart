@@ -25,12 +25,7 @@ class _TableCharacterAlignment {
         : painter.getOffsetForCaret(TextPosition(offset: index), Rect.zero).dx;
     painter.dispose();
     _prefix[block] = prefix;
-    final raw = cell.charOffset?.trim();
-    final offset = raw == null
-        ? 0.0
-        : raw.endsWith('%')
-        ? (double.tryParse(raw.substring(0, raw.length - 1)) ?? 0) * width / 100
-        : double.tryParse(raw) ?? 0;
+    final offset = tableCharacterOffset(cell, width);
     _stops[cell.column] = math.max(
       _stops[cell.column] ?? 0,
       math.max(prefix, offset.isFinite ? offset : 0),
@@ -45,4 +40,14 @@ class _TableCharacterAlignment {
       math.max(0.0, width - block.lines.first.width),
     );
   }
+}
+
+double tableCharacterOffset(ContentTableCell cell, double width) {
+  final raw = cell.charOffset?.trim();
+  final offset = raw == null
+      ? 0.0
+      : raw.endsWith('%')
+      ? (double.tryParse(raw.substring(0, raw.length - 1)) ?? 0) * width / 100
+      : double.tryParse(raw) ?? 0;
+  return offset.isFinite ? offset : 0;
 }

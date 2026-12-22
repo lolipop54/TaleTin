@@ -55,6 +55,7 @@ void paintBookBoxRect(
   Rect? backgroundArea,
   bool clipSingleBackgroundPage = false,
   Rect? topBorderGap,
+  Rect? rightBorderGap,
   BookShadowPainter paintShadows = paintBookShadows,
 }) {
   final top = topEdge ? box.borderTop : 0.0;
@@ -140,20 +141,27 @@ void paintBookBoxRect(
   }
 
   if (top <= 0 && bottom <= 0 && left <= 0 && right <= 0) return;
-  // 题签遮住的只有上边线，底图与边框的其它三边仍正常绘制。
-  if (topBorderGap != null) {
+  // 题签只遮住起始边线，背景和其余边照常绘制。
+  if (topBorderGap != null || rightBorderGap != null) {
     canvas.save();
     canvas.clipPath(
       Path()
         ..fillType = PathFillType.evenOdd
         ..addRect(canvas.getLocalClipBounds())
         ..addRect(
-          Rect.fromLTRB(
-            topBorderGap.left,
-            rect.top,
-            topBorderGap.right,
-            rect.top + top,
-          ),
+          rightBorderGap != null
+              ? Rect.fromLTRB(
+                  rect.right - right,
+                  rightBorderGap.top,
+                  rect.right,
+                  rightBorderGap.bottom,
+                )
+              : Rect.fromLTRB(
+                  topBorderGap!.left,
+                  rect.top,
+                  topBorderGap.right,
+                  rect.top + top,
+                ),
         ),
     );
   }
@@ -218,7 +226,7 @@ void paintBookBoxRect(
     }
     canvas.restore();
   } finally {
-    if (topBorderGap != null) canvas.restore();
+    if (topBorderGap != null || rightBorderGap != null) canvas.restore();
   }
 }
 

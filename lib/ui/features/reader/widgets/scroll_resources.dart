@@ -92,7 +92,10 @@ class ScrollResources extends ChangeNotifier {
     if (box.backgroundImage != null) {
       return _chapterBars.ready((box, theme, paper));
     }
-    final color = adaptSurface(box.background ?? theme.background, theme.background);
+    final color = adaptSurface(
+      box.background ?? theme.background,
+      theme.background,
+    );
     return (top: color, bottom: color);
   }
 
@@ -299,7 +302,12 @@ class ScrollResources extends ChangeNotifier {
         if (_chapterBars.ready(barKey) == null) {
           final rect = Offset.zero & paper;
           await _chapterBars.prepare(barKey, rect, (canvas) {
-            paintReadingBackground(canvas, paper, theme.background, theme.texture?.image);
+            paintReadingBackground(
+              canvas,
+              paper,
+              theme.background,
+              theme.texture?.image,
+            );
             paintBookBoxRect(canvas, rect, box, theme, images: backgroundInfo);
           });
           appearanceChanged = true;
@@ -364,7 +372,10 @@ class ScrollResources extends ChangeNotifier {
         final provider = remote
             ? cachedPictureProvider(file, rasterSize)
             : bookRasterProvider(
-                file, rasterSize, cover: cover, pdfScan: pdfScan?.call(path),
+                file,
+                rasterSize,
+                cover: cover,
+                pdfScan: pdfScan?.call(path),
               );
         final stream = provider.resolve(ImageConfiguration.empty);
         late final ImageStreamListener listener;
@@ -433,6 +444,12 @@ class ScrollResources extends ChangeNotifier {
           final held = _visible(path);
           return identical(held?.file, file) ? held?.image?.image : null;
         },
+      );
+    }
+    if (fit?.quarterTurn == true) {
+      return RotatedBox(
+        quarterTurns: 1,
+        child: view(path, size.flipped, color, alt),
       );
     }
     final rect = fit?.destination(Offset.zero & size);

@@ -14,6 +14,7 @@ import '../../../domain/models/book_document.dart';
 import '../../../domain/models/content_table.dart';
 import '../../../domain/services/toc_entry_index.dart';
 import 'toc_anchor_metadata.dart';
+import '../../normalization/locator_mapper.dart';
 import 'dom_text_map.dart';
 import 'epub_archive.dart';
 import 'book_styles.dart';
@@ -39,6 +40,7 @@ class XhtmlBlockBuilder {
     this.styleBook,
     this.cssFiles = const {},
     this.cssTraceElement,
+    this.onFirstMath,
     bool buildTextMap = true,
     this.statisticsOnly = false,
   }) : buildTextMap = buildTextMap && !statisticsOnly;
@@ -70,6 +72,9 @@ class XhtmlBlockBuilder {
 
   /// 开发诊断按 data-gt-id 或 id 选一个元素，平时不收集声明轨迹。
   final String? cssTraceElement;
+
+  /// 跳转到公式密集章时，允许在正文样式转换期间准备第一个真实公式。
+  final void Function(String xml)? onFirstMath;
   final bool buildTextMap, statisticsOnly;
   Document? _document;
   Document? get document => _document;
@@ -83,7 +88,7 @@ class XhtmlBlockBuilder {
   /// 样式树从已解析的 DOM 查引用，省去 Dart 端的第二份正文字符串。
   XhtmlBlocks convertBytes(Uint8List source) => _convert(
     styleBook == null ? utf8.decode(source, allowMalformed: true) : null,
-    () => NativeHtml.bytes(source),
+    () => NativeHtml.bytes(source, previewMath: onFirstMath != null),
   );
 
   /// 本章实际使用的样式（全书 + 本章引用的文件 + 内联 `<style>`）。
@@ -145,6 +150,55 @@ class XhtmlBlockBuilder {
     }
   }
 
+  // 使用与 ChapterAnchorMap 相同的图像占位和内联样式，只取位置相关块。
+  static Map<String, (String, int)>? sectionAnchors(
+    String source,
+    String basePath,
+    Set<String> images,
+    bool legacyMobi,
+  ) {
+    final native = NativeHtml(source);
+    try {
+      final refs = native.references;
+      final metadata = _metadata(
+        refs,
+        basePath,
+        (path) => images.contains(path)
+            ? ResolvedImage(resourcePath: path, width: 0, height: 0)
+            : null,
+        allowRemote: !legacyMobi,
+      );
+      final css = resolvePublicationCssSources(
+        basePath,
+        refs['css'] as List? ?? const [],
+      );
+      final result = native.anchorPositions({
+        ...metadata,
+        'documentPath': basePath,
+        if (legacyMobi) 'legacyMobi': true,
+        if (css.sources.isNotEmpty) 'cssSources': css.sources,
+        if (css.sources.isNotEmpty) 'cssFiles': css.files,
+        'unifiedCss': true,
+        'displaySource': true,
+        'sectionAnchors': true,
+      });
+      if (result['ok'] != true || result['keys'] == null) return null;
+      final points = result['points'] as Map;
+      final blocks = result['blocks'] as Map;
+      final locations = <String, (String, int)>{};
+      for (final key in (result['keys'] as List).cast<String>()) {
+        if (!points.containsKey(key)) return null;
+        if (points[key] case [String id, int offset]) {
+          final text = (blocks[id] as List)[1] as String;
+          locations[key] = (id, snapToGrapheme(text, offset));
+        }
+      }
+      return locations;
+    } finally {
+      native.close();
+    }
+  }
+
   XhtmlBlocks _convert(String? source, NativeHtml Function() open) {
     // 只在性能包细分按需正文转换，避免把图片提取、原生转换和Dart模型
     // 都误称为HTML解析；这些阶段包含在上层content.worker内，不能重复相加。
@@ -162,6 +216,7 @@ class XhtmlBlockBuilder {
     }
     try {
       final references = native.references;
+      if (references['firstMath'] case final String xml) onFirstMath?.call(xml);
       trace?.mark('native_references');
       if (trace != null) {
         trace.details['imageRefs'] = (references['images'] as List).length;

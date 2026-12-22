@@ -151,3 +151,24 @@ pub fn positions(dom: &Dom, raw_blocks: &[Value], raw_maps: &[Value], wanted: &[
     }
     json!({"ok":true,"total":total,"points":points,"blocks":used_blocks})
 }
+
+// A section needs every non-empty id and the legacy names on anchors without
+// an id. Keep document order so that the on-disk map is stable.
+pub fn section_targets(dom: &Dom) -> Vec<Value> {
+    let mut result = Vec::new();
+    let mut stack = vec![dom.document.clone()];
+    while let Some(node) = stack.pop() {
+        let target = attr(&node, "id").or_else(|| {
+            if tag(&node) == "a" {
+                attr(&node, "name")
+            } else {
+                None
+            }
+        });
+        if let Some(key) = target.filter(|s| !s.is_empty()) {
+            result.push(Value::String(key));
+        }
+        stack.extend(node.children.borrow().iter().rev().cloned());
+    }
+    result
+}

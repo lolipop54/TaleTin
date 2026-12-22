@@ -5,6 +5,7 @@ import 'package:flutter/painting.dart';
 import '../../domain/models/locator.dart';
 import '../layout/chapter_layout.dart';
 import '../layout/line_text_geometry.dart';
+import 'selection_rects.dart';
 
 /// 听书范围使用与 PageCanvas 相同的片段分组、字距及断行回退。
 /// 返回内容盒坐标；不修改选区，也不参与分页。
@@ -21,6 +22,9 @@ List<Rect> speechRectsForPage({
       from.chapterId != layout.chapterId ||
       to.chapterId != layout.chapterId) {
     return const [];
+  }
+  if (layout.page(pageIndex)?.vertical != null) {
+    return selectionRectsForPage(layout: layout, pageIndex: pageIndex, from: from, to: to);
   }
   final first = layout.blocks.indexWhere((b) => b.blockId == from.blockId);
   final last = layout.blocks.indexWhere((b) => b.blockId == to.blockId);

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:direct_read_rust/direct_read_rust.dart';
 
 import '../../core/diagnostics/reader_work_trace.dart';
+import '../../engine/layout/math_typesetting.dart';
 
 import '../../domain/models/book_document.dart';
 import '../../domain/models/source_content_index.dart';
@@ -20,10 +21,12 @@ import '../../engine/parsers/epub/publication_section_store.dart';
 import 'book_source_path.dart';
 import 'chapter_disk_cache.dart';
 import 'chapter_manifest.dart';
+import 'flutter_tex_formula_renderer.dart';
 import 'indexed_chapter_reader.dart';
 import 'legacy_publication_svg.dart';
 import 'publication_cache.dart';
 
+part 'chapter_content_worker_txt.dart';
 part 'pdf_content_worker.dart';
 
 typedef _LongTxtBody = ({
@@ -116,6 +119,13 @@ class ChapterContentWorker {
   }
 
   void _receive(dynamic message) {
+    if (message case ('firstMath', int id, String xml)) {
+      final renderer = MathTypesetting.renderer;
+      if (_pending.containsKey(id) && renderer is FlutterTexFormulaRenderer) {
+        renderer.prepareFirst(xml);
+      }
+      return;
+    }
     if (message case (
       'decode',
       SendPort reply,
@@ -334,78 +344,46 @@ class ChapterContentWorker {
     Chapter chapter,
   ) async => await _request('previous', (bookId, chapter)) as ChapterContent?;
 
+  // 同一本书已有 prepareContentChange 挡住新读取。不同书的磁盘清理可以
+  // 同时进行，但全库清理和退出仍要等之前所有单本清理完成。
+  final _clearing = <Future<void>>{};
+
   Future<void> clearCache([String? bookId]) async {
     _discardRecentTxt(bookId);
+    if (bookId == null) {
+      while (_clearing.isNotEmpty) {
+        await Future.wait(_clearing.toList());
+      }
+      await _request('clear');
+      return;
+    }
+    final task = _clearBook(bookId);
+    final done = task.then<void>((_) {}, onError: (Object _) {});
+    _clearing.add(done);
+    try {
+      await task;
+    } finally {
+      _clearing.remove(done);
+    }
+  }
+
+  Future<void> _clearBook(String bookId) async {
     await _request('clear', bookId);
+    final root = PublicationCache.effectiveRoot(_libraryRoot, _cacheRoot);
+    try {
+      await Isolate.run(() => PublicationCache.clearChapters(root, bookId));
+    } on FileSystemException catch (error) {
+      throw ContentFailure(ContentErrorCode.corrupted, '$error');
+    }
   }
 
   Future<void> close() async {
     _discardRecentTxt(null);
+    await Future.wait(_clearing.toList());
     if (!_ended) await _request('close');
     await _exited.future;
   }
 }
-
-String _longTxtDigest(IndexedChapterReader reader, Chapter chapter) =>
-    'txt-source-v$kContentVersion:${reader.signature}:${chapter.id}';
-
-Future<Map<String, List<TxtTocSection>>> _scanTxtSections(
-  (String, String, String?, String, SourceContentIndex, List<Chapter>) input,
-) => Isolate.run(() async {
-  final (bookDirectory, directory, cacheRoot, cacheEpoch, index, chapters) =
-      input;
-  final reader = IndexedChapterReader.open(
-    bookDirectory,
-    directory,
-    cacheRoot: cacheRoot,
-    cacheEpoch: cacheEpoch,
-    preparedIndex: (kContentVersion, index),
-  );
-  try {
-    return {
-      for (final chapter in chapters)
-        chapter.id: IndexedChapterReader.txtTocOfStarts(
-          await reader.loadTxtSectionStarts(chapter),
-        ),
-    };
-  } finally {
-    await reader.close();
-  }
-});
-
-// 一次性后台任务退出时可以转交整个正文对象，避免复制几十万个段落与行内文字对象。
-Future<ChapterContent> _readLongTxt(
-  String libraryRoot,
-  String bookId,
-  Chapter chapter,
-  String digest,
-) => Isolate.run(
-  () => traceReaderWork('content.long_txt_read', () async {
-    IndexedChapterReader? reader;
-    try {
-      final bookDirectory = p.join(libraryRoot, bookId);
-      reader = IndexedChapterReader.open(
-        bookDirectory,
-        p.join(bookDirectory, p.dirname(chapter.contentPath)),
-      );
-      if (reader.index.format != 'txt' ||
-          _longTxtDigest(reader, chapter) != digest) {
-        throw const ContentFailure(
-          ContentErrorCode.sourceChanged,
-          '正文索引在读取期间改变',
-        );
-      }
-      await reader.verifySource();
-      return await reader.readTxt(chapter);
-    } on ContentFailure {
-      rethrow;
-    } catch (error) {
-      throw ContentFailure(ContentErrorCode.corrupted, '$error');
-    } finally {
-      await reader?.close();
-    }
-  }, {'chapter': chapter.ordinal}),
-);
 
 Future<void> _run(
   (SendPort, String, String?, int, String, String?) start,
@@ -703,13 +681,31 @@ Future<void> _run(
               );
               if (content != null) hit = 'disk';
             }
+            if (!textOnly &&
+                content != null &&
+                reader.needsDisplayRefresh(chapter, content)) {
+              // 只补读旧章缺少的版面资料，原文、书库和图片路径不迁移。
+              content = null;
+              hit = 'presentation-rebuild';
+            }
             trace?.mark('cache_read');
             trace?.details['hit'] = hit;
             if (content?.displaySourceJson?['css'] case {'cssBook': String()}) {
               await reader.bindStyles();
             }
             if (content == null) {
-              content = await reader.read(chapter, decode, textOnly: textOnly);
+              // 只为进度跳转正在读取的正文准备公式。普通阅读、计页、缓存命中不触发。
+              content = await reader.read(
+                chapter,
+                decode,
+                textOnly: textOnly,
+                onFirstMath:
+                    !textOnly &&
+                        prepareLayoutDigest &&
+                        pageCountReadCache == null
+                    ? (xml) => reply.send(('firstMath', id, xml))
+                    : null,
+              );
               trace?.mark('read_decode_convert');
               if (!textOnly && pageCountReadCache == null) {
                 // 缓存写失败不影响已正确解析的正文，磁盘紧张时仍能阅读。
@@ -767,10 +763,11 @@ Future<void> _run(
         case 'clear':
           await invalidate(argument as String?);
           cache.clear(argument);
-          PublicationCache.clearChapters(
-            PublicationCache.effectiveRoot(libraryRoot, cacheRoot),
-            argument,
-          );
+          if (argument == null) {
+            PublicationCache.clearChapters(
+              PublicationCache.effectiveRoot(libraryRoot, cacheRoot),
+            );
+          }
         case 'close':
           await invalidate(null);
           commands.close();

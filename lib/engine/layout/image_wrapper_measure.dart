@@ -52,7 +52,7 @@ extension _ImageWrapperMeasurement on BlockMeasurer {
       marginTop: 0,
       marginBottom: 0,
       preparedImages: imagesAt(geometry.width, geometry.containerHeight),
-    );
+    ).last!;
     final top = margin?.top ?? 0.0;
     final contentHeight =
         geometry.ownerHeight?.use(inner.height) ?? inner.height;

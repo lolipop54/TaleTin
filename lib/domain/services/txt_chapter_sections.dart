@@ -21,7 +21,7 @@ class TxtChapterSections {
     textLength = offset;
   }
 
-  static const targetLength = 8000;
+  static const targetLength = 12000;
   static int nextStartAfter(int offset) => offset + targetLength;
   static const anchorPrefix = 'gt-txt-section:';
   final starts = <({int paragraph, int offset})>[];

@@ -1,163 +1,297 @@
-import 'dart:async';
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:markdown/markdown.dart' as md;
-import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../domain/models/app_release.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
+import '../../../core/widgets/brush_section_title.dart';
 import '../../../core/widgets/gt_app_bar.dart';
 import '../../../core/widgets/gt_button.dart';
+import '../../../core/widgets/gt_dialog_action.dart';
+import '../view_models/update_view_model.dart';
+import '../widgets/release_tile.dart';
+import '../widgets/update_header.dart';
 import '../widgets/windows_settings_layout.dart';
 
-typedef ChangelogContent = ({String markdown, Map<String, Size?> imageSizes});
-
-final changelogProvider = FutureProvider.autoDispose<ChangelogContent>((
-  ref,
-) async {
-  final markdown = await rootBundle.loadString('assets/更新日志.md');
-  final document = md.Document(
-    extensionSet: md.ExtensionSet.gitHubFlavored,
-    encodeHtml: false,
-  );
-  // 只准备正文实际引用的图片，同时记录尺寸，图片滚入屏幕时不挤动文字。
-  final assets = _imageAssets(document.parse(markdown)).toSet();
-  final sizes = await Future.wait(assets.map(_prepareImage));
-  return (markdown: markdown, imageSizes: Map.fromIterables(assets, sizes));
-});
-
-Iterable<String> _imageAssets(List<md.Node> nodes) sync* {
-  for (final element in nodes.whereType<md.Element>()) {
-    if (element.tag == 'img') {
-      final asset = _imageAsset(Uri.tryParse(element.attributes['src'] ?? ''));
-      if (asset != null) yield asset;
-    }
-    yield* _imageAssets(element.children ?? const []);
-  }
-}
-
-String? _imageAsset(Uri? uri) {
-  if (uri == null || uri.hasScheme || uri.hasAuthority) return null;
-  final segments = uri.pathSegments;
-  if (segments.length != 2 || segments.first != 'changelog_images') return null;
-  return 'assets/${segments.join('/')}';
-}
-
-Future<Size?> _prepareImage(String asset) async {
-  final stream = ExactAssetImage(asset).resolve(ImageConfiguration.empty);
-  final ready = Completer<Size?>();
-  final listener = ImageStreamListener(
-    (info, _) {
-      if (!ready.isCompleted) {
-        ready.complete(
-          Size(info.image.width.toDouble(), info.image.height.toDouble()),
-        );
-      }
-      info.dispose();
-    },
-    onError: (_, _) {
-      if (!ready.isCompleted) ready.complete(null);
-    },
-  );
-  stream.addListener(listener);
-  try {
-    return await ready.future;
-  } finally {
-    stream.removeListener(listener);
-  }
-}
+export '../view_models/update_view_model.dart' show changelogProvider;
 
 class ChangelogView extends ConsumerWidget {
   const ChangelogView({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final colors = context.gtColors;
-    final content = ref.watch(changelogProvider).requireValue;
-
+    final model = ref.watch(changelogProvider).requireValue;
     return Scaffold(
       appBar: GtAppBar.settings(
-        title: const Text('更新日志'),
+        title: const Text('检查更新'),
         actions: [
           GtButton(
-            style: const ButtonStyle(
-              minimumSize: WidgetStatePropertyAll(Size(0, 48)),
-              padding: WidgetStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: GtSpacing.s2),
-              ),
-            ),
-            onPressed: () => launchUrl(
-              Uri.https('github.com', '/lolipop54/TaleTin/releases'),
-              mode: LaunchMode.externalApplication,
-            ),
+            style: GtButton.headerActionStyle,
+            onPressed: () => openReleaseLink(Uri.parse(releaseHome)),
             child: const Text('GitHub发布页', style: TextStyle(fontSize: 13)),
           ),
-          const SizedBox(width: GtSpacing.s2),
+          const SizedBox(width: GtButton.headerActionEndGap),
         ],
       ),
       body: SafeArea(
-        child: Align(
-          alignment: Alignment.topCenter,
+        child: Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth: WindowsSettingsPane.contains(context)
                   ? double.infinity
-                  : 680,
+                  : 760,
             ),
-            child: Markdown(
-              data: content.markdown,
-              padding: const EdgeInsets.fromLTRB(
-                GtSpacing.s5,
-                GtSpacing.s4,
-                GtSpacing.s5,
-                GtSpacing.s6,
-              ),
-              styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
-                horizontalRuleDecoration: BoxDecoration(
-                  border: Border(top: Divider.createBorderSide(context)),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.f5): model.check,
+                },
+                child: Focus(
+                  autofocus: model.target.windows,
+                  child: UpdatePanel(model: model),
                 ),
-                a: TextStyle(
-                  color: theme.colorScheme.primary,
-                  decoration: TextDecoration.underline,
-                ),
-                p: GtText.body(colors.textPrimary),
-                h2: GtText.pageTitle(colors.textPrimary),
-                h3: GtText.body(colors.textPrimary, weight: FontWeight.w600),
-                textScaler: MediaQuery.textScalerOf(context),
               ),
-              imageBuilder: (uri, _, alt) {
-                final asset = _imageAsset(uri);
-                final size = content.imageSizes[asset];
-                if (asset == null || size == null) {
-                  return Text(alt?.isNotEmpty == true ? alt! : '图片加载失败');
-                }
-                return SizedBox(
-                  width: math.min(size.width, 360),
-                  child: AspectRatio(
-                    aspectRatio: size.aspectRatio,
-                    child: Image(
-                      image: ExactAssetImage(asset),
-                      semanticLabel: alt,
-                      fit: BoxFit.contain,
-                    ),
-                  ),
-                );
-              },
-              onTapLink: (_, href, _) async {
-                final uri = Uri.tryParse(href ?? '');
-                if (uri != null && uri.scheme == 'https') {
-                  await launchUrl(uri, mode: LaunchMode.externalApplication);
-                }
-              },
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class UpdatePanel extends StatefulWidget {
+  const UpdatePanel({super.key, required this.model});
+  final UpdateViewModel model;
+
+  @override
+  State<UpdatePanel> createState() => _UpdatePanelState();
+}
+
+class _UpdatePanelState extends State<UpdatePanel> {
+  UpdateViewModel get model => widget.model;
+  final headers = <int, GlobalKey>{};
+  final viewport = GlobalKey();
+  late List<AppRelease> records;
+  late final ScrollController scroll =
+      ScrollController(
+        initialScrollOffset: model.offset,
+        keepScrollOffset: false,
+      )..addListener(() {
+        model.offset = scroll.offset;
+      });
+  int? highlighted;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    records = model.items;
+    highlighted = model.update?.release.id;
+    model.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && model.needsSync) model.check();
+    });
+  }
+
+  @override
+  void dispose() {
+    model.removeListener(_changed);
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    if (model.error != null && model.error != error) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(model.error!)));
+    }
+    error = model.error;
+    if (records == model.items && highlighted == model.update?.release.id) {
+      return;
+    }
+    if (scroll.hasClients && scroll.offset > 0) _keepPosition();
+    setState(() {
+      records = model.items;
+      highlighted = model.update?.release.id;
+      final ids = records.map((item) => item.id).toSet();
+      headers.removeWhere((id, _) => !ids.contains(id));
+    });
+  }
+
+  double? _top(GlobalKey? key) {
+    final box = key?.currentContext?.findRenderObject() as RenderBox?;
+    return box?.localToGlobal(Offset.zero).dy;
+  }
+
+  // 切换长日志、插入新版本后，让原来可见的标题仍然停在相同位置。
+  void _keepPosition([int? selected]) {
+    final top = _top(viewport);
+    if (top == null) return;
+    int? anchor = selected;
+    if (anchor == null) {
+      for (final item in records) {
+        final y = _top(headers[item.id]);
+        if (y == null) continue;
+        if (y > top && anchor != null) break;
+        anchor = item.id;
+      }
+    }
+    final before = _top(headers[anchor]);
+    if (before == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scroll.hasClients) return;
+      final after = _top(headers[anchor]);
+      if (after == null) return;
+      final dy = (scroll.offset + after - before).clamp(
+        0.0,
+        scroll.position.maxScrollExtent,
+      );
+      if ((scroll.offset - dy).abs() > .5) scroll.jumpTo(dy);
+    });
+  }
+
+  Future<void> _action() async {
+    if (model.package != null) {
+      await model.export();
+      return;
+    }
+    final available = model.update;
+    if (available == null || model.phase == UpdatePhase.offline) {
+      await model.check();
+      return;
+    }
+    final asset = model.target.windows
+        ? await showDialog<ReleaseAsset>(
+            context: context,
+            builder: (dialog) => GtDialog(
+              kind: GtDialogKind.download,
+              title: const Text('下载更新'),
+              actions: [
+                for (final package in available.packages)
+                  GtDialogAction(
+                    label: package.name.toLowerCase().endsWith('.exe')
+                        ? '安装版 EXE'
+                        : '便携版 ZIP',
+                    role: GtDialogActionRole.primary,
+                    onPressed: () => Navigator.pop(dialog, package),
+                  ),
+              ],
+            ),
+          )
+        : available.packages.single;
+    if (mounted && asset != null) await model.download(asset);
+  }
+
+  Future<bool> _confirmPermission() async {
+    if (!mounted) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (dialog) => GtDialog(
+            kind: GtDialogKind.confirm,
+            title: const Text('允许安装应用'),
+            content: const Text('需要在系统设置中允许 TaleTin 安装应用。也可以返回后导出安装包。'),
+            actions: [
+              GtDialogAction(
+                label: '取消',
+                onPressed: () => Navigator.pop(dialog, false),
+              ),
+              GtDialogAction(
+                label: '去设置',
+                role: GtDialogActionRole.primary,
+                onPressed: () => Navigator.pop(dialog, true),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.gtColors;
+    return LayoutBuilder(
+      builder: (context, b) {
+        final compact = b.maxHeight < 360;
+        final title = Align(
+          alignment: Alignment.centerLeft,
+          child: const BrushSectionTitle('更新日志'),
+        );
+        final history = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (records.isEmpty)
+              Center(
+                child: Text('暂时无法获取更新日志', style: GtText.body(c.textMuted)),
+              ),
+            for (final item in records)
+              ReleaseTile(
+                key: ValueKey(item.id),
+                headerKey: headers.putIfAbsent(item.id, () => GlobalKey()),
+                item: item,
+                store: model.store,
+                open: model.expanded == item.id,
+                highlighted: highlighted == item.id,
+                onPressed: () {
+                  _keepPosition(item.id);
+                  setState(
+                    () => model.expanded = model.expanded == item.id
+                        ? null
+                        : item.id,
+                  );
+                },
+              ),
+          ],
+        );
+        final tiny = b.maxHeight < 240;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // 进度只更新版本卡片，长篇 Markdown 无需跟着每个分块重排。
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: b.maxHeight * (tiny ? .66 : .8),
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: SizedBox(
+                  width: b.maxWidth,
+                  child: ListenableBuilder(
+                    listenable: model,
+                    builder: (context, _) => UpdateHeader(
+                      model: model,
+                      compact: compact,
+                      check: _action,
+                      install: () => model.install(_confirmPermission),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (!tiny) ...[
+              SizedBox(height: compact ? 8 : 22),
+              title,
+              SizedBox(height: compact ? 0 : 6),
+            ],
+            Expanded(
+              child: RefreshIndicator(
+                key: viewport,
+                onRefresh: model.check,
+                child: SingleChildScrollView(
+                  key: const ValueKey('history'),
+                  controller: scroll,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.only(top: 8, bottom: 24),
+                  child: tiny ? Column(children: [title, history]) : history,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

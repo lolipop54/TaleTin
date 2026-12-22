@@ -8,6 +8,7 @@ mixin _ReaderSpeechFollow
         _ReaderScrollPosition,
         _ReaderOriginalPosition {
   int _speechRequest = 0;
+  @override
   ListeningFollowDiagnostics? _speechDiagnostics;
   void cancelSpeechFollow() {
     _speechRequest++;
@@ -163,8 +164,17 @@ mixin _ReaderSpeechFollow
       return;
     }
     final page = layout.pageIndexOf(locator);
+    final strip =
+        page != null &&
+        layout.rightToLeft &&
+        ref
+                .read(readerSettingsProvider(bookId))
+                .value
+                ?.settings
+                .pageTurnEffect ==
+            PageTurnEffect.scroll;
     if (page == null ||
-        (layout == session.layout && page == session.pageIndex)) {
+        (!strip && layout == session.layout && page == session.pageIndex)) {
       log('sessionSkip', {
         'reason': page == null ? 'pageMissing' : 'samePage',
         'page': page,
@@ -181,7 +191,7 @@ mixin _ReaderSpeechFollow
         content: layout.readsBySection ? null : content,
         layout: layout,
         pageIndex: page,
-        spreadTarget: options.settings.spreadEnabled ? locator : null,
+        spreadTarget: options.settings.spreadEnabled || strip ? locator : null,
         viewportSignature: options.layoutSignature,
       ),
     );

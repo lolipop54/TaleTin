@@ -29,6 +29,10 @@ final imageViewingGestureProvider = readingControlsProvider.select(
   (state) => state.value?.imageViewingGesture ?? ImageViewingGesture.tap,
 );
 
+final archiveImageViewingGestureProvider = readingControlsProvider.select(
+  (state) => (state.value ?? const ReadingControls()).archiveImageViewingGesture,
+);
+
 /// 只有装配了原生宿主的阅读窗口才能启动无界面进程。
 final bookPageCounterFactoryProvider = Provider<BookPageCounter Function()?>(
   (ref) => null,
@@ -46,6 +50,7 @@ class ReadingControlsNotifier extends AsyncNotifier<ReadingControls> {
     bool? statusBar,
     bool? navigationBar,
     ImageViewingGesture? imageViewingGesture,
+    ImageViewingGesture? archiveImageViewingGesture,
     bool? pdfFixedViewMode,
     ReadingProgressStyle? progressStyle,
     int? pageTurnDurationMs,
@@ -65,6 +70,8 @@ class ReadingControlsNotifier extends AsyncNotifier<ReadingControls> {
         statusBar: statusBar ?? old.statusBar,
         navigationBar: navigationBar ?? old.navigationBar,
         imageViewingGesture: imageViewingGesture ?? old.imageViewingGesture,
+        archiveImageViewingGesture:
+            archiveImageViewingGesture ?? old.archiveImageViewingGesture,
         pdfFixedViewMode: pdfFixedViewMode ?? old.pdfFixedViewMode,
         pageTurnDurationMs: PageTurnTiming.read(
           pageTurnDurationMs ?? old.pageTurnDurationMs,

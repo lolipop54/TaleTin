@@ -35,6 +35,22 @@ class DeleteBooksResult {
 }
 
 class DeleteBooks {
+  // 预估、交接和清理共用并发上限。每次处理完一本才取下一本。
+  static Future<void> _each(
+    Iterable<String> ids,
+    Future<void> Function(String id) handle,
+  ) async {
+    final it = ids.iterator;
+    Future<void> work() async {
+      while (it.moveNext()) {
+        final id = it.current;
+        await handle(id);
+      }
+    }
+
+    await Future.wait(List.generate(4, (_) => work()));
+  }
+
   /// 构造参数用私有命名形参：调用方写 `books:` / `storage:`。
   DeleteBooks({
     required this._books,
@@ -53,11 +69,12 @@ class DeleteBooks {
   /// 预估这批书占用的空间，供删除确认弹窗展示。
   Future<int> estimateSize(Iterable<String> bookIds) async {
     var total = 0;
-    for (final id in bookIds) {
-      total += await _storage.directorySize(
+    await _each(bookIds.toSet(), (id) async {
+      final size = await _storage.directorySize(
         await _storage.bookDirectoryPath(id),
       );
-    }
+      total += size;
+    });
     return total;
   }
 
@@ -94,9 +111,8 @@ class DeleteBooks {
         if (releaseBook != null) releases.add(releaseBook);
       }
       final existing = await _books.existingIds(ids);
-      for (final id in ids) {
+      await _each(ids.where(existing.contains), (id) async {
         try {
-          if (!existing.contains(id)) continue;
           final release = await prepareContentChange?.call(id);
           if (release != null) releases.add(release);
           ready.add(id);
@@ -104,7 +120,8 @@ class DeleteBooks {
           failed++;
           undeleted.add(id);
         }
-      }
+      });
+      ready.sort();
       Set<String> rejected;
       try {
         rejected = await _books.markRemovedMany(ready, now);
@@ -113,7 +130,7 @@ class DeleteBooks {
       }
       failed += rejected.length;
       undeleted.addAll(rejected);
-      for (final id in ready.where((id) => !rejected.contains(id))) {
+      await _each(ready.where((id) => !rejected.contains(id)), (id) async {
         deleted++;
         try {
           final dir = await _storage.bookDirectoryPath(id);
@@ -127,7 +144,7 @@ class DeleteBooks {
         } catch (_) {
           failed++;
         }
-      }
+      });
     } finally {
       for (final release in releases.reversed) {
         release();

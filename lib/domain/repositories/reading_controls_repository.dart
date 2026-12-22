@@ -22,6 +22,7 @@ class ReadingControls {
     this.statusBar = true,
     this.navigationBar = true,
     this.imageViewingGesture = ImageViewingGesture.tap,
+    this.archiveImageViewingGesture = ImageViewingGesture.longPress,
     this.pdfFixedViewMode = false,
     this.progressStyle = ReadingProgressStyle.percentage,
     this.pageTurnDurationMs = PageTurnTiming.defaultMs,
@@ -32,8 +33,11 @@ class ReadingControls {
   });
   final bool keepAwake, volumeKeys, swipeUpToExit, statusBar, navigationBar;
 
-  /// 简化排版点击正文图片时是否打开大图。
+  /// 普通电子书的插图查看手势。
   final ImageViewingGesture imageViewingGesture;
+
+  /// CBZ 和 ZIP 整页都是图片，默认保留轻点翻页和菜单操作。
+  final ImageViewingGesture archiveImageViewingGesture;
 
   /// PDF 缩放后须确认视窗，才继续翻页或滚动。
   final bool pdfFixedViewMode;

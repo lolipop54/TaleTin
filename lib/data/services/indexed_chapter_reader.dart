@@ -18,6 +18,8 @@ import '../../domain/services/txt_chapter_sections.dart';
 import '../../engine/normalization/text_normalizer.dart';
 import '../../engine/parsers/epub/epub_archive.dart';
 import '../../engine/parsers/epub/epub_package.dart';
+import '../../domain/models/display_source_index.dart';
+import '../../engine/parsers/epub/epub_opening_direction.dart';
 import '../../engine/parsers/epub/publication_style_tree.dart';
 import '../../engine/parsers/epub/publication_section_slices.dart';
 import '../../engine/parsers/epub/publication_section_store.dart';
@@ -25,6 +27,7 @@ import '../../engine/normalization/text_decoding.dart';
 import '../../engine/parsers/epub/xhtml_blocks.dart';
 import '../../engine/styles/chapter_styler.dart';
 import '../../engine/layout/book_background.dart';
+import '../../engine/layout/vertical/writing_direction.dart';
 import '../../engine/parsers/epub/image_sniff.dart';
 import '../../engine/parsers/epub/publication_svg.dart';
 import '../../engine/parsers/txt/txt_text_preparer.dart';
@@ -34,12 +37,15 @@ import '../../engine/parsers/epub/publication_spread_chapters.dart';
 import 'source_verification_record.dart';
 import '../../engine/parsers/pdf/pdf_file.dart';
 import '../../engine/parsers/pdf/pdf_page_pictures.dart';
+import '../../engine/parsers/image_archive/image_archive_entries.dart';
+import '../../engine/parsers/image_archive/image_archive_parser.dart';
 import 'indexed_publication.dart';
 import 'inline_image_index_compatibility.dart';
 import 'publication_cache.dart';
 import '../../core/io/source_fingerprint.dart';
 
 part 'indexed_publication_sections.dart';
+part 'indexed_page_resources.dart';
 
 /// 在后台 isolate 中长期持有一本书的索引和 ZIP 句柄，不重复读 OPF 和清单。
 class IndexedChapterReader {
@@ -67,7 +73,11 @@ class IndexedChapterReader {
       .map((entry) => entry.key)
       .toSet();
   EpubArchive? _archive;
-  List<String>? _legacyCoverEntries;
+  ImageArchiveEntries? _pictures;
+  EpubPackage? _legacyPackage;
+  int? _legacyOpening;
+  EpubPackage _package(EpubArchive archive) => _legacyPackage ??=
+      EpubPackage.parse(archive, EpubPackage.readOpfPath(archive));
   Future<PdfFile>? _pdf;
   FileStat? _verified;
   final _txtSectionStarts = <String, List<TxtSectionStart>>{};
@@ -192,6 +202,8 @@ class IndexedChapterReader {
         _verified?.changed == stat.changed) {
       return;
     }
+    _pictures?.close();
+    _pictures = null;
     _archive?.close();
     _archive = null;
     _verified = null;
@@ -214,6 +226,13 @@ class IndexedChapterReader {
     }
     verification.save(index.sourceDigest, stat);
     _verified = stat;
+  }
+
+  bool needsDisplayRefresh(Chapter chapter, ChapterContent content) {
+    final version = content.displaySourceJson?['htmlPresentation'];
+    return version is int &&
+            version < DisplaySourceIndex.presentationRevision ||
+        index.format == 'epub' && missingOpeningDirection(chapter, content);
   }
 
   final _cssTexts = <String, String?>{};
@@ -294,9 +313,13 @@ class IndexedChapterReader {
     bool textOnly = false,
     bool deferImages = false,
     Uint8List? inputHtml,
+    void Function(String xml)? onFirstMath,
   }) async {
     final location = index.chapters[chapter.id];
     if (location == null) throw const FormatException('缺少章节来源索引');
+    if (index.isImageArchive) {
+      return pictureChapter(chapter.id, location, rtl: index.archiveRtl);
+    }
     ChapterContent content;
     if (index.format == 'pdf') {
       content = ChapterContent.fromJson(
@@ -325,6 +348,7 @@ class IndexedChapterReader {
       final path = location.single as String;
       await bindStyles();
       final parsed = XhtmlBlockBuilder(
+        onFirstMath: index.format == 'epub' ? onFirstMath : null,
         allowRemoteImages: index.remotePictures?.isNotEmpty == true,
         legacyMobi: archive.legacyMobi,
         basePath: path,
@@ -383,13 +407,18 @@ class IndexedChapterReader {
         stylesJson: parsed.stylesJson,
         displaySourceJson: index.format == 'epub' && !textOnly
             ? parsed.displayWithCover(
-                index.coverEntries ??
-                    (_legacyCoverEntries ??= EpubPackage.parse(
-                      archive,
-                      EpubPackage.readOpfPath(archive),
-                    ).coverEntries),
+                index.coverEntries ?? _package(archive).coverEntries,
                 path,
                 first: chapter.ordinal == 0,
+                openingVertical:
+                    openingCandidate(chapter.ordinal, chapter.textLength)
+                    ? chapter.ordinal <
+                          (index.verticalOpeningCount ??
+                              (_legacyOpening ??= verticalOpeningCount(
+                                archive,
+                                _package(archive),
+                              )))
+                    : null,
                 title: chapter.title,
               )
             : parsed.displaySourceJson,
@@ -503,7 +532,10 @@ class IndexedChapterReader {
       return _txtSectionStarts[chapter.id] = imported!;
     }
     final store = cache!;
-    final file = store.file('txt-sections1/$signature/${chapter.id}.json');
+    // 仅重建当前长章的字节索引，保留原始章节、段落编号和段内位置。
+    final file = store.file(
+      'txt-sections-${TxtChapterSections.targetLength}/$signature/${chapter.id}.json',
+    );
     try {
       final saved = decodeTxtSectionStarts(jsonDecode(file.readAsStringSync()));
       if (_validTxtStarts(chapter, saved)) {
@@ -712,25 +744,8 @@ class IndexedChapterReader {
   }) async {
     final store = cache;
     if (store == null) return;
-    if (index.format == 'pdf') {
-      final files = <File>[];
-      for (final block in content.blocks) {
-        final path = block.resourcePath;
-        if (path == null) continue;
-        final target = store.file(p.join('assets', path.substring(4)));
-        if (!target.existsSync()) {
-          final pdf = await (_pdf ??= PdfFile.open(source.path));
-          final info = content.pdfPage!;
-          final box = info.blocks[block.id]!;
-          // 限制单张图片像素量，长页面不因极端宽高比占满内存。
-          final width = (1600 * box[2]).round().clamp(200, 1600);
-          store.write(target, await pdf.render(info.index, width, box: box));
-        }
-        files.add(target);
-      }
-      store.pin(content.chapterId, files);
-      store.trim();
-      return;
+    if (index.isImageArchive || index.format == 'pdf') {
+      return _preparePageResources(content, store);
     }
     final files = <File>[
       if (sectionKey == null) store.chapterFile('${content.chapterId}.json'),
@@ -772,6 +787,8 @@ class IndexedChapterReader {
   }
 
   Future<void> close() async {
+    _pictures?.close();
+    _pictures = null;
     _archive?.close();
     if (_pdf != null) await (await _pdf!).close();
     cache?.close();

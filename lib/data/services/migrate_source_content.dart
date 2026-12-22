@@ -176,6 +176,7 @@ class SourceContentMigration {
           textPath: textPath,
           txt: charset == null ? null : TxtOptions(charset: charset),
           indexedContent: true,
+          preserveLegacyChapterBoundaries: true,
         ),
         onProgress: (_) {},
         cancel: CancelToken(),

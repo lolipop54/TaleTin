@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../../domain/models/book_document.dart';
 import '../../domain/models/display_source_index.dart';
 import '../styles/chapter_styler.dart';
@@ -41,6 +43,16 @@ ComputedStyle? _resolveChapterBackgroundStyle(ChapterContent content) {
 String? chapterBackgroundPath(ChapterContent content) =>
     _chapterBackgroundStyle(content)?.box.background?.imageUrl;
 
+bool chapterIsHeading(ChapterContent content, [DisplaySourceIndex? source]) =>
+    (source ?? DisplaySourceIndex.fromJson(content.displaySourceJson))?.elements
+        .any(
+          (e) =>
+              e.firstBlock == 0 &&
+              e.lastBlock == content.blocks.length - 1 &&
+              const {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}.contains(e.tag),
+        ) ??
+    false;
+
 BackgroundSpec? fullPageBackground(ChapterContent content) {
   final bg = _chapterBackgroundStyle(content)?.box.background;
   if (bg?.imageUrl?.startsWith('res/') != true ||
@@ -82,17 +94,12 @@ BlockBox? chapterBackground(ChapterContent content, LayoutOptions options) {
   return (boxes[options] ??= (box: _resolvePaperBox(content, options))).box;
 }
 
-BlockBox? _resolvePaperBox(
-  ChapterContent content,
-  LayoutOptions options,
-) {
+BlockBox? _resolvePaperBox(ChapterContent content, LayoutOptions options) {
   final style = _chapterBackgroundStyle(content);
   return style == null
       ? null
       : resolveBlockBox(
-          BoxStyleSpec(
-            background: _paperBackground(style.box.background!),
-          ),
+          BoxStyleSpec(background: _paperBackground(style.box.background!)),
           DisplayBoxLayout.context(style, options, options.contentWidth),
         );
 }
@@ -149,3 +156,12 @@ Set<String> chapterImageResources(ChapterContent content) => {
       in content.displaySourceJson?['backgroundResources'] as List? ?? const [])
     if (path is String && path.startsWith('res/')) path,
 };
+
+// 纸面从阅读起点进入，覆盖视口后保持静止，直到章尾进入视口。
+// 竖排由调用者将向左递增的距离换回屏幕坐标。
+double pinnedPaperStart(
+  double start,
+  double end,
+  double viewportEnd,
+  double extent,
+) => math.max(start, math.min(viewportEnd - extent, end - extent));

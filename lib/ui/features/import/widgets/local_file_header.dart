@@ -29,6 +29,9 @@ class LocalFileHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
+    final iconColor = Theme.of(context).brightness == Brightness.dark
+        ? Colors.white
+        : colors.textPrimary;
     return Column(
       children: [
         Container(
@@ -40,7 +43,7 @@ class LocalFileHeader extends StatelessWidget {
             children: [
               GtButton.icon(
                 onPressed: onBack,
-                icon: const GtIcon(GtIcons.arrowBack),
+                icon: GtIcon(GtIcons.arrowBack, color: iconColor),
               ),
               Expanded(
                 child: PopupMenuButton<LocalFilesMode>(
@@ -70,7 +73,7 @@ class LocalFileHeader extends StatelessWidget {
                             style: GtText.pageTitle(colors.textPrimary),
                           ),
                         ),
-                        const GtIcon(GtIcons.caretDown),
+                        GtIcon(GtIcons.caretDown, color: iconColor),
                       ],
                     ),
                   ),
@@ -81,17 +84,17 @@ class LocalFileHeader extends StatelessWidget {
                 tooltip: '重新扫描',
                 onPressed: state.busy ? null : onRescan,
                 // 循环图标的笔画范围比搜索/排序更满，略缩小以保持视觉大小一致。
-                icon: const GtIcon(GtIcons.cycle, size: 22),
+                icon: GtIcon(GtIcons.cycle, size: 22, color: iconColor),
               ),
               GtButton.icon(
                 onPressed: state.busy ? null : onSearch,
-                icon: const GtIcon(GtIcons.search),
+                icon: GtIcon(GtIcons.search, color: iconColor),
               ),
               PopupMenuButton<LocalFilesSort>(
                 enabled: !state.busy,
                 tooltip: '文件排序',
                 onSelected: onSort,
-                icon: GtIcon(GtIcons.filter, color: colors.textPrimary),
+                icon: GtIcon(GtIcons.filter, color: iconColor),
                 itemBuilder: (_) => [
                   for (final sort in LocalFilesSort.values)
                     CheckedPopupMenuItem(

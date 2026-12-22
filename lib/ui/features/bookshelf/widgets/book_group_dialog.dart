@@ -22,8 +22,8 @@ Future<bool> confirmBookGroupDeletion(
 ) async =>
     await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        scrollable: true,
+      builder: (dialogContext) => GtDialog(
+        kind: GtDialogKind.delete,
         title: Text('删除分组“${group.name}”？'),
         content: const Text('组内书籍将移到“未分组”，书籍、笔记和阅读记录会保留。'),
         actions: [
@@ -53,6 +53,7 @@ class _BookGroupDialog extends StatefulWidget {
 
 class _BookGroupDialogState extends State<_BookGroupDialog> {
   late final controller = TextEditingController(text: widget.group?.name);
+  late bool hideTabIcon = widget.group?.hideTabIcon ?? false;
   bool saving = false;
   String? error;
   @override
@@ -71,7 +72,11 @@ class _BookGroupDialogState extends State<_BookGroupDialog> {
       final group = widget.group;
       final saved = group == null
           ? await widget.repository.create(controller.text)
-          : await widget.repository.rename(group.id, controller.text);
+          : await widget.repository.rename(
+              group.id,
+              controller.text,
+              hideTabIcon: group.isPrivate ? hideTabIcon : null,
+            );
       if (mounted) Navigator.pop(context, saved);
     } on FormatException catch (e) {
       showError(e.message);
@@ -89,25 +94,44 @@ class _BookGroupDialogState extends State<_BookGroupDialog> {
     });
   }
 
+  Widget _form() {
+    final name = FTextField(
+      key: const ValueKey('book-group-name'),
+      control: FTextFieldControl.managed(controller: controller),
+      label: const Text('分组名称'),
+      hint: '请输入分组名称',
+      error: error == null ? null : Text(error!),
+      autofocus: true,
+      enabled: !saving,
+      maxLength: 40,
+      textInputAction: TextInputAction.done,
+      onSubmit: (_) => submit(),
+    );
+    if (widget.group?.isPrivate != true) return name;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
+      children: [
+        name,
+        FCheckbox(
+          style: const .delta(size: 17),
+          label: const Text('隐藏标签左侧图标', style: TextStyle(fontSize: 14)),
+          enabled: !saving,
+          value: hideTabIcon,
+          onChange: (value) => setState(() => hideTabIcon = value),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !saving,
-    child: AlertDialog(
+    child: GtDialog(
+      kind: widget.group == null ? GtDialogKind.create : GtDialogKind.edit,
       title: Text(widget.group == null ? '新建分组' : '编辑分组'),
-      content: SingleChildScrollView(
-        child: FTextField(
-          key: const ValueKey('book-group-name'),
-          control: FTextFieldControl.managed(controller: controller),
-          label: const Text('分组名称'),
-          hint: '请输入分组名称',
-          error: error == null ? null : Text(error!),
-          autofocus: true,
-          enabled: !saving,
-          maxLength: 40,
-          textInputAction: TextInputAction.done,
-          onSubmit: (_) => submit(),
-        ),
-      ),
+      content: _form(),
       actions: [
         GtDialogAction(
           key: const ValueKey('book-group-dialog-cancel'),

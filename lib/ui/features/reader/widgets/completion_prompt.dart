@@ -27,7 +27,8 @@ Future<void> confirmBookCompletion(
     if (!context.mounted || (atEnd && completed)) return;
     final accepted = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => GtDialog(
+        kind: completed ? GtDialogKind.restore : GtDialogKind.confirm,
         title: Text(
           completed
               ? '撤销已读？'

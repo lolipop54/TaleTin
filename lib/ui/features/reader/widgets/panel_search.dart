@@ -1,14 +1,16 @@
 import 'package:taletin/ui/core/widgets/gt_app_bar.dart';
 import 'package:taletin/ui/core/widgets/gt_button.dart';
-import 'package:taletin/ui/core/widgets/gt_list_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../domain/models/book_search.dart';
 import '../../../core/theme/gt_tokens.dart';
+import '../../../core/theme/reading_theme.dart';
 import '../../../core/theme/app_theme.dart';
 import '../view_models/book_search_controller.dart';
 import '../view_models/book_search_navigation.dart';
 import 'contents/contents_scroll_area.dart';
+import 'reader_list_card.dart';
 import 'reader_sheet.dart';
 
 class PanelSearch extends ConsumerStatefulWidget {
@@ -149,6 +151,7 @@ class _PanelSearchState extends ConsumerState<PanelSearch> {
                         ),
                       )
                     : ListView.builder(
+                        padding: const EdgeInsets.only(top: 6),
                         key: PageStorageKey(
                           'search-${widget.bookId}-${state.resultQuery}',
                         ),
@@ -166,57 +169,76 @@ class _PanelSearchState extends ConsumerState<PanelSearch> {
                             );
                           }
                           final hit = state.hits[i];
-                          return Material(
-                            color: ReaderSheet.backgroundOf(context),
-                            child: GtListButton(
-                              key: ValueKey('book-search-hit-$i'),
-                              onPressed: navigation.busy || !state.complete
-                                  ? null
-                                  : () async {
-                                      FocusManager.instance.primaryFocus
-                                          ?.unfocus();
-                                      await navigate.pick(hit);
-                                    },
-                              title: Text(
-                                hit.chapterTitle.isEmpty
-                                    ? '正文'
-                                    : hit.chapterTitle,
-                                style: GtText.caption(colors.textSecondary),
-                              ),
-                              subtitle: Text.rich(
-                                textAlign: TextAlign.justify,
-                                TextSpan(
-                                  style: GtText.body(colors.textPrimary),
-                                  children: [
-                                    TextSpan(
-                                      text: hit.context.substring(
-                                        0,
-                                        hit.matchStart,
-                                      ),
-                                    ),
-                                    TextSpan(
-                                      text: hit.context.substring(
-                                        hit.matchStart,
-                                        hit.matchEnd,
-                                      ),
-                                      style: TextStyle(
-                                        color: colors.actionPrimary,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    TextSpan(
-                                      text: hit.context.substring(hit.matchEnd),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
+                          return _SearchHit(
+                            index: i,
+                            hit: hit,
+                            onJump: navigation.busy || !state.complete
+                                ? null
+                                : () async {
+                                    FocusManager.instance.primaryFocus
+                                        ?.unfocus();
+                                    await navigate.pick(hit);
+                                  },
                           );
                         },
                       ),
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchHit extends StatelessWidget {
+  const _SearchHit({
+    required this.index,
+    required this.hit,
+    required this.onJump,
+  });
+
+  final int index;
+  final BookSearchHit hit;
+  final VoidCallback? onJump;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.gtColors;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1120),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: ReaderListCard(
+            key: ValueKey('book-search-hit-$index'),
+            onJump: onJump,
+            chapter: hit.chapterTitle.isEmpty ? '正文' : hit.chapterTitle,
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: hit.context.substring(0, hit.matchStart)),
+                  TextSpan(
+                    text: hit.context.substring(hit.matchStart, hit.matchEnd),
+                    style: TextStyle(
+                      color: colors.actionPrimary,
+                      backgroundColor: ReadingCardColors.of(context)
+                          .matchBackground,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  TextSpan(text: hit.context.substring(hit.matchEnd)),
+                ],
+              ),
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 15,
+                height: 1.65,
+              ),
+              textAlign: TextAlign.justify,
+            ),
+          ),
         ),
       ),
     );

@@ -20,7 +20,19 @@ ui.Image? captureFlutterFrame(GlobalKey key) {
 }
 
 class FrameFade extends StatefulWidget {
-  const FrameFade({super.key, required this.revision, required this.child});
+  const FrameFade({
+    super.key,
+    required this.revision,
+    required this.child,
+    this.ready = true,
+    this.waitForImages = false,
+    this.privateScope,
+    this.background,
+  });
+  final bool ready, waitForImages;
+  // 跨隐私范围时只用纯色遮挡，不捕获也不重放原书架。
+  final bool? privateScope;
+  final Color? background;
   final Object? revision;
   final Widget child;
   @override
@@ -36,49 +48,113 @@ class FrameFadeState extends State<FrameFade>
   );
   ui.Image? _cover;
   int _version = 0;
-  bool get busy => _cover != null;
+  bool _shield = false;
+  bool get busy => _shield || _cover != null;
+
+  void _dropImage() {
+    final old = _cover;
+    _cover = null;
+    if (old != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    }
+  }
 
   @override
   void didUpdateWidget(FrameFade oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.revision == widget.revision ||
-        MediaQuery.disableAnimationsOf(context)) {
+    final crossing = oldWidget.privateScope != widget.privateScope;
+    final changed = crossing || oldWidget.revision != widget.revision;
+    if (!changed && (!busy || oldWidget.ready == widget.ready)) return;
+    final version = ++_version;
+    if (!widget.waitForImages && MediaQuery.disableAnimationsOf(context)) {
+      _opacity.stop();
+      _dropImage();
+      _shield = false;
       return;
     }
-    // didUpdate 在新子树绘制前调用，此时图层仍是上一帧的完整画面。
-    _cover ??= captureFlutterFrame(_boundary);
-    if (_cover == null) return;
-    final version = ++_version;
+    if (changed) {
+      // 快速连点时截取屏幕上正在显示的合成画面，不回跳到第一次的截图。
+      if (crossing) {
+        _dropImage();
+        _shield = true;
+      } else if (!_shield && (_cover == null || _opacity.isAnimating)) {
+        final next = captureFlutterFrame(_boundary);
+        if (next != null) {
+          _dropImage();
+          _cover = next;
+        }
+      }
+    }
+    if (!busy) return;
     _opacity.value = 1;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || version != _version) return;
+    if (!widget.ready) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _reveal(version));
+  }
+
+  Future<void> _reveal(int version) async {
+    if (!mounted || version != _version) return;
+    if (widget.waitForImages) {
+      // 此时新列表已完成布局和滚动定位。只等视口内的封面，复用 Image
+      // 正在读取的同一个缓存项。损坏的图片由原组件显示占位，也算完成。
+      final bounds = _boundary.currentContext!.findRenderObject()! as RenderBox;
+      final pending = <Future<void>>[];
+      void collect(Element node) {
+        if (node.widget case Image image) {
+          final box = node.findRenderObject();
+          if (box is RenderBox &&
+              box.hasSize &&
+              (box.localToGlobal(Offset.zero, ancestor: bounds) & box.size)
+                  .overlaps(Offset.zero & bounds.size)) {
+            pending.add(precacheImage(image.image, node, onError: (_, _) {}));
+          }
+          return;
+        }
+        node.visitChildren(collect);
+      }
+
+      _content.currentContext?.visitChildElements(collect);
+      if (pending.isNotEmpty) {
+        await Future.wait(pending);
+        if (!mounted || version != _version) return;
+        await WidgetsBinding.instance.endOfFrame;
+      }
+    }
+    if (!mounted || version != _version) return;
+    if (!MediaQuery.disableAnimationsOf(context)) {
       try {
         await _opacity.reverse(from: 1).orCancel;
       } on TickerCanceled {
         return;
       }
-      if (!mounted || version != _version) return;
-      final image = _cover;
-      setState(() => _cover = null);
-      WidgetsBinding.instance.addPostFrameCallback((_) => image?.dispose());
+    }
+    if (!mounted || version != _version) return;
+    setState(() {
+      _shield = false;
+      _dropImage();
     });
   }
 
+  final _content = GlobalKey();
   @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.passthrough,
-    children: [
-      RepaintBoundary(key: _boundary, child: widget.child),
-      if (_cover != null)
-        Positioned.fill(
-          child: AbsorbPointer(
-            child: FadeTransition(
-              opacity: _opacity,
-              child: RawImage(image: _cover, fit: BoxFit.fill),
+  Widget build(BuildContext context) => RepaintBoundary(
+    key: _boundary,
+    child: Stack(
+      fit: StackFit.passthrough,
+      children: [
+        KeyedSubtree(key: _content, child: widget.child),
+        if (busy)
+          Positioned.fill(
+            child: AbsorbPointer(
+              child: FadeTransition(
+                opacity: _opacity,
+                child: _shield
+                    ? ColoredBox(color: widget.background!)
+                    : RawImage(image: _cover, fit: BoxFit.fill),
+              ),
             ),
           ),
-        ),
-    ],
+      ],
+    ),
   );
 
   @override

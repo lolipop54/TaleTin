@@ -102,6 +102,19 @@ mixin _ReaderTocNavigation
   }) async {
     final sectionBlock = TxtChapterSections.blockOfAnchor(anchorId);
     final before = state.value;
+    if (before != null && before.book.format.isImageArchive) {
+      // 卷名和缩略图已有精确目标，直接定位，避免为查同名文字再解压一遍。
+      await goToLocator(
+        Locator(
+          bookId: bookId,
+          contentVersion: before.book.contentVersion,
+          chapterId: chapterId,
+          blockId: 'b0',
+          utf16Offset: 0,
+        ),
+      );
+      return;
+    }
     if (before?.book.format == BookFormat.txt && sectionBlock != null) {
       // 分节定位沿用原章号和真实段落号，直接走通用的跳转及保存流程。
       await goToLocator(

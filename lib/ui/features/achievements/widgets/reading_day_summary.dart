@@ -14,7 +14,7 @@ class ReadingDaySummary extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.gtColors;
     final minutes = totalMs ~/ 60000;
-    const green = Color(0xFF739F82);
+    final green = colors.success;
     final number = TextStyle(
       fontSize: 28,
       fontWeight: FontWeight.w700,

@@ -124,6 +124,11 @@ class ReaderTextPainter {
       var index = fragment.lineFrom;
       var top = fragment.y + block.textTopOf(fragment.lineFrom);
       while (index < fragment.lineTo) {
+        // 空行没有可供 TextPainter 重排的原文，单独推进行高。
+        if (block.lines[index].isDisplayBlank) {
+          top += block.lines[index++].height;
+          continue;
+        }
         final left = block.horizontalOffset(index, maxWidth);
         final justify = block.justifiesLine(index);
         final spacing = block.justifySpacingFor(
@@ -139,6 +144,7 @@ class ReaderTextPainter {
             spacing <= 0 &&
             !block.lines[index].hyphenated) {
           while (end < fragment.lineTo &&
+              !block.lines[end].isDisplayBlank &&
               !block.lines[end].hyphenated &&
               block.horizontalOffset(end, maxWidth) == left &&
               !block.justifiesLine(end)) {

@@ -24,6 +24,7 @@ class PageInformation {
     this.searchMenu,
     this.fontFamily,
     this.bookmarked = false,
+    this.darkRibbon = false,
     this.bookEdges = false,
     this.spreadSide,
     this.spread = false,
@@ -41,6 +42,7 @@ class PageInformation {
   final String? fontFamily;
   final bool bookmarked;
   final bool bookEdges;
+  final bool darkRibbon;
 
   /// null为单页；双页只在左上显示章名、左下显示进度、右下显示时间电量。
   final int? spreadSide;
@@ -62,6 +64,7 @@ class PageInformation {
     searchMenu: searchMenu,
     fontFamily: fontFamily,
     bookmarked: bookmarked,
+    darkRibbon: darkRibbon,
     bookEdges: bookEdges,
     spreadSide: spreadSide,
     spread: spread,
@@ -85,6 +88,7 @@ class PageInformation {
     visible,
     fontFamily,
     bookmarked,
+    darkRibbon,
     searchMenu,
     bookEdges,
     spreadSide,
@@ -137,7 +141,7 @@ class PageInformation {
             (bookEdges ? bookEdgeWidth : 0),
         0,
       );
-      const BookmarkRibbonPainter().paint(canvas, bookmarkRibbonSize);
+      BookmarkRibbonPainter(dark: darkRibbon).paint(canvas, bookmarkRibbonSize);
       canvas.restore();
     }
     if (!visible) return;
@@ -211,7 +215,7 @@ class PageInformation {
 
   /// 原书模式在独立 Shadow DOM 中显示，书籍 CSS 不会污染这些信息。
   Map<String, Object?> toHost(double start, double end) => {
-    'bookmarkRibbon': bookmarkRibbonSvg,
+    'bookmarkRibbon': darkRibbon ? bookmarkRibbonSvgDark : bookmarkRibbonSvg,
     'bookmarkRibbonRight':
         bookmarkRibbonRight + (bookEdges ? bookEdgeWidth : 0),
     'bookEdges': bookEdges,

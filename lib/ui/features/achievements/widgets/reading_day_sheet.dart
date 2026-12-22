@@ -34,7 +34,8 @@ Future<void> showReadingDay(
   }
   if (!context.mounted) return;
   // 按书汇总当天的有效片段，同书多次阅读及听书共用一条记录。
-  final books = await readingBooksOn(detail.statistics, date);
+  final books = {...await readingBooksOn(detail.statistics, date)}
+    ..removeWhere((id, _) => detail.privateIds.contains(id));
   if (!context.mounted) return;
   final width = (32 * MediaQuery.devicePixelRatioOf(context)).round();
   // 封面与真实记录一并准备，面板打开后不再从空图跳成封面。

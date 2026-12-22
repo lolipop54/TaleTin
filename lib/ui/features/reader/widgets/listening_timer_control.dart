@@ -153,7 +153,7 @@ class _TimerDialogState extends State<ListeningTimerDialog> {
                   padding: const EdgeInsets.only(top: 12),
                   child: Text(
                     _error!,
-                    style: const TextStyle(color: Colors.red),
+                    style: TextStyle(color: context.gtColors.danger),
                   ),
                 ),
             ],

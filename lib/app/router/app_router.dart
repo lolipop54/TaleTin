@@ -20,6 +20,7 @@ import '../../ui/features/settings/view_models/settings_view_model.dart';
 
 import 'main_exit_scope.dart';
 import 'main_pages_ready.dart';
+import '../../ui/core/widgets/main_page_heading.dart';
 import 'main_navigation_bar.dart';
 import 'windows_main_navigation.dart';
 import 'reader_route_page.dart';
@@ -29,6 +30,7 @@ import '../../ui/core/widgets/book_loading.dart';
 import '../../ui/features/achievements/views/achievements_view.dart';
 import '../../ui/features/bookshelf/views/bookshelf_view.dart';
 import '../../ui/features/import/views/local_files_view.dart';
+import '../../ui/features/import/view_models/local_files_modes.dart';
 import '../../ui/features/reader/views/reader_view.dart';
 import '../../ui/features/settings/views/settings_view.dart';
 
@@ -126,31 +128,45 @@ class _MainShellState extends ConsumerState<MainShell> {
     }
   }
 
+  Future<void> _prepareFonts() async {
+    // 全局字体可能是导入字体。先注册正在使用的那一份，再加载其它候选，
+    // 避免同一文件同时注册两次。字体选择页继续复用同一个 provider。
+    await ref.read(appFontFamilyProvider.future);
+    if (mounted && !WidgetsBinding.instance.sendFramesToEngine) {
+      await ref.read(fontFamilyNamesProvider.future);
+    }
+  }
+
   Future<void> _prepareFirstFrame() async {
     await Future.wait([
+      // 与书架数据、图标及隐藏页面并行。某份字体损坏不能让整个主页打不开。
+      _prepareFonts().then<void>((_) {}, onError: (Object _, StackTrace _) {}),
       MainNavigationBar.prepareIcons(context),
+      MainHeaderArt.prepare(context),
       BookLoading.prepare(),
+      // 只读四项偏好，不申请权限或扫描存储。进入文件页首帧即可使用正确模式。
+      if (defaultTargetPlatform == TargetPlatform.android)
+        ref.read(localFilesModesProvider.future),
       ref
           .read(bookGroupsProvider.future)
           .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
       ref
           .read(libraryBooksProvider.future)
           .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
-      // 系统或用户选中的应用字体就绪后才释放首帧，避免字体闪换。
-      ref
-          .read(appFontFamilyProvider.future)
-          .then<void>((_) {}, onError: (Object _, StackTrace _) {}),
       _prepareBranch(1),
       _prepareBranch(2),
     ]);
     if (!mounted) return;
+    // 注册字体会通知已显示的文字重新排版。在系统启动画面下完成这轮布局，
+    // 再放行书架，避免文字重排和第一批动画帧同时抢占绘制时间。
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        !WidgetsBinding.instance.sendFramesToEngine) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
     setState(() => _ready = true);
     // 先让两个隐藏分支收到就绪通知并完成布局，再释放系统启动画面。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _releaseFirstFrame();
-      // 当前应用字体已就绪；完整字体目录仍在首页显示后提前准备。
-      if (mounted) ref.read(fontFamilyNamesProvider.future).ignore();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _releaseFirstFrame());
   }
 
   void _releaseFirstFrame() {
@@ -212,6 +228,15 @@ class _MainShellState extends ConsumerState<MainShell> {
     }
     await _prepareBranch(index);
     if (!mounted || request != _navigationRequest) return;
+    if (index != 0 && ref.read(bookshelfProvider).isPrivate) {
+      ref.read(bookshelfProvider.notifier).leavePrivate();
+      // 主页切换会保留前一帧。先把普通书架画好，避免淡出时还显示隐私书。
+      await ref
+          .read(visibleShelfBooksProvider.future)
+          .then<void>((_) {}, onError: (Object _, StackTrace _) {});
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || request != _navigationRequest) return;
+    }
     navigationShell.goBranch(
       index,
       initialLocation: index == navigationShell.currentIndex,

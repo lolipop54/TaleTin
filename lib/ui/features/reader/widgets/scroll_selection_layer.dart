@@ -191,7 +191,7 @@ class ScrollSelectionLayerState extends ConsumerState<ScrollSelectionLayer>
       _decorations = [for (final mark in _marks)
         (range: mark.range, color: pageHighlightColorOf(mark.color), noteId: mark.hasBody ? mark.id : null),
         if (_range != null && !state.selectionFromMark)
-          (range: _range!, color: const Color(0x66B7D3F6), noteId: null),
+          (range: _range!, color: kSelectionHighlight, noteId: null),
         if (unit != null) (range: SelectionRange(start: unit.sentenceStart, end: unit.sentenceEnd),
           color: widget.theme.speechHighlight, noteId: null)];
       if (widget.backend.decorate != null) unawaited(widget.backend.decorate!(_decorations));

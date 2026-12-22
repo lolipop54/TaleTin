@@ -6,14 +6,32 @@ MeasuredBlock _fitImageOnPage(MeasuredBlock block, double available) {
   if (shortfall <= ChapterPaginator._epsilon) return block;
   final remaining = size.height - shortfall;
   final minimum = size.height * minimumCompactImageScale;
-  if (remaining + 1e-9 < minimum) return block;
+  // 横排先扣掉固定留白，保留原先按高度计算的浮点容差。
+  if (size.height <= 0 ||
+      compactImageScale(
+            1,
+            remaining / size.height,
+            tolerance: 1e-9 / size.height,
+          ) ==
+          null) {
+    return block;
+  }
   // 即使边界存在浮点误差，最终显示高度也不能低于原来的 60%。
   final height = math.max(minimum, remaining);
+  return _withImageSize(block, size * (height / size.height), height: height);
+}
+
+MeasuredBlock _withImageSize(
+  MeasuredBlock block,
+  Size target, {
+  double? height,
+}) {
+  if (block.imageSize == target) return block;
   return block.withBoxEdges(
     first: block.boxFirst,
     last: block.boxLast,
-    height: block.height - size.height + height,
-    imageSize: size * (height / size.height),
+    height: block.height - block.imageSize!.height + (height ?? target.height),
+    imageSize: target,
   );
 }
 

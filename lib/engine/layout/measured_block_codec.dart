@@ -114,15 +114,13 @@ abstract final class MeasuredBlockCodec {
                 if (s.addLetterSpacing) true,
               ],
           ],
-          if (l.stacked ||
-              l.floatInterval != null ||
-              l.punctuationTargetWidth != null)
+          if (l.stacked || l.floatInterval != null || l.wrapTargetWidth != null)
             l.stacked,
-          if (l.floatInterval != null || l.punctuationTargetWidth != null) ...[
+          if (l.floatInterval != null || l.wrapTargetWidth != null) ...[
             l.floatInterval?.left,
             l.floatInterval?.right,
           ],
-          ?l.punctuationTargetWidth,
+          ?l.wrapTargetWidth,
         ],
     ],
     'inlineImages': [
@@ -359,7 +357,7 @@ abstract final class MeasuredBlockCodec {
           end: end,
           height: number(row[2]),
           width: number(row[3]),
-          punctuationTargetWidth: row.length > 12 ? number(row[12]) : null,
+          wrapTargetWidth: row.length > 12 ? number(row[12]) : null,
           hyphenated: row[4] as bool,
           hardBreak: row.length > 5 && row[5] == true,
           left: row.length > 6 ? number(row[6]) : 0,

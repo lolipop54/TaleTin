@@ -10,15 +10,28 @@ import '../view_models/bookshelf_view_model.dart';
 import '../../../core/widgets/gt_round_action_button.dart';
 
 /// 排序与布局共用一个弹出菜单；排序沿用保存成功后才更新书架的规则。
-class ShelfMoreMenu extends ConsumerWidget {
+class ShelfMoreMenu extends ConsumerStatefulWidget {
   const ShelfMoreMenu({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ShelfMoreMenu> createState() => _ShelfMoreMenuState();
+}
+
+class _ShelfMoreMenuState extends ConsumerState<ShelfMoreMenu> {
+  bool _menuActive = false;
+
+  void _setMenuActive(bool active) {
+    if (_menuActive != active) setState(() => _menuActive = active);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final colors = context.gtColors;
     final shelf = ref.watch(bookshelfProvider);
     final vm = ref.read(bookshelfProvider.notifier);
     return FPopoverMenu(
+      // Forui 在动画结束后通知。点外部、选中选项、Esc 和系统返回都在收起完成后放行。
+      control: FPopoverControl.managed(onChange: _setMenuActive),
       // 透明遮挡层拦住整次外部点击；放到根弹层后也能覆盖底部主导航。
       overlayLocation: OverlayChildLocation.rootOverlay,
       cutout: false,
@@ -50,9 +63,18 @@ class ShelfMoreMenu extends ConsumerWidget {
                     await vm.setSort(sort);
                     if (context.mounted) await controller.hide();
                   } catch (appError, appStack) {
-                    AppErrors.report(appError, appStack, operation: '排序设置未保存', notify: false);
+                    AppErrors.report(
+                      appError,
+                      appStack,
+                      operation: '排序设置未保存',
+                      notify: false,
+                    );
                     if (context.mounted) {
-                      AppErrors.report(appError, appStack, operation: '排序设置未保存');
+                      AppErrors.report(
+                        appError,
+                        appStack,
+                        operation: '排序设置未保存',
+                      );
                     }
                   }
                 },
@@ -79,22 +101,28 @@ class ShelfMoreMenu extends ConsumerWidget {
                     await vm.setGridView(grid);
                     if (context.mounted) await controller.hide();
                   } catch (appError, appStack) {
-                    AppErrors.report(
-                      appError,
-                      appStack,
-                      operation: '布局设置未保存',
-                    );
+                    AppErrors.report(appError, appStack, operation: '布局设置未保存');
                   }
                 },
               ),
           ],
         ),
       ],
-      builder: (context, controller, _) => GtRoundActionButton(
-        key: const ValueKey('shelf-more'),
-        tooltip: '更多',
-        icon: GtIcons.moreVertical,
-        onPressed: controller.toggle,
+      builder: (context, controller, _) => PopScope(
+        canPop: !_menuActive,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _menuActive) controller.hide();
+        },
+        child: GtRoundActionButton(
+          key: const ValueKey('shelf-more'),
+          tooltip: '更多',
+          icon: GtIcons.moreVertical,
+          onPressed: () {
+            // 弹层没有独立路由，从打开的第一帧起就要拦住返回，避免主页开始计数。
+            _setMenuActive(true);
+            controller.toggle();
+          },
+        ),
       ),
     );
   }

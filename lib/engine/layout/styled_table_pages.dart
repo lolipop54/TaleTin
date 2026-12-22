@@ -143,7 +143,10 @@ Iterable<StyledTableSlice> styledTablePages(
     final height = end - top;
     final gridIndex = rowIndex[top];
     var groupEnd = gridIndex == null ? null : rows[gridIndex].avoidUntil;
-    if (repeat && top == header.top) {
+    // 浮表旁的段落和侧表题会跨行，当前组可能从表头上方开始。
+    // 按该组是否包含首行判断，保留表头相对组首的偏移。
+    final startsHeader = repeat && top <= header.top && header.top < end;
+    if (startsHeader) {
       // 首页至少容纳表头及下一行开头。否则表头与正文一起移页。
       final body = cells.firstWhere((c) => c.bounds.top >= header.bodyTop);
       final firstLine = body.blocks.expand(tableContentPieces).firstOrNull;
@@ -152,19 +155,19 @@ Iterable<StyledTableSlice> styledTablePages(
       final groupBottom = row == null
           ? rowBottom
           : rows[row].avoidUntil ?? rowBottom;
-      groupEnd = groupBottom - header.top <= pageHeight
+      groupEnd = groupBottom - top <= pageHeight
           ? groupBottom
-          : rowBottom - header.top <= pageHeight
+          : rowBottom - top <= pageHeight
           ? rowBottom
           : math.min(
-              header.top + pageHeight,
+              top + pageHeight,
               firstLine == null
                   ? header.bodyTop
                   : firstLine.top + firstLine.height,
             );
     }
     final firstBody =
-        repeat && top == header.bodyTop && pageOf(start) < space.repeatFrom!;
+        repeat && top == header.bodyTop && !space.repeats(pageOf(start));
     final moveGroup =
         !firstBody &&
         groupEnd != null &&
@@ -186,8 +189,8 @@ Iterable<StyledTableSlice> styledTablePages(
       tableStart = math.max(firstY, start - leadingGap);
       nextPage = pageOf(tableStart);
     }
-    if (repeat && top == header.top) {
-      space.repeatFrom = pageOf(start) + 1;
+    if (startsHeader) {
+      space.repeatFrom = pageOf(start + (header.top - top)) + 1;
       space.reserved = header.bodyTop - header.top;
     }
     final band = cells.sublist(first, index);

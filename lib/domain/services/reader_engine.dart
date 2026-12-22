@@ -29,6 +29,7 @@ class LayoutRequest {
     required this.options,
     this.targetFirst = false,
     this.allowPageRestart = false,
+    this.pauseNeighbor,
   }) : sections = null,
        chapterOffset = null;
 
@@ -43,6 +44,7 @@ class LayoutRequest {
     this.chapterOffset,
   }) : sections = source,
        _content = null,
+       pauseNeighbor = null,
        allowPageRestart = false;
 
   final Book? book;
@@ -60,6 +62,9 @@ class LayoutRequest {
   /// 进度跳转优先交付当前页，后续页可以在画面交接后补排。
   final bool targetFirst;
   final bool allowPageRestart;
+
+  /// 只影响本次预取怎样分批执行，不影响排版或缓存标识。
+  final NeighborPause? pauseNeighbor;
 }
 
 abstract class ReaderEngine {

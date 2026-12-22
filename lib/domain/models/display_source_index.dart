@@ -10,6 +10,8 @@ class DisplaySourceIndex {
     required this.blockOwners,
     required this.blockElements,
     this.codeLines = const {},
+    this.codeSpaces = const {},
+    this.codeBlanks = const {},
     this.spaces = const {},
     this.wideSpaces = const {},
     this.cellSpaces = const {},
@@ -18,6 +20,8 @@ class DisplaySourceIndex {
   });
 
   static const int version = 1;
+  // 12 保留 RTL 段落的相对对齐。旧章按原有机制在读取时更新。
+  static const int presentationRevision = 12;
 
   final List<DisplayElement> elements;
 
@@ -27,6 +31,9 @@ class DisplaySourceIndex {
   /// 第 i 个正文块对应的最内层元素 id（当前与 blockOwners 同值，保留字段便于以后细分）。
   final List<int> blockElements;
   final Map<int, Map<int, int>> codeLines;
+  // 原文中折叠后的一个空格可以对应多个显示空格，空行以后一条记录的原文起点定位。
+  final Map<int, Map<int, int>> codeSpaces;
+  final Map<int, Map<int, int>> codeBlanks;
   final Map<int, Map<int, int>> spaces;
   final Map<int, Map<int, int>> wideSpaces;
   final Map<int, Map<int, int>> nonBreakingSpaces;
@@ -59,6 +66,16 @@ class DisplaySourceIndex {
           styleId: (map['s'] as num?)?.toInt(),
           table: (map['t'] as num?)?.toInt(),
           math: map['math'] as String?,
+          writingMode: map['wm'] as String?,
+          ownWritingMode: map['owm'] == true,
+          textOrientation: map['vo'] as String?,
+          textCombine: map['tc'] as String?,
+          language: map['lang'] as String?,
+          rubyPosition: map['rp'] as String?,
+          columnCount: (map['cc'] as num?)?.toInt(),
+          columnFill: map['cf'] as String?,
+          columnGap: map['cg'] as String?,
+          columnRule: map['cr'] == true,
           anchor: (map['at'] as num?)?.toInt() ?? 0,
           anchorOffset: (map['off'] as num?)?.toInt() ?? 0,
           ranges: [
@@ -79,6 +96,8 @@ class DisplaySourceIndex {
       },
       hasLinkSemantics: json['linkSemantics'] == true,
       codeLines: _codeLines(json['codeLines']),
+      codeSpaces: _codeLines(json['codeSpaces']),
+      codeBlanks: _codeLines(json['codeBlanks']),
       spaces: _codeLines(json['spaces']),
       wideSpaces: _codeLines(json['wideSpaces']),
       nonBreakingSpaces: _codeLines(json['nonBreakingSpaces']),
@@ -154,6 +173,16 @@ class DisplayElement {
     this.ranges = const [],
     this.isLink = false,
     this.listOrdinal,
+    this.writingMode,
+    this.ownWritingMode = false,
+    this.textOrientation,
+    this.textCombine,
+    this.language,
+    this.rubyPosition,
+    this.columnCount,
+    this.columnFill,
+    this.columnGap,
+    this.columnRule = false,
   });
 
   final int id;
@@ -168,6 +197,10 @@ class DisplayElement {
   final List<int> children;
   final int? styleId;
   final int? table;
+  final String? writingMode, textOrientation, textCombine, language;
+  final bool ownWritingMode, columnRule;
+  final String? rubyPosition, columnGap, columnFill;
+  final int? columnCount;
 
   /// 原始 MathML 结构，只用于显示；原文与 UTF-16 范围仍由 ranges 表示。
   final String? math;
@@ -193,6 +226,16 @@ class DisplayElement {
     'p': parent,
     'n': nodeId,
     'tag': tag,
+    if (writingMode != null) 'wm': writingMode,
+    if (ownWritingMode) 'owm': true,
+    if (textOrientation != null) 'vo': textOrientation,
+    if (textCombine != null) 'tc': textCombine,
+    if (language != null) 'lang': language,
+    if (rubyPosition != null) 'rp': rubyPosition,
+    if (columnCount != null) 'cc': columnCount,
+    if (columnFill != null) 'cf': columnFill,
+    if (columnGap != null) 'cg': columnGap,
+    if (columnRule) 'cr': true,
     if (isLink) 'link': true,
     if (listOrdinal != null) 'listOrdinal': listOrdinal,
     'at': anchor,

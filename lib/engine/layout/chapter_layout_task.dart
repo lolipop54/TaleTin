@@ -1,13 +1,5 @@
 part of 'chapter_layout.dart';
 
-typedef _TxtPageWindowState = ({
-  _LazyMeasuredBlocks source,
-  Iterator<PageSlice?> steps,
-  List<PageSlice> pages,
-  bool complete,
-  ChapterLayout? snapshot,
-});
-
 /// 同参数只有一个迭代器。目标请求可取消，但不会销毁其他消费者需要的页面。
 class ChapterLayoutTask {
   ChapterLayoutTask({
@@ -17,23 +9,36 @@ class ChapterLayoutTask {
     required ChapterContent? content,
     required this.options,
     this._indexedSections,
+    this._vertical,
+    this.verticalSections = false,
     this.prepareSectionOptions,
     this.measurementCache,
+    this.verticalMeasurements,
+    this.verticalStore,
     this.onExactPages,
     this.knownWindow,
     this.onPageSealed,
     this.onCheckpoint,
     this.readCheckpoint,
     this.readPageWindow,
-  }) : _wholeContent = content == null
-           ? null
-           : CssLayoutStyles.resolve(content, options) {
+  }) : _wholeContent =
+           _vertical?.composer.content ??
+           (content == null
+               ? null
+               : CssLayoutStyles.resolve(content, options)) {
     final whole = _wholeContent;
-    _wholeDisplayTree = whole == null ? null : DisplayTree.build(whole);
-    _txtWindows = whole != null && usesTxtWindows(chapter, whole, options)
+    _wholeDisplayTree =
+        _vertical?.composer.tree ??
+        (whole == null ? null : DisplayTree.build(whole));
+    _txtWindows =
+        _vertical == null &&
+            whole != null &&
+            usesTxtWindows(chapter, whole, options)
         ? TxtChapterSections(whole.blocks.map((block) => block.textLength))
         : null;
-    if (whole != null) {
+    if (_vertical != null) {
+      _pages = _vertical!.pages;
+    } else if (whole != null) {
       _source = _newSource();
       _steps = _paginate(_source);
       _windowReady = true;
@@ -63,9 +68,12 @@ class ChapterLayoutTask {
   final int contentVersion;
   final Chapter chapter;
   final ChapterContent? _wholeContent;
-  ChapterContent get content => _wholeContent ?? _source.content;
+  ChapterContent get content =>
+      _wholeContent ?? _vertical?.composer.content ?? _source.content;
   final LayoutOptions options;
   final BlockMeasurementCache? measurementCache;
+  final VerticalMeasurements? verticalMeasurements;
+  final LayoutCheckpointStore? verticalStore;
   // 只交接前台请求量出的文字。后台全章补排不占用即将上屏的段落名额。
   late final MeasuredParagraphs? paragraphs = options.pageInk == null
       ? null
@@ -87,13 +95,47 @@ class ChapterLayoutTask {
   readPageWindow;
   late final DisplayTree? _wholeDisplayTree;
   DisplayTree get _displayTree =>
-      _wholeDisplayTree ?? _source.measurer.displayTree!;
+      _wholeDisplayTree ??
+      _vertical?.composer.tree ??
+      _source.measurer.displayTree!;
   late _LazyMeasuredBlocks _source;
   late Iterator<PageSlice?> _steps;
   late final LocatorMapper _mapper;
   late final int _totalLength;
   late final TxtChapterSections? _txtWindows;
   final ChapterSections? _indexedSections;
+  late final NativeSectionStyles? _sectionStyles = _indexedSections == null
+      ? null
+      : NativeSectionStyles();
+  int? _shownPage;
+  int _preparationId = 0;
+  Future<ChapterContent?>? _nextBody;
+
+  /// 只从确认上屏的精排书页面触发。旧快照不能让已换段的任务开始预读。
+  void prepareNextSection(ChapterLayout layout, int page) {
+    if (isDisposed ||
+        !layout.hasLaterWindow ||
+        _indexedSections == null ||
+        layout.sectionIndex != _txtWindow ||
+        !identical(layout.task, this) ||
+        layout.page(page) == null) {
+      return;
+    }
+    _shownPage = page;
+    _prepareNearEnd();
+  }
+
+  void discardNextSection() {
+    _shownPage = null;
+    _preparationId++;
+    _nextBody = null;
+  }
+
+  final bool verticalSections;
+  VerticalPaginator? _vertical;
+  _VerticalIndex _verticalIndex = _VerticalIndex();
+  final _verticalWindows =
+      <int, ({VerticalPaginator pager, _VerticalIndex index})>{};
   final Future<LayoutOptions> Function(ChapterContent)? prepareSectionOptions;
   bool _windowReady = false;
   int _txtWindow = 0;
@@ -114,7 +156,7 @@ class ChapterLayoutTask {
   List<int>? _restart;
   // 长 TXT 的页序只在一个窗口内连续。窗口用起始文字位置区分，
   // 跨窗口翻页由 adjacentPage 交接，进度始终按真实文字位置计算。
-  int get _firstPage => _restart?[0] ?? _txtOffset;
+  int get _firstPage => _vertical?.firstPage ?? _restart?[0] ?? _txtOffset;
   int get _pageCount => _firstPage + _pages.length;
   final _events = StreamController<ChapterLayout>.broadcast(sync: true);
   Future<void> _flight = Future.value();
@@ -155,7 +197,11 @@ class ChapterLayoutTask {
     final activeOptions = sectionOptions ?? options;
     final body = section == null
         ? _wholeContent!
-        : CssLayoutStyles.resolve(section, activeOptions);
+        : CssLayoutStyles.resolve(
+            section,
+            activeOptions,
+            sectionStyles: _sectionStyles,
+          );
     return _LazyMeasuredBlocks(
       chapter,
       body,
@@ -188,6 +234,9 @@ class ChapterLayoutTask {
       .steps(
         source,
         onPageSealed: onPageSealed,
+        canStartBlock: _indexedSections != null && onPageSealed == null
+            ? source.canStartBlock
+            : null,
         releaseBefore: onPageSealed == null ? null : source.releaseBefore,
         firstPage: _firstPage,
         firstBlock: restart == null ? 0 : 1,
@@ -200,10 +249,13 @@ class ChapterLayoutTask {
 
   ChapterPaginator _paginator(_LazyMeasuredBlocks source, int firstPage) =>
       ChapterPaginator(
+        onLastPage: onPageSealed == null
+            ? (index) => source.lastPageIndex = index
+            : null,
         parallelFlow: source._parallel,
         compactIllustrations: source.content.pdfPage == null,
         pageHeight: options.contentHeight,
-        chapterStarts: _spreadStarts(
+        chapterStarts: spreadChapterStarts(
           source.content,
           options,
           source.measurer.displayTree!,
@@ -256,51 +308,6 @@ class ChapterLayoutTask {
     _snapshot = null;
     _cacheMore = cacheMore;
     _savedPages = _checkpointLimit = 0;
-  }
-
-  Future<void> _selectTxtWindow(int window, LayoutToken? token) async {
-    if (_windowReady && _txtWindow == window) return;
-    final cached = _recentTxtWindows[window];
-    final section = cached == null
-        ? await _indexedSections?.readSection(window)
-        : null;
-    final sectionOptions = section == null
-        ? null
-        : await prepareSectionOptions?.call(section);
-    _checkActive(token);
-    if (_windowReady && _pages.isNotEmpty) {
-      _recentTxtWindows[_txtWindow] = (
-        source: _source,
-        steps: _steps,
-        pages: _pages,
-        complete: _complete,
-        snapshot: _snapshot,
-      );
-    }
-    _txtWindow = window;
-    _windowReady = true;
-    _recentTxtWindows.remove(window);
-    while (_recentTxtWindows.length > 2) {
-      final oldest = _recentTxtWindows.keys
-          .where((i) => !_pinnedTxtWindows.containsKey(i))
-          .firstOrNull;
-      if (oldest == null) break;
-      _recentTxtWindows.remove(oldest);
-    }
-    if (cached != null) {
-      _source = cached.source;
-      _steps = cached.steps;
-      _pages = cached.pages;
-      _complete = cached.complete;
-      _snapshot = cached.snapshot;
-    } else {
-      _pages = [];
-      _replaceWindow(
-        _newSource(0, section, sectionOptions),
-        null,
-        cacheMore: false,
-      );
-    }
   }
 
   Future<bool> _tryPageRestart(
@@ -407,28 +414,30 @@ class ChapterLayoutTask {
 
   /// 交给界面的快照冻结列表；同步查目标时直接读任务自己的追加列表。
   /// 内部视图不能交付或跨 await 持有，否则旧画面会看见后续追加的页面。
-  ChapterLayout _view({required bool copy}) => ChapterLayout._(
-    bookId: bookId,
-    contentVersion: contentVersion,
-    chapterId: chapter.id,
-    chapterTitle: chapter.title,
-    blocks: copy ? List.unmodifiable(_source.values) : _source.values,
-    pages: copy ? List.unmodifiable(_pages) : _pages,
-    mapper: _mapper,
-    totalLength: _totalLength,
-    content: content,
-    options: _source.options,
-    task: this,
-    isComplete: _complete,
-    firstPage: _firstPage,
-    consumedBeforeWindow: _restart?[5] ?? _txtOffset,
-    txtWindow: _txtWindowCount == 0 ? null : _txtWindow,
-    // 只追加索引，不修改既有页或块顺序。旧快照未覆盖的目标仍返回 null。
-    measuredById: _source.measuredById,
-    blockOrders: _source.orders,
-    // 和块索引一样只追加；恢复更早窗口时旧快照仍持有原来的累计表。
-    consumedBefore: _source.consumedBefore,
-  );
+  ChapterLayout _view({required bool copy}) => _vertical != null
+      ? _verticalView(copy)
+      : ChapterLayout._(
+          bookId: bookId,
+          contentVersion: contentVersion,
+          chapterId: chapter.id,
+          chapterTitle: chapter.title,
+          blocks: copy ? List.unmodifiable(_source.values) : _source.values,
+          pages: copy ? List.unmodifiable(_pages) : _pages,
+          mapper: _mapper,
+          totalLength: _totalLength,
+          content: content,
+          options: _source.options,
+          task: this,
+          isComplete: _complete,
+          firstPage: _firstPage,
+          consumedBeforeWindow: _restart?[5] ?? _txtOffset,
+          txtWindow: _txtWindowCount == 0 ? null : _txtWindow,
+          // 只追加索引，不修改既有页或块顺序。旧快照未覆盖的目标仍返回 null。
+          measuredById: _source.measuredById,
+          blockOrders: _source.orders,
+          // 和块索引一样只追加；恢复更早窗口时旧快照仍持有原来的累计表。
+          consumedBefore: _source.consumedBefore,
+        );
 
   Future<T> _serial<T>(Future<T> Function() work) {
     final next = _flight.then((_) => work());
@@ -450,25 +459,27 @@ class ChapterLayoutTask {
       _stepUs += elapsed;
       if (elapsed > _maxStepUs) _maxStepUs = elapsed;
     }
-    if (!moved) {
-      _complete = true;
-      onExactPages?.call((
-        chapter: chapter.ordinal,
-        window: _txtWindowCount == 0 ? -1 : _txtWindow,
-        offset: _txtOffset,
-        windows: _txtWindowCount == 0 ? 1 : _txtWindowCount,
-        pages: _txtWindowCount == 0 ? _pageCount : _pages.length,
-      ));
-      if (_txtWindowCount > 0) _windowPageCounts[_txtWindow] = _pages.length;
-      _snapshot = null;
-      return false;
-    }
-    final page = _steps.current;
-    if (page != null) {
+    if (moved) {
+      final page = _steps.current;
+      if (page == null) return true;
       _pages.add(page);
       _snapshot = null;
+      // 恰好排到目标后的第四页时，快翻期间可能没有下一次空闲补排。
+      // 只在分页器明确报告的最后一页到手后结束，不能把暂时排好的页当作章末。
+      if (page.index != _source.lastPageIndex) return true;
     }
-    return true;
+    _complete = true;
+    _prepareNearEnd();
+    onExactPages?.call((
+      chapter: chapter.ordinal,
+      window: _txtWindowCount == 0 ? -1 : _txtWindow,
+      offset: _txtOffset,
+      windows: _txtWindowCount == 0 ? 1 : _txtWindowCount,
+      pages: _txtWindowCount == 0 ? _pageCount : _pages.length,
+    ));
+    if (_txtWindowCount > 0) _windowPageCounts[_txtWindow] = _pages.length;
+    _snapshot = null;
+    return false;
   }
 
   /// 请求目标页及指定数量的后页。前页已在确定的前缀里；章末须推进至 EOF。
@@ -480,6 +491,7 @@ class ChapterLayoutTask {
     LayoutToken? token,
     int lookAhead = 4,
     int foregroundBudgetUs = 2000,
+    NeighborPause? pauseNeighbor,
     bool deferCheckpointEncoding = false,
     bool allowPageRestart = false,
     int? txtWindow,
@@ -506,15 +518,43 @@ class ChapterLayoutTask {
                   : chapterOffset == null
                   ? indexed.forBlock(target?.blockId ?? indexed.firstBlockId)
                   : indexed.forOffset(chapterOffset));
-          await _selectTxtWindow(window, token);
+          // 只有向前接下一段时请求的就是段首，定位到中间和倒翻仍需完整准备。
+          await _selectTxtWindow(
+            window,
+            token,
+            fromStart:
+                txtWindow != null &&
+                !atEnd &&
+                target == null &&
+                chapterOffset == null &&
+                page == null,
+          );
         }
         final anchor = chapterOffset == null
             ? target
             : _view(copy: false).locatorAtChapterOffset(chapterOffset);
+        if (_vertical != null) {
+          return _ensureVertical(
+            anchor,
+            page,
+            atEnd,
+            token,
+            lookAhead,
+            foregroundBudgetUs,
+          );
+        }
         final targetBlock = anchor == null
             ? null
             : _displayTree.blockIndexById[anchor.blockId];
-        await _source.measurer.prepareMath(content);
+        final mathWork =
+            _indexedSections != null &&
+                onPageSealed == null &&
+                !atEnd &&
+                anchor == null &&
+                _restart == null
+            ? _source.measurer.startPageMath(content)
+            : _source.measurer.prepareMath(content);
+        if (mathWork != null) await mathWork;
         final restart = _restart;
         final earlier =
             restart != null &&
@@ -586,9 +626,30 @@ class ChapterLayoutTask {
                 _source.needsCachedRows) {
               await _restoreTo(_source.cursor + 1);
             }
+            if (_source.waitingForMath case final work?) {
+              if (!atEnd && index != null && _pageCount > index) break;
+              await work;
+              _checkActive(token);
+            }
+            if (pauseNeighbor != null) {
+              while (true) {
+                final work = _source.prepareLongParagraph(
+                  pauseNeighbor,
+                  token,
+                  _checkActive,
+                );
+                if (work == null) break;
+                await work;
+                _checkActive(token);
+              }
+            }
             _step();
             if (batch.elapsedMicroseconds >= foregroundBudgetUs) {
-              await Future<void>.delayed(Duration.zero);
+              if (pauseNeighbor == null) {
+                await Future<void>.delayed(Duration.zero);
+              } else {
+                await pauseNeighbor(inParagraph: false);
+              }
               batch.reset();
             }
           }
@@ -613,6 +674,47 @@ class ChapterLayoutTask {
     }
   }
 
+  /// 连翻期间空闲补排可能一直暂停。只用已测完的行，最多补到当前页后四页。
+  /// 仍有段落待测或前台已经接手时，不在这里继续排版。
+  Future<void> fillMeasuredTail(ChapterLayout shown, int page) async {
+    if (isDisposed ||
+        _complete ||
+        _failure != null ||
+        _foreground != 0 ||
+        _txtWindowCount != 0 ||
+        _vertical != null ||
+        _pageCount > page + 4 ||
+        !_source._exhausted ||
+        !shown.samePageAs(snapshot, page)) {
+      return;
+    }
+    final source = _source;
+    await _serial(() async {
+      if (isDisposed ||
+          _complete ||
+          _foreground != 0 ||
+          !identical(source, _source) ||
+          _pageCount > page + 4) {
+        return;
+      }
+      final count = _pageCount;
+      final batch = Stopwatch()..start();
+      try {
+        while (!_complete && _pageCount <= page + 4) {
+          _step();
+          if (batch.elapsedMicroseconds >= 1500) break;
+        }
+        if (_complete) _saveCheckpoint();
+        if ((_complete || _pageCount > count) && _events.hasListener) {
+          _events.add(snapshot);
+        }
+      } catch (error) {
+        // 同空闲补排，保留已显示页。实际需要后续页时再报告失败。
+        if (error is! LayoutCancelled) _failure = error;
+      }
+    });
+  }
+
   void resumeBackground() {
     _wantBackground = true;
     if (_background || (_complete && _checkpointLimit == 0) || isDisposed) {
@@ -628,80 +730,27 @@ class ChapterLayoutTask {
     if (_wake?.isCompleted == false) _wake!.complete();
   }
 
-  Future<void> _pump() async {
-    var published = _pages.length;
-    var saved = _pages.length;
-    var source = _source;
-    try {
-      while (_wantBackground &&
-          (!_complete || _checkpointLimit != 0) &&
-          !isDisposed) {
-        final wake = _wake = Completer<void>();
-        _timer = Timer(const Duration(milliseconds: 8), () {
-          if (!wake.isCompleted) wake.complete();
-        });
-        await wake.future;
-        if (!_wantBackground || isDisposed) break;
-        if (LayoutWorkGate.blocked || _foreground > 0) continue;
-        if (!identical(source, _source)) {
-          source = _source;
-          published = saved = _pages.length;
-        }
-        final wasComplete = _complete;
-        await _serial(() async {
-          final batch = Stopwatch()..start();
-          if (_checkpointLimit != 0 &&
-              _wantBackground &&
-              !isDisposed &&
-              !LayoutWorkGate.blocked &&
-              _foreground == 0 &&
-              _source.encodeCheckpointRows(_checkpointLimit, batch)) {
-            _publishCheckpoint(_checkpointLimit);
-          }
-          while (_wantBackground &&
-              !_complete &&
-              !isDisposed &&
-              !LayoutWorkGate.blocked &&
-              _foreground == 0 &&
-              batch.elapsedMicroseconds < 1500) {
-            if (_cacheMore &&
-                readCheckpoint != null &&
-                _source.needsCachedRows) {
-              await _restoreTo(_source.cursor + 1);
-            }
-            if (LayoutWorkGate.blocked || _foreground > 0 || !_wantBackground) {
-              break;
-            }
-            _step();
-            if (batch.elapsedMicroseconds >= 1500) break;
-          }
-        });
-        if (!isDisposed &&
-            ((!wasComplete && _complete) || _pages.length - published >= 12)) {
-          published = _pages.length;
-          if (_events.hasListener) _events.add(snapshot);
-          if (_complete || _pages.length - saved >= 48) {
-            saved = _pages.length;
-            _saveCheckpoint();
-          }
-        }
-      }
-    } catch (error) {
-      // 已显示页面继续有效；下次请求缺失页时明确返回原失败，不能伪报 EOF。
-      if (error is! LayoutCancelled) _failure = error;
-    } finally {
-      _background = false;
-      if (_wantBackground && !isDisposed && _failure == null) {
-        resumeBackground();
-      }
-    }
-  }
-
   void dispose({
     LayoutCancellationReason reason = LayoutCancellationReason.taskDisposed,
   }) {
     if (isDisposed) return;
     _disposalReason = reason;
+    _sectionStyles?.clear();
+    discardNextSection();
+    // 正在异步加载补字时，等当前段离开塑形代码后再释放原生字体。
+    if (_vertical != null || verticalSections) {
+      unawaited(
+        _flight.whenComplete(() {
+          _vertical?.restart?.save(force: true);
+          _vertical?.close();
+          for (final old in _verticalWindows.values) {
+            old.pager.restart?.save(force: true);
+            old.pager.close();
+          }
+          _verticalWindows.clear();
+        }),
+      );
+    }
     paragraphs?.dispose();
     pauseBackground();
     unawaited(_events.close());

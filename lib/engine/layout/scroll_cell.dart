@@ -95,3 +95,66 @@ class ScrollCell {
   int offsetAt(int line) =>
       offset + measured.lines[line].start - measured.displayPrefixLength;
 }
+
+extension _CellPosition on ScrollChapter {
+  double? _cellOffset(Locator anchor, {bool paintedTop = false}) {
+    // 章首正文对应补画的标题；装饰标题本身不写入阅读位置。
+    if (content.blocks.isNotEmpty &&
+        anchor.blockId == content.blocks.first.id &&
+        anchor.utf16Offset == 0 &&
+        cells.firstOrNull?.measured.isTitleDecoration == true) {
+      return 0;
+    }
+    double? decorationTop;
+    for (var i = 0; i < cells.length; i++) {
+      final cell = cells[i];
+      for (final image in cell.pageImages) {
+        if (image.block.blockId == anchor.blockId) {
+          return starts[i] + image.y;
+        }
+      }
+      if (cell.table.isNotEmpty) {
+        for (final fragment in cell.table) {
+          if (fragment.frameOnly || fragment.block.blockId != anchor.blockId) {
+            continue;
+          }
+          if (fragment.containsSourceOffset(anchor.utf16Offset)) {
+            if (paintedTop && fragment.block.isText) {
+              var y = starts[i] + fragment.y + fragment.block.textTopOf(fragment.lineFrom);
+              for (var line = fragment.lineFrom; line < fragment.lineTo; line++) {
+                final end = fragment.block.lines[line].end - fragment.block.displayPrefixLength;
+                if (anchor.utf16Offset < end || line + 1 == fragment.lineTo) { break; }
+                y += fragment.block.lines[line].height;
+              }
+              return y;
+            }
+            return starts[i] + fragment.y;
+          }
+        }
+        continue;
+      }
+      // 装饰留白借用相邻正文的块号，恢复正文位置时继续找真正绘制它的单元。
+      if (cell.block.id != anchor.blockId) continue;
+      if (cell.measured.isDecoration) {
+        decorationTop ??= starts[i];
+        continue;
+      }
+      if (!cell.measured.isText) return starts[i] + (paintedTop ? cell.gap : 0);
+      var top = starts[i] + cell.textTop;
+      for (var line = cell.from; line < cell.to; line++) {
+        final end =
+            cell.offset +
+            cell.measured.lines[line].end -
+            cell.measured.displayPrefixLength;
+        // 折行边界属于下一行，整个原文段落的结束位置仍属于它的最后一行。
+        if (anchor.utf16Offset < end ||
+            (anchor.utf16Offset == end && end == cell.block.runLength)) {
+          return top;
+        }
+        top += cell.measured.lines[line].height;
+      }
+    }
+    // 纯背景封面只有装饰单元；它本身就是章首的可见位置。
+    return decorationTop;
+  }
+}

@@ -3,10 +3,11 @@ import '../../../domain/models/display_source_index.dart';
 import '../../../domain/services/chapter_sections.dart';
 import '../../styles/chapter_styler.dart';
 import '../../styles/style_box_value.dart';
+import 'publication_spread_chapters.dart';
 
 const publicationSectionMinText = 48 * 1024;
 const publicationSectionMinHtml = 256 * 1024;
-const publicationSectionTarget = 12 * 1024;
+const publicationSectionTarget = 16 * 1024;
 
 /// 先按完整 XHTML 的上下文计算正文和样式，再切分这些结果。
 /// 这样条件 CSS、链接、编号、表格与原文位置沿用同一个来源。
@@ -70,23 +71,73 @@ List<int> publicationSectionBoundaries(
     if (members.isNotEmpty) keepTogether(members.first, members.last);
   }
 
+  // 只把原书明确要求的换页当作优先位置。表格、图片和标题的保护仍有效，
+  // 例如标题前可以按原书起新页，但标题不能单独留在上一段的末尾。
+  final breaks = publicationPageBreaks(source, styles)
+    ..removeWhere((i) => i <= 0 || i >= blocks.length);
   final starts = <int>[0];
-  var length = 0, active = 0;
+  var active = 0, offset = 0, origin = 0;
+  // offsets 只在存在可对齐的换页点时才需要。没有标记时保持一次顺序扫描。
+  final offsets = breaks.isEmpty
+      ? null
+      : List<int>.filled(blocks.length + 1, 0);
+  final candidates = <int>[];
   for (var i = 0; i < blocks.length; i++) {
     active += blocked[i];
-    if (i > 0 && active == 0 && length >= target) {
+    if (i > 0 &&
+        active == 0 &&
+        (offsets != null || offset - origin >= target)) {
       final before = blocks[i - 1].kind;
       final after = blocks[i].kind;
       if (before != BlockKind.heading &&
           before != BlockKind.image &&
           after != BlockKind.image &&
-          after != BlockKind.heading &&
+          (after != BlockKind.heading || breaks.contains(i)) &&
           after != BlockKind.caption) {
-        starts.add(i);
-        length = 0;
+        if (offsets == null) {
+          starts.add(i);
+          origin = offset;
+        } else {
+          candidates.add(i);
+        }
       }
     }
-    length += blocks[i].textLength;
+    offset += blocks[i].textLength;
+    offsets?[i + 1] = offset;
+  }
+  if (offsets != null) {
+    // 从目标的一半到 1.5 倍之间选最近的原书换页点。无合适标记时，
+    // 用达到目标后的普通段落。尾段已在范围内就不再单切一小段。
+    final limit = target * 3 ~/ 2;
+    var cursor = 0;
+    while (cursor < candidates.length && offset - origin > limit) {
+      int? preferred, fallback;
+      var distance = limit + 1;
+      for (var j = cursor; j < candidates.length; j++) {
+        final index = candidates[j];
+        final length = offsets[index] - origin;
+        if (length >= target && blocks[index].kind != BlockKind.heading) {
+          fallback ??= index;
+        }
+        if (length > limit && (fallback != null || preferred != null)) break;
+        if (length < target ~/ 2 || length > limit || !breaks.contains(index)) {
+          continue;
+        }
+        final delta = (length - target).abs();
+        if (delta < distance) {
+          distance = delta;
+          preferred = index;
+        }
+        if (length >= target) break;
+      }
+      final cut = preferred ?? fallback;
+      if (cut == null) break;
+      starts.add(cut);
+      origin = offsets[cut];
+      while (cursor < candidates.length && candidates[cursor] <= cut) {
+        cursor++;
+      }
+    }
   }
   return starts.length > 1 ? [...starts, blocks.length] : const [];
 }
@@ -199,6 +250,8 @@ ChapterContent _slice(
     ],
     for (final key in [
       'codeLines',
+      'codeSpaces',
+      'codeBlanks',
       'spaces',
       'wideSpaces',
       'nonBreakingSpaces',

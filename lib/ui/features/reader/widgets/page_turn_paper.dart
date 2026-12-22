@@ -167,7 +167,8 @@ extension _PageTurnPaper on _PageTurnAreaState {
           Opacity(
             opacity:
                 frames != null &&
-                    frames.preparedCurrent != null &&
+                    (frames.preparedCurrent != null ||
+                        widget.pictureBook && frames.hasPageImages) &&
                     frames.paper.a == 1
                 ? 0
                 : 1,
@@ -303,20 +304,14 @@ extension _PageTurnPaper on _PageTurnAreaState {
       final moving = Transform.translate(
         offset: Offset(x, 0),
         child: cover && top
-            ? ClipRect(
-                 clipper: _SheetClip(leaf),
-                child: body,
-              )
+            ? ClipRect(clipper: _SheetClip(leaf), child: body)
             : body,
       );
       yield cover && top
           ? ClipRect(clipper: _SheetClip(leaf), child: moving)
           : moving;
       final shadowLeft = left + leaf.right;
-      if (cover &&
-          !top &&
-          shadowLeft > leaf.left &&
-          shadowLeft < leaf.right) {
+      if (cover && !top && shadowLeft > leaf.left && shadowLeft < leaf.right) {
         yield Positioned(
           left: shadowLeft,
           top: 0,

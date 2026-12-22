@@ -138,8 +138,8 @@ Future<T?> showReaderOption<T>(
                                 .value!
                                 .theme;
                             final toolbar = ReaderToolbar(
-                              showListening: !ref.watch(
-                                pdfModeProvider(bookId),
+                              showListening: ref.watch(
+                                textToolsProvider(bookId),
                               ),
                               theme: theme,
                               blocked: parent,

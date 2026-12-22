@@ -23,6 +23,10 @@ import '../layout/measured_block.dart';
 import '../layout/line_text_geometry.dart';
 import '../normalization/locator_mapper.dart';
 import 'selection_range.dart';
+import 'initial_text_range.dart';
+import '../layout/vertical/vertical_hit.dart';
+import '../layout/vertical/vertical_horizontal.dart';
+import '../layout/vertical/vertical_page.dart';
 
 /// 一页里 [from, to] 选区的高亮矩形（页内容盒坐标）。
 ///
@@ -53,6 +57,21 @@ List<Rect> selectionRectsForPage({
   final ordered = _isBefore(lower, upper);
   final startKey = ordered ? lower : upper;
   final endKey = ordered ? upper : lower;
+
+  if (page.vertical case final vertical?) {
+    final orders = <String, int>{
+      for (final (index, block) in layout.blocks.indexed) block.blockId: index,
+    };
+    return [
+      for (final piece in vertical.charactersOnPage)
+        if (orders[piece.blockId] case final index?)
+          if (index >= startKey.blockIndex &&
+              index <= endKey.blockIndex &&
+              (index != startKey.blockIndex || piece.end > startKey.offset) &&
+              (index != endKey.blockIndex || piece.start < endKey.offset))
+            piece.rect,
+    ];
+  }
 
   final rects = <Rect>[];
   for (final fragment in page.fragments) {
@@ -124,6 +143,20 @@ Future<({Locator start, Locator end})?> initialSelectionAtPointInPage({
   required int pageIndex,
   required Offset position,
 }) async {
+  final vertical = layout.page(pageIndex)?.vertical;
+  if (vertical != null) {
+    final piece = vertical.characterAt(position);
+    if (piece == null) return null;
+    final block = _contentBlockOf(layout, piece.blockId);
+    if (block == null) return null;
+    final onPage = vertical.pieces.where((p) => p.blockId == piece.blockId);
+    final word = await initialTextRange(blockTextOf(block), piece.start,
+        within: (start:onPage.first.start, end:onPage.last.end));
+    return (
+      start:_locatorOf(layout,piece.blockId,word?.start ?? piece.start),
+      end:_locatorOf(layout,piece.blockId,word?.end ?? piece.end),
+    );
+  }
   final hit = _lineAtPoint(layout, pageIndex, position);
   if (hit == null || hit.fragment.block.isDecoration) return null;
   final measured = hit.fragment.block;
@@ -177,6 +210,36 @@ Future<({Locator start, Locator end})?> initialSelectionAtPointInPage({
   required int pageIndex,
   required Offset position,
 }) {
+  final vertical = layout.page(pageIndex)?.vertical;
+  if (vertical != null) {
+    final piece = vertical.characterAt(position);
+    if (piece == null) return null;
+    final unit = vertical.pieces.firstWhere((p) => p.blockId == piece.blockId &&
+        p.start <= piece.start && p.end > piece.start);
+    final ink = piece.ink;
+    final horizontal = ink is VerticalTextInk && !ink.sideways && (ink.text.length > 1 || ink is HorizontalLineInk);
+    final after = horizontal ? position.dx > piece.rect.center.dx : position.dy > piece.rect.center.dy;
+    final column = vertical.pieces
+        .where(
+          (candidate) =>
+              candidate.blockId == piece.blockId &&
+              (ink is! HorizontalLineInk || candidate == unit) &&
+              candidate.rect.center.dx == unit.rect.center.dx &&
+              (candidate == unit || vertical.cells.isEmpty ||
+                  vertical.cells.any(
+                    (cell) =>
+                        cell.rect.contains(unit.rect.center) &&
+                        cell.rect.contains(candidate.rect.center),
+                  )),
+        )
+        .toList();
+    return (
+      blockId: piece.blockId,
+      offset: after ? piece.end : piece.start,
+      lineStart: column.first.start,
+      lineEnd: column.last.end,
+    );
+  }
   final hit = _lineAtPoint(layout, pageIndex, position);
   if (hit == null) return null;
   final block = hit.fragment.block;
@@ -252,7 +315,9 @@ class CaretGeometry {
     required this.left,
     required this.top,
     required this.height,
+    this.columnWidth,
   });
+  final double? columnWidth;
 
   /// 字符边界的横坐标
   final double left;
@@ -279,6 +344,29 @@ CaretGeometry? caretAtLocator({
   if (locator.chapterId != layout.chapterId) return null;
   final page = layout.page(pageIndex);
   if (page == null) return null;
+  if (page.vertical case final vertical?) {
+    final piece = vertical.charactersOnPage
+        .where(
+          (p) =>
+              p.blockId == locator.blockId &&
+              (atEnd
+                  ? p.start < locator.utf16Offset &&
+                        locator.utf16Offset <= p.end
+                  : p.start <= locator.utf16Offset &&
+                        locator.utf16Offset < p.end),
+        )
+        .firstOrNull;
+    if (piece == null) return null;
+    final ink = piece.ink;
+    if (ink is VerticalTextInk && !ink.sideways && ink.text.length > 1) {
+      return CaretGeometry(left:atEnd ? piece.rect.right : piece.rect.left,
+          top:piece.rect.top, height:piece.rect.height);
+    }
+    return CaretGeometry(
+      left:piece.rect.center.dx, top:(atEnd ? piece.rect.bottom : piece.rect.top) - 1,
+      height:1, columnWidth:piece.rect.width,
+    );
+  }
   for (final fragment in page.fragments) {
     if (fragment.frameOnly) continue;
     final block = fragment.block;
@@ -325,6 +413,14 @@ Locator? pageEdgeLocator({
 }) {
   final page = layout.page(pageIndex);
   if (page == null) return null;
+  if (page.vertical case final vertical?) {
+    final piece = atEnd
+        ? vertical.pieces.lastOrNull
+        : vertical.pieces.firstOrNull;
+    return piece == null
+        ? null
+        : _locatorOf(layout, piece.blockId, atEnd ? piece.end : piece.start);
+  }
   final fragments = [
     for (final fragment in page.fragments)
       if (!fragment.frameOnly && fragment.block.lines.isNotEmpty) fragment,

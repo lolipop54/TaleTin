@@ -4,6 +4,7 @@ import '../../../../domain/models/reading_statistics.dart';
 import '../../../../domain/services/reading_segment_slicer.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
+import '../../../core/widgets/brush_section_title.dart';
 import '../../../core/widgets/gt_button.dart';
 import '../../../core/widgets/gt_icon.dart';
 import '../view_models/statistics_providers.dart';
@@ -34,8 +35,6 @@ class CalendarCard extends StatefulWidget {
 }
 
 class _CalendarCardState extends State<CalendarCard> {
-  static const _heatOpacity = [.12, .25, .4, .6];
-
   late int _year = widget.today.year;
   late String _selected = readingDate(widget.today);
   late Map<String, DailyReadingStats> _daysByDate = _indexDays();
@@ -81,16 +80,9 @@ class _CalendarCardState extends State<CalendarCard> {
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
-    final surface = StatisticsCard.backgroundOf(context);
-    // 日期方格和图例使用同一组颜色，透明度以日历卡片的实际底色为基准。
-    final heatColors = [
-      Color.alphaBlend(colors.subtle.withValues(alpha: .68), surface),
-      for (final opacity in _heatOpacity)
-        Color.alphaBlend(
-          colors.actionPrimary.withValues(alpha: opacity),
-          surface,
-        ),
-    ];
+    final heatColors = Theme.of(context).brightness == Brightness.dark
+        ? GtPalette.calendarHeatDark
+        : GtPalette.calendarHeat;
     final selected = DateTime.parse(_selected);
     final heatmap = CalendarYearHeatmap(
       year: _year,
@@ -132,7 +124,7 @@ class _CalendarCardState extends State<CalendarCard> {
           mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const StatisticsSectionTitle('阅读日历'),
+            BrushSectionTitle('阅读日历', atPageEdge: !widget.wide),
             const SizedBox(height: GtSpacing.s3),
             if (fill) Expanded(child: card) else card,
           ],

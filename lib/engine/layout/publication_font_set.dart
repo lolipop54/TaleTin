@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/painting.dart';
 
 typedef PublicationFace = ({
@@ -9,7 +11,13 @@ typedef PublicationFace = ({
 
 /// 已在 Flutter 注册的章内字族。别名由实际字体字节生成，可安全写入断点。
 class PublicationFontSet {
-  const PublicationFontSet(this.families, this.identity);
+  const PublicationFontSet(
+    this.families,
+    this.identity, {
+    this.sources = const {},
+  });
+  // 已注册别名对应的字节只在内存中使用，字体身份和阅读断点仍用原有摘要。
+  final Map<String, Uint8List> sources;
 
   static const empty = PublicationFontSet({}, '');
   final Map<String, List<PublicationFace>> families;

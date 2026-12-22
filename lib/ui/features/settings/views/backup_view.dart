@@ -9,6 +9,10 @@ import '../../../../platform/channels/system_toast.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../view_models/backup_view_model.dart';
+import '../../../../app/di/book_group_providers.dart';
+import '../../../../core/diagnostics/app_errors.dart';
+import '../../../../data/services/backup_snapshot.dart';
+import '../../bookshelf/widgets/private_pin.dart';
 import '../widgets/settings_progress.dart';
 
 class BackupView extends ConsumerWidget {
@@ -18,12 +22,73 @@ class BackupView extends ConsumerWidget {
     final state = ref.watch(backupViewProvider);
     final vm = ref.read(backupViewProvider.notifier);
     final manifest = state.snapshot?.manifest;
+    Future<void> save([BackupSnapshot? saved]) async {
+      final snapshot = saved ?? state.snapshot!;
+      if (snapshot.manifest.storageVersion == 3) {
+        final Map<String, dynamic>? original, current;
+        try {
+          original = snapshot.savedPassword();
+          current = await ref.read(privatePasswordProvider).read();
+        } catch (e, stack) {
+          AppErrors.report(e, stack, operation: '读取备份密码失败');
+          return;
+        }
+        if (!context.mounted) return;
+        final group = await ref
+            .read(bookGroupRepositoryProvider)
+            .privateGroup();
+        if (!context.mounted) return;
+        final different =
+            original != null && original['salt'] != current?['salt'];
+        if (!await verifyPrivate(
+              context,
+              ref,
+              different ? '快照原分组密码' : group.name,
+              saved: different ? original : null,
+            ) ||
+            !context.mounted) {
+          return;
+        }
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => GtDialog(
+            kind: GtDialogKind.warning,
+            title: const Text('导出隐私数据？'),
+            content: const Text('ZIP 备份未加密，其他工具可以读取其中的原书和笔记。'),
+            actions: [
+              GtDialogAction(
+                label: '取消',
+                onPressed: () => Navigator.pop(ctx, false),
+              ),
+              GtDialogAction(
+                label: '继续导出',
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          ),
+        );
+        if (!context.mounted || confirmed != true) return;
+        // 准备之后首次设密或找回密码时，重新生成快照才能把最新校验资料一起带走。
+        if (saved == null &&
+            original?['salt'] !=
+                (await ref.read(privatePasswordProvider).read())?['salt']) {
+          if (!context.mounted) return;
+          await vm.prepare();
+          if (!context.mounted || ref.read(backupViewProvider).failed) return;
+        }
+      }
+      await vm.save(saved);
+    }
+
     final saved = ref.watch(savedBackupsProvider);
     final c = context.gtColors;
     // 操作结果用短提示，不在按钮之间临时插入文字。
     ref.listen(backupViewProvider, (previous, next) {
       // 失败由统一诊断入口提示，不能让普通结果Toast覆盖带编号的错误Toast。
-      if (previous?.busy == true && !next.busy && !next.failed && next.message.isNotEmpty) {
+      if (previous?.busy == true &&
+          !next.busy &&
+          !next.failed &&
+          next.message.isNotEmpty) {
         SystemToast.show(next.message).ignore();
       }
     });
@@ -95,9 +160,7 @@ class BackupView extends ConsumerWidget {
                     ),
                     const SizedBox(height: 8),
                     GtButton.filled(
-                      onPressed: state.busy || manifest == null
-                          ? null
-                          : vm.save,
+                      onPressed: state.busy || manifest == null ? null : save,
                       child: const Text('选择位置并保存'),
                     ),
                     if (state.busy && state.canCancel)
@@ -142,7 +205,7 @@ class BackupView extends ConsumerWidget {
                               GtButton(
                                 onPressed: state.busy
                                     ? null
-                                    : () => vm.save(snapshot),
+                                    : () => save(snapshot),
                                 child: const Text('导出'),
                               ),
                               GtButton(
@@ -154,10 +217,8 @@ class BackupView extends ConsumerWidget {
                                     : () async {
                                         final accepted = await showDialog<bool>(
                                           context: context,
-                                          builder: (context) => AlertDialog(
-                                            backgroundColor: c.surface,
-                                            surfaceTintColor:
-                                                Colors.transparent,
+                                          builder: (context) => GtDialog(
+                                            kind: GtDialogKind.delete,
                                             title: const Text('删除这份自动快照？'),
                                             content: const Text(
                                               '删除后无法再导出或用它恢复。当前书库和其它快照不受影响。',

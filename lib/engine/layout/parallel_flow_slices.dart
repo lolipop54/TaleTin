@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'chapter_paginator.dart';
+import 'float_line_space.dart';
 import 'measured_block.dart';
 
 /// 每列按自己的图片和文字行避开页底。将某行移到下一页时，仅顺延
@@ -19,10 +20,7 @@ List<List<PageFragment>> parallelFlowPages(
       bands.add(_Band(b, order, 0, 0, top, b.height));
     } else {
       for (var line = 0; line < b.lines.length; line++) {
-        final height =
-            b.lines[line].height +
-            (line == 0 ? b.bodyTop : 0) +
-            (line == b.lines.length - 1 ? b.bodyBottom : 0);
+        final height = parallelLineHeight(b, line);
         bands.add(
           _Band(
             b,
@@ -60,13 +58,7 @@ List<List<PageFragment>> parallelFlowPages(
         );
       }
     }
-    // 章首负边距可伸入页眉，仍属于第一页，不能把第二个字送去“下一页”。
-    final page = math.max(0, ((top + .01) / pageHeight).floor());
-    if (top + band.height > (page + 1) * pageHeight + .1 &&
-        top > page * pageHeight + .1) {
-      top = (page + 1) * pageHeight;
-    }
-    band.placed = top;
+    band.placed = parallelLineTop(top, band.height, pageHeight);
     placed.add(band);
   }
   // 装饰图贴在包含块所属的页上。跨页的部分随纸面裁剪，
@@ -140,10 +132,7 @@ List<PageFragment> parallelFlowFragments(
     }
     var top = b.tableTop;
     for (var i = 0; i < b.lines.length; i++) {
-      final height =
-          b.lines[i].height +
-          (i == 0 ? b.bodyTop : 0) +
-          (i == b.lines.length - 1 ? b.bodyBottom : 0);
+      final height = parallelLineHeight(b, i);
       if (top >= from - .1 && top < to - .1) {
         result.add(
           PageFragment(

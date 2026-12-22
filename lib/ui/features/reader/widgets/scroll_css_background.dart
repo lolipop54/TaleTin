@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../../../../engine/layout/chapter_paginator.dart';
+import '../../../../engine/layout/book_background.dart';
 import '../../../../engine/layout/scroll_chapter.dart';
 import '../../../core/theme/paper_bar_colors.dart';
 import '../../../core/theme/reading_theme.dart';
@@ -35,7 +36,10 @@ Map<int, Rect> scrollBackgroundAreas(ScrollChapter chapter, ScrollCell cell) {
               ),
             ];
       for (final fragment in fragments) {
-        for (final frame in backgroundFrames(fragment.block, includePlainBox: true)) {
+        for (final frame in backgroundFrames(
+          fragment.block,
+          includePlainBox: true,
+        )) {
           final part = containerBackgroundPart(fragment, frame);
           if (part == null) continue;
           (ids[current] ??= {}).add(frame.elementId);
@@ -90,7 +94,11 @@ class ScrollCssBackgroundPainter extends CustomPainter {
       // 上一章用主题纸时也可能紧接有底图的一章。页眉较高时，
       // 让接缝至少落到上一章最后一个字下面。
       seamInset = entry.layout.paperBox == null
-          ? math.max(0, options.scrollContentTop - (tail.layout.cells.lastOrNull?.endGap ?? 0))
+          ? math.max(
+              0,
+              options.scrollContentTop -
+                  (tail.layout.cells.lastOrNull?.endGap ?? 0),
+            )
           : 0;
       final bottom = paper.top + after - offset + seamInset;
       final chapter = Rect.fromLTRB(
@@ -160,27 +168,42 @@ class ScrollBookEdgePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paper = readingPaperBounds(size, edges: true);
-    paintBookPaper(canvas, size, theme.background, paintPaper: false,
-      edgePaper: theme.texture == null && chapter == null ? null : (canvas, left) {
-        paintReadingEdge(canvas, paper, left, theme.background, theme.texture?.image);
-        chapter?.paint(canvas, size);
-      });
+    paintBookPaper(
+      canvas,
+      size,
+      theme.background,
+      paintPaper: false,
+      edgePaper: theme.texture == null && chapter == null
+          ? null
+          : (canvas, left) {
+              paintReadingEdge(
+                canvas,
+                paper,
+                left,
+                theme.background,
+                theme.texture?.image,
+              );
+              chapter?.paint(canvas, size);
+            },
+    );
   }
+
   @override
-  bool shouldRepaint(ScrollBookEdgePainter old) => old.theme != theme || old.chapter != chapter;
+  bool shouldRepaint(ScrollBookEdgePainter old) =>
+      old.theme != theme || old.chapter != chapter;
 }
 
 /// 底图先随章首上移，满屏时固定。章尾进入屏幕时同下一张首尾相接。
-Rect scrollPaperArea(
-  Rect chapter,
-  Rect viewport, {
-  double? imageHeight,
-}) {
+Rect scrollPaperArea(Rect chapter, Rect viewport, {double? imageHeight}) {
   // 长幅卷首原画保留自己的画幅，普通章底图以整张纸确定大小。
   final height = imageHeight ?? viewport.height;
   // 每张分页都有同一章纸。长幅原画先滚到图底，再停到下一章接上。
-  final top = math.max(chapter.top,
-      math.min(viewport.bottom - height, chapter.bottom - height));
+  final top = pinnedPaperStart(
+    chapter.top,
+    chapter.bottom,
+    viewport.bottom,
+    height,
+  );
   return Rect.fromLTWH(chapter.left, top, chapter.width, height);
 }
 
@@ -192,7 +215,8 @@ PageInformation scrollInformation(
   ReadingTheme theme,
 ) {
   final options = window.options;
-  final chapter = window.visible()?.entry.layout ?? window.entries.firstOrNull?.layout;
+  final chapter =
+      window.visible()?.entry.layout ?? window.entries.firstOrNull?.layout;
   if (options == null || chapter == null) return info;
   final backdrop = resources.backdropOf(chapter, options, theme);
   final color = adaptInk(

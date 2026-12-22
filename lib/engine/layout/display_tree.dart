@@ -16,11 +16,13 @@ import 'gallery_layout.dart';
 
 part 'display_anonymous_flow.dart';
 part 'display_image_flow.dart';
+part 'display_tree_nodes.dart';
 
 class DisplayTree {
   final formulas = <int, RenderedFormula>{};
   DisplayTree({
     required this.source,
+    this.formulaElementsByBlock = const {},
     required this.chains,
     required this.blockIndexById,
     this.nodes = const [],
@@ -49,14 +51,27 @@ class DisplayTree {
     this.hiddenBreaks = const {},
     this.inlineLayoutCandidates = const {},
     this.galleryCaptions = const {},
+    this.galleryFirst = const {},
     this.portraits = const {},
-    this.openingArtwork,
+    this.openingArtworkEdges = const {},
     this.fullPageImageId,
   });
 
   final DisplaySourceIndex? source;
   final List<DisplayNode> nodes;
+
+  /// 同一公式可能在一块里有多段原文。按来源顺序每块只收一次，
+  /// 转换成功与否、隐藏状态和实际字号仍在测量时判断。
+  final Map<int, List<DisplayElement>> formulaElementsByBlock;
   final bool authoritative;
+
+  /// 横竖排优先读原书段落的计算样式。没有可信的元素时，回到正文块的样式。
+  /// 元素存在但未带样式时用样式表第 0 项，不能误用旧块上残留的样式。
+  int? authorStyleIdFor(int? index) {
+    if (!authoritative || index == null) return null;
+    final owner = source?.ownerOfBlock(index);
+    return owner == null ? null : owner.styleId ?? 0;
+  }
 
   /// 原 DOM 中通向可见块级引用的祖先。宽度检查只经过这些路径。
   late final Set<int> hasQuoteBelow = _quoteAncestors();
@@ -89,9 +104,10 @@ class DisplayTree {
   final Map<int, Set<int>> hiddenBreaks;
   final Map<int, List<DisplayNode>> inlineLayoutCandidates;
   final Map<String, PortraitEntry> portraits;
-  final ({String id, int edges})? openingArtwork;
+  final Map<String, int> openingArtworkEdges;
   final String? fullPageImageId;
   final Map<String, ContentBlock> galleryCaptions;
+  final Map<String, String> galleryFirst;
   final Map<int, Set<int>> boundaries;
   final Map<int, int> leadingBreaks;
 
@@ -104,6 +120,19 @@ class DisplayTree {
   final Map<int, Map<int, ClearSpec>> clearBreaks;
   final Map<int, Set<int>> softBreaks;
   final Set<int> compactLists;
+
+  bool sameCompactList(int? previous, int? current) {
+    if (compactLists.isEmpty) return false;
+    int? list(int? i) => i == null || i >= chains.length
+        ? null
+        : chains[i]
+              .where((c) => compactLists.contains(c.elementId))
+              .lastOrNull
+              ?.elementId;
+    final id = list(previous);
+    return id != null && id == list(current);
+  }
+
   final Map<int, DisplayNode> legends;
   final Map<int, List<ContentBlock>> listItems;
   final Map<int, List<DisplayNode>> emptyAt;
@@ -148,7 +177,8 @@ class DisplayTree {
     final fixedImage = content.isFixedImagePage
         ? content.blocks.singleOrNull
         : null;
-    final fitFixedImage = fixedImage?.kind == BlockKind.image &&
+    final fitFixedImage =
+        fixedImage?.kind == BlockKind.image &&
         (fixedImage?.resourceWidth ?? 0) > 0 &&
         (fixedImage?.resourceHeight ?? 0) > 0;
     if (source == null) {
@@ -204,8 +234,14 @@ class DisplayTree {
     final hiddenBreaks = <int, Set<int>>{};
     final visibleBreaks = <int, Set<int>>{};
     final inlineLayoutCandidates = <int, List<DisplayNode>>{};
+    final formulaElementsByBlock = <int, List<DisplayElement>>{};
     for (final node in nodes) {
       final element = node.element;
+      if (element.math != null) {
+        for (final index in element.ranges.map((r) => r.block).toSet()) {
+          (formulaElementsByBlock[index] ??= []).add(element);
+        }
+      }
       final isHidden = hiddenElements.contains(element.id);
       final computed = table[element.styleId ?? 0];
       if (!isHidden &&
@@ -268,6 +304,7 @@ class DisplayTree {
     final listItems = <int, List<ContentBlock>>{};
     final chains = <List<DisplayContainer>>[];
     final frameLabels = <int>{};
+    var adjacentImages = false;
     for (var index = 0; index < content.blocks.length; index++) {
       final chain = <DisplayContainer>[];
       for (final element in source.chainOfBlock(index)) {
@@ -298,6 +335,11 @@ class DisplayTree {
         );
       }
       final item = content.blocks[index];
+      if (item.kind == BlockKind.image &&
+          index > 0 &&
+          content.blocks[index - 1].kind == BlockKind.image) {
+        adjacentImages = true;
+      }
       if (item.inlineBoxes.isNotEmpty &&
           table[item.styleId ?? 0].text.lineHeight != null &&
           chain.any((c) {
@@ -314,7 +356,12 @@ class DisplayTree {
       }
       chains.add(chain);
     }
-    final imageWrappers = _imageOnlyWrappers(source, nodes, table, hiddenElements);
+    final imageWrappers = _imageOnlyWrappers(
+      source,
+      nodes,
+      table,
+      hiddenElements,
+    );
     final imageBlocks = imageWrappers.values.toSet();
     _groupAnonymousFlow(nodes);
     final boundaries = <int, Set<int>>{};
@@ -485,8 +532,22 @@ class DisplayTree {
         );
       }
     }
+    final artwork = chapterOpeningArtwork(
+      source,
+      content,
+      hiddenBlocks,
+      table,
+      pageBreaks,
+      indexById,
+    );
+    // 合卷的篇首可能只有章节标记。贴上沿的图片需要从新页开始，
+    // 否则向上延伸时会遮住上一篇末尾。连续滚动不使用这些分页点。
+    for (final id in artwork.keys) {
+      if (indexById[id] != 0) (pageBreaks[id] ??= {}).add(0);
+    }
     return DisplayTree(
       source: source,
+      formulaElementsByBlock: formulaElementsByBlock,
       frameLabels: frameLabels,
       fullPageImageId: standaloneCover(content, hiddenBlocks),
       leadingBreaks: leadingBreaks,
@@ -501,13 +562,11 @@ class DisplayTree {
               .toSet(),
       listItems: listItems,
       portraits: portraitEntries(source, content, hiddenBlocks, table),
-      openingArtwork: chapterOpeningArtwork(
-        source,
-        content,
-        hiddenBlocks,
-        table,
-      ),
+      openingArtworkEdges: artwork,
       galleryCaptions: figureCaptions(source, content, hiddenBlocks, table),
+      galleryFirst: adjacentImages
+          ? galleryLeaders(source, content, hiddenBlocks, table)
+          : const {},
       hiddenBlocks: hiddenBlocks,
       hiddenElements: hiddenElements,
       hiddenText: hiddenText,
@@ -546,7 +605,7 @@ class DisplayTree {
         for (final n in nodes)
           if (_hasEmptySpace(n, table)) n.element.id,
       },
-    );
+    ).._shareTableBreaks(content.tables);
   }
 
   /// 目录指向隐藏锚点时，落到同章紧随其后的可见内容；章尾锚点则往前找。
@@ -661,6 +720,25 @@ class DisplayTree {
     ];
   }
 
+  /// 横排与竖排共用块内分段点，沿用原文 UTF-16 坐标。
+  List<int> textCuts(int index, int sourceOffset, int end) {
+    final cuts = <int>{
+      sourceOffset,
+      end,
+      for (final node in inlineEmpty[index] ?? const <DisplayNode>[])
+        if (node.element.anchorOffset > sourceOffset &&
+            node.element.anchorOffset < end)
+          node.element.anchorOffset,
+      for (final node in flows[index] ?? const <DisplayNode>[])
+        for (final r in node.element.ranges)
+          if (r.block == index) ...[
+            r.start.clamp(sourceOffset, end),
+            r.end.clamp(sourceOffset, end),
+          ],
+    }.toList()..sort();
+    return cuts;
+  }
+
   List<DisplayContainer> chainOf(
     int blockIndex, {
     Set<int> outOfFlow = const {},
@@ -719,99 +797,4 @@ class DisplayTree {
             ),
     ];
   }
-}
-
-bool _paintedSide(BorderSideSpec? side) =>
-    side != null &&
-    side.isVisible &&
-    (side.color?.argb ?? 0xff000000) >>> 24 != 0;
-
-bool _onlyDecoratedText(
-  ContentBlock block,
-  StyleTable table,
-  Set<int> hidden,
-  List<(int, int)>? hiddenText,
-) {
-  final ranges = <(int, int)>[];
-  for (final span in block.inlineBoxes) {
-    if (hidden.contains(span.id) || span.start == span.end) continue;
-    final box = table[span.styleId ?? 0].box;
-    final border = box.border;
-    if ((box.background?.color?.argb ?? 0) >>> 24 != 0 ||
-        box.background?.imageUrl != null ||
-        (border != null &&
-            [
-              border.top,
-              border.right,
-              border.bottom,
-              border.left,
-            ].any(_paintedSide))) {
-      ranges.add((span.start, span.end));
-    }
-  }
-  if (ranges.isEmpty) return false;
-  // 嵌套和相邻的装饰可以合成一个角标；空白和隐藏文字不打断它。
-  // 只要还有可见正文未被覆盖，整段继续使用阅读器行距。
-  if (hiddenText != null) ranges.addAll(hiddenText);
-  ranges.sort((a, b) => a.$1.compareTo(b.$1));
-  String? text;
-  bool hasText(int from, int to) =>
-      from < to &&
-      (text ??= block.runs.map((r) => r.text).join())
-          .substring(from, to)
-          .trim()
-          .isNotEmpty;
-  var end = 0;
-  for (final range in ranges) {
-    if (hasText(end, range.$1)) return false;
-    if (range.$2 > end) end = range.$2;
-  }
-  return !hasText(end, block.runLength);
-}
-
-class DisplayContainer {
-  const DisplayContainer({
-    required this.elementId,
-    required this.styleId,
-    required this.first,
-    required this.last,
-    required this.role,
-    required this.tag,
-  });
-
-  final int elementId;
-  final int styleId;
-
-  /// 这个块是不是该容器在本章的第一块／最后一块：只有首尾块计上下内边距和边框。
-  final bool first;
-  final bool last;
-  final String role;
-  final String tag;
-
-  /// 保留真实标签：blockquote 与 div 的来源角色同为 block，不能靠角色辨别缩进。
-  bool get isQuoteOrList =>
-      const {'blockquote', 'ul', 'ol', 'dl'}.contains(tag);
-}
-
-/// 原元素关系与实际显示角色分别保存；正文范围不承担容器身份。
-class DisplayNode {
-  DisplayNode({
-    required this.element,
-    required this.display,
-    this.anonymous = false,
-  });
-  final DisplayElement element;
-  final DisplaySpec display;
-  final bool anonymous;
-  DisplayNode? parent;
-  final List<DisplayNode> children = [];
-  bool get isBlock => isBlockDisplay(display);
-
-  /// 换行和媒体是行流里的事件，不是可拆分文字的容器。它们仍由同一
-  /// 显示角色提供边界，不能把换行占位字符单独量成一个“文字段”。
-  bool get isTextContainer =>
-      isBlock &&
-      element.tag != 'br' &&
-      element.role != 'image' &&
-      element.role != 'divider';
 }

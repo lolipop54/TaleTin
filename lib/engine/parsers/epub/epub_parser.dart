@@ -26,6 +26,7 @@ import '../../../domain/services/book_parser.dart';
 import '../../../domain/services/toc_entry_index.dart';
 import 'epub_archive.dart';
 import 'epub_package.dart';
+import 'epub_opening_direction.dart';
 import 'publication_style_tree.dart';
 import 'publication_section_import.dart';
 import 'epub_source_reader.dart';
@@ -68,6 +69,7 @@ class EpubParser {
     required bool Function() isCancelled,
     ParseCover? onCover,
     String? publicationDirectory,
+    Future<String>? pendingDigest,
     Map<String, String> publicationDigests = const {},
     EpubArchive? entryArchive,
     Map<String, Object> mobiIndex = const {},
@@ -75,7 +77,7 @@ class EpubParser {
   }) async {
     final revision =
         tocRevision ??
-        (request.format.isMobi ? kKindleTocRecoveryRevision : kTocRevision);
+        (request.format.isMobi ? kKindleSingleAnchorRevision : kTocRevision);
     final timing = traceImportPerf ? ImportTiming('epub_parser') : null;
     var chapterBytes = 0;
     var chapterCount = 0;
@@ -196,9 +198,11 @@ class EpubParser {
       }
 
       collectFragments(rawToc);
-      // EPUB 即使每个正文文件只有一条目录项，带锚点的标题也可能在章内。
-      // 用统计阶段已建好的 DOM 求位置，避免首开时再逐章打开文件。
-      final prepareSingleAnchors = request.format == BookFormat.epub;
+      // 单条目录也可能指向章中。沿用统计正文时已经打开的文档，
+      // 避免首次开书时再逐章解析。核验旧版 Kindle 备份仍使用旧规则。
+      final prepareSingleAnchors =
+          request.format == BookFormat.epub ||
+          (request.format.isMobi && revision >= kKindleSingleAnchorRevision);
       tocFragments.removeWhere(
         (_, fragments) =>
             (!prepareSingleAnchors && fragments.length < 2) ||
@@ -230,12 +234,24 @@ class EpubParser {
       final chapters = <Chapter>[];
       final coverPaths = <String>{};
       final coverEntries = package.coverEntries;
+      final verticalOpening = request.format == BookFormat.epub
+          ? verticalOpeningCount(archive, package) : null;
       final sources = <String, List<Object>>{};
       final spineHrefs = <String, String>{};
       final total = package.spine.length;
       var shownPercent = -1;
       var batchStart = 0;
       var preparedStatistics = <XhtmlBlocks>[];
+      // 只有新建 Kindle 直接读取索引才带 mobiIndex。备份核验和旧书不暂存正文。
+      final sectionSources =
+          mobiIndex.isNotEmpty &&
+              request.format.isMobi &&
+              request.indexedContent &&
+              !package.fixedLayout &&
+              ProcessingFeatures.rawHtml &&
+              archive.supportsBatchRead
+          ? KindleSectionSources()
+          : null;
       for (var index = 0; index < total; index++) {
         if (isCancelled()) throw const ImportFailure(ImportErrorCode.cancelled);
         final item = package.spine[index];
@@ -263,6 +279,7 @@ class EpubParser {
             final rawSources = <Uint8List>[];
             final rawHtml = ProcessingFeatures.rawHtml;
             final batchRead = rawHtml && archive.supportsBatchRead;
+            final sectionSizes = sectionSources == null ? null : <int?>[];
             var characters = 0;
             // 小批并行，避免把所有章节及 DOM 同时保留在内存里。
             // 单个较大的章节照常解析，其余每批最多 16 章／约 512 Ki 字符。
@@ -272,7 +289,9 @@ class EpubParser {
               // 批量阶段先按来源声明大小限量，真实输出仍由归档逐项核对。
               if (batchRead) {
                 paths.add(path);
-                characters += archive.find(path)!.size;
+                final size = archive.find(path)!.size;
+                sectionSizes?.add(size);
+                characters += size;
                 if (characters >= 512 * 1024) break;
                 continue;
               }
@@ -301,6 +320,8 @@ class EpubParser {
               var at = 0;
               for (final path in paths) {
                 final navigation = navigationDocuments.remove(path);
+                // 目录正文可能经过文本解码和重新编码，不能替代原条目。
+                if (navigation != null) sectionSizes?[rawSources.length] = null;
                 rawSources.add(
                   navigation == null
                       ? prepared[at++]
@@ -332,6 +353,17 @@ class EpubParser {
               tocPositions: tocPositions,
               tocHeadings: tocHeadings,
             );
+            if (sectionSources != null && sectionSizes != null) {
+              for (final (at, size) in sectionSizes.indexed) {
+                if (size == null) continue;
+                sectionSources.retain(
+                  paths[at],
+                  rawSources[at],
+                  preparedStatistics[at].textLength,
+                  size,
+                );
+              }
+            }
           }
           result = preparedStatistics[index - batchStart];
         } else {
@@ -362,6 +394,9 @@ class EpubParser {
                   coverEntries,
                   item.entryPath,
                   first: index == 0,
+                  openingVertical: openingCandidate(index, result.textLength)
+                      ? index < verticalOpening!
+                      : null,
                   title: title,
                 )
               : result.displaySourceJson,
@@ -474,7 +509,8 @@ class EpubParser {
       final metaAuthor = package.author;
       String? sourceDigest;
       if (request.indexedContent) {
-        sourceDigest = await sourceFileDigest(request.sourcePath);
+        sourceDigest =
+            await (pendingDigest ?? importFileDigest(request.sourcePath));
       }
       timing?.mark('source_sha256');
       if (styleTree != null && sourceDigest != null) {
@@ -499,11 +535,12 @@ class EpubParser {
           resolveImage,
           tocPositions,
           tocHeadings,
+          includeSingle: prepareSingleAnchors,
           isCancelled: isCancelled,
         );
       }
       if (sourceDigest != null && !package.fixedLayout) {
-        preparePublicationReadingSections(
+        await preparePublicationReadingSections(
           archive,
           workDir,
           sourceDigest,
@@ -516,6 +553,7 @@ class EpubParser {
           resolveCssText,
           resolveImage,
           isCancelled,
+          sectionSources: sectionSources,
         );
         timing?.mark('epub_reading_sections');
       }
@@ -533,6 +571,9 @@ class EpubParser {
         coverHeight: cover?.height,
         warnings: warnings.toList(),
         tocRevision: revision,
+        expandedPageBreakSplits:
+            publicationDirectory != null &&
+            !request.preserveLegacyChapterBoundaries,
         locationMatches: matches.finish(),
         sourceIndex: request.indexedContent
             ? SourceContentIndex(
@@ -543,6 +584,7 @@ class EpubParser {
                   await File(request.sourcePath).stat(),
                 ),
                 chapters: sources,
+                verticalOpeningCount: verticalOpening,
                 coverEntries: request.format.code == 'epub'
                     ? coverEntries
                     : null,

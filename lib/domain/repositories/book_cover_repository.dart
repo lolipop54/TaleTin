@@ -16,14 +16,19 @@ abstract class BookCoverRepository {
   Future<Map<BookFormat, BookCoverChoice>> loadGlobal();
   Future<void> saveGlobal(
     BookFormat format, {
+    bool hideText = false,
     BookCoverPreset? preset,
     Uint8List? image,
     String? existingImage,
   });
 
+  /// 只改文字，保留每本书各自的封面来源。
+  Future<void> setTextHidden(Iterable<String> ids, bool hidden);
+
   /// 不传预设或图片时恢复默认；整批准备成功后才发布新选择。
   Future<void> save(
     Iterable<String> ids, {
+    bool hideText = false,
     BookCoverPreset? preset,
     Uint8List? image,
     String? existingImage,

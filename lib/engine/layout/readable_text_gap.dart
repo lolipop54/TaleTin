@@ -45,21 +45,12 @@ extension BlockFlowSpacing on BlockMeasurer {
           : math.max(options.paragraphGap, margin.extent);
     }
     final tree = displayTree;
-    if (tree != null && tree.compactLists.isNotEmpty) {
-      int? compact(String blockId) {
-        final index = tree.blockIndexById[blockId];
-        return index == null
-            ? null
-            : tree.chains[index]
-                  .where((c) => tree.compactLists.contains(c.elementId))
-                  .lastOrNull
-                  ?.elementId;
-      }
-
-      final list = compact(previous.blockId);
-      if (list != null && list == compact(current.blockId)) {
-        return margin.extent;
-      }
+    if (tree != null &&
+        tree.sameCompactList(
+          tree.blockIndexById[previous.blockId],
+          tree.blockIndexById[current.blockId],
+        )) {
+      return margin.extent;
     }
     final base =
         options.gapBefore(previous.kind, current.kind) ?? options.paragraphGap;

@@ -31,8 +31,12 @@ class _ReaderContentViewportState extends State<ReaderContentViewport> {
   @override
   void initState() {
     super.initState();
-    _editing = _hasEditableFocus;
+    // 首次布局没有可沿用的旧尺寸。等这一帧的焦点交接完成再查询，
+    // 避免 Windows 重开图片书时，旧滚动区域已离开组件树却仍持有焦点。
     FocusManager.instance.addListener(_focusChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusChanged();
+    });
   }
 
   @override
@@ -42,10 +46,12 @@ class _ReaderContentViewportState extends State<ReaderContentViewport> {
     super.dispose();
   }
 
-  bool get _hasEditableFocus =>
-      FocusManager.instance.primaryFocus?.context
-          ?.findAncestorWidgetOfExactType<EditableText>() !=
-      null;
+  bool get _hasEditableFocus {
+    final focus = FocusManager.instance.primaryFocus?.context;
+    return focus != null &&
+        focus.mounted &&
+        focus.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
 
   void _focusChanged() {
     final editing = _hasEditableFocus;

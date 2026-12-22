@@ -288,8 +288,9 @@ abstract final class LegacyStyleAdapter {
 
   static String? _restoreAlign(TextAlignSpec? align) => switch (align) {
     TextAlignSpec.center => 'center',
-    TextAlignSpec.right => 'right',
-    TextAlignSpec.left => 'left',
+    // 横排旧接口仍给出原来的物理位置，竖排直接读取计算样式中的起止端。
+    TextAlignSpec.right || TextAlignSpec.end => 'right',
+    TextAlignSpec.left || TextAlignSpec.start => 'left',
     _ => null,
   };
 

@@ -24,13 +24,17 @@ extension ReaderScanCommit on ReaderSessionNotifier {
     required ChapterLayout next,
     required int nextPage,
     required ChapterContent content,
+    bool saveOnPresentation = false,
+    ImageSide? imageSide,
   }) async {
     final session = _scanSession;
     if (!current.samePageAs(session.layout, currentPage) ||
         session.pageIndex != currentPage) {
       throw StateError('扫描期间阅读位置已改变');
     }
-    final chapter = session.chapters.indexWhere((c) => c.id == next.chapterId);
+    final chapter = session.chapter.id == next.chapterId
+        ? session.chapterIndex
+        : session.chapters.indexWhere((c) => c.id == next.chapterId);
     _clearRestoredPosition();
     if (chapter != session.chapterIndex) {
       _invalidateLayoutRequests();
@@ -42,9 +46,16 @@ extension ReaderScanCommit on ReaderSessionNotifier {
         content: content,
         layout: next,
         pageIndex: nextPage,
+        spreadTarget: imageSide == null
+            ? null
+            : next
+                  .beginLocatorOf(next.page(nextPage))
+                  .copyWith(imageSide: imageSide),
       ),
     );
-    await persist();
+    // 竖排连滚在新纸面画完后由 confirmSimplifiedPage 保存。此刻 persist
+    // 只能写入上一张已确认的纸面，等待这次重复写入会卡住手指下的内容。
+    if (!saveOnPresentation || _visualPresenters.isEmpty) await persist();
     if (chapter != session.chapterIndex && _options != null) {
       _prefetchNext(chapter, _options!);
     }

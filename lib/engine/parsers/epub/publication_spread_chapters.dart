@@ -3,7 +3,7 @@ import '../../../domain/models/display_source_index.dart';
 import '../../../domain/services/toc_entry_index.dart';
 import '../../normalization/locator_mapper.dart' show blockTextOf;
 import '../../styles/chapter_styler.dart';
-import '../../styles/style_box_value.dart' show PositionSpec;
+import '../../styles/style_box_value.dart' show FloatSpec, PositionSpec;
 import '../../styles/style_table.dart';
 import '../../styles/style_value.dart' show Length, LengthContext;
 
@@ -45,15 +45,46 @@ Map<String, List<TocTitleRef>> publicationSpreadTitles(Object? toc) =>
 List<String> declaredPublicationSpreadStarts(ChapterContent body) {
   final source = body.displaySourceJson;
   if (source?['coverPage'] == true) return const [];
-  final starts = _declaredStartIndices(source).toList()..sort();
+  final starts = publicationStartIndices(source).toList()..sort();
   return [for (final index in starts) body.blocks[index].id];
 }
 
-Set<int> _declaredStartIndices(Map<String, Object?>? source) => {
+/// 原书标记和目录核实过的篇首。单页、双页、滚动共用这些原文位置。
+Set<int> publicationStartIndices(Map<String, Object?>? source) => {
   for (final row in source?['spreadChapters'] as List? ?? const [])
     row.first as int,
   ...((source?['tocSpreadStarts'] as List?)?.cast<int>() ?? const []),
 };
+
+/// 目录配页和实际排版只把独立横图作为贴边题图。返回 0 表示不贴边，
+/// null 表示未声明，文件开头仍可沿用重复题图的判断。
+int? publicationImageBleed(
+  ContentBlock block,
+  List<DisplayElement> chain,
+  int image,
+  StyleTable styles,
+) {
+  if ((block.resourceWidth ?? 0) <= (block.resourceHeight ?? 0) ||
+      (block.resourceHeight ?? 0) == 0) {
+    return 0;
+  }
+  int? edges;
+  for (final e in chain) {
+    final style = styles[e.styleId ?? 0];
+    final flow = style.block;
+    if (e.table != null ||
+        flow.position == PositionSpec.absolute ||
+        flow.position == PositionSpec.fixed ||
+        (flow.float != null && flow.float != FloatSpec.none)) {
+      return 0;
+    }
+    // 只读取单图容器和图片自己的声明，内层的 none 也能覆盖外层。
+    if (e.firstBlock == image && e.lastBlock == image) {
+      edges = style.size.bleed ?? edges;
+    }
+  }
+  return edges == null ? null : edges & 7;
+}
 
 typedef _ArtworkHeading = ({ContentBlock image, ContentBlock heading});
 final _openingPairs = Expando<Map<String, _ArtworkHeading>>();
@@ -70,7 +101,7 @@ Map<String, _ArtworkHeading> _indexArtworkHeadings(ChapterContent body) {
   final blocks = body.blocks;
   final pairs = <String, _ArtworkHeading>{};
   if (source == null || source['coverPage'] == true) return pairs;
-  final starts = _declaredStartIndices(source);
+  final starts = publicationStartIndices(source);
   final declaredEnds = {
     for (final range in source['spreadChapters'] as List? ?? const [])
       range.first as int: range.last as int,
@@ -128,7 +159,7 @@ ChapterContent withPublicationSpreadChapters(
       : ranges;
   final saved = (source?['tocSpreadStarts'] as List?)?.cast<int>();
   if (saved != null &&
-      source?['openingImagesRevision'] == 3 &&
+      source?['openingImagesRevision'] == 4 &&
       identical(explicit, ranges)) {
     return content;
   }
@@ -154,7 +185,7 @@ ChapterContent withPublicationSpreadChapters(
       ...?source,
       if (!identical(explicit, ranges)) 'spreadChapters': explicit,
       'tocSpreadStarts': starts,
-      'openingImagesRevision': 3,
+      'openingImagesRevision': 4,
     },
   );
 }
@@ -170,7 +201,7 @@ List<int> _includeOpeningImages(
   final json = content.displaySourceJson;
   late final source = DisplaySourceIndex.fromJson(json);
   late final styles = ChapterStyler.layoutTableOf(content);
-  late final breaks = _artworkPageBreaks(source, styles);
+  late final breaks = publicationPageBreaks(source, styles);
   bool blank(int i) => _blankBeforeHeading(blocks[i]);
 
   List<int>? result;
@@ -236,17 +267,31 @@ List<int> _includeOpeningImages(
     if (usesCover && !startsDocument) continue;
     final known = sharedOpening || startsDocument;
     if (known && start != image) (result ??= starts.toList())[position] = image;
-    if (separated || starts.length == 1 || usesCover) continue;
+    if (separated || usesCover) continue;
 
     final shape = _siblingArtworkShape(imageChain, titleChain, image, title);
     if (shape == null) continue;
+    // 图前另起一页、明确贴纸边且紧接已核实的章题。每篇即使换图、换样式，
+    // 双页配对和目录跳转也应从图开始，不能把题图单独留给上一篇。
+    final freshPage = breaks.contains(image);
+    if (!known && freshPage) {
+      final edges = publicationImageBleed(
+        blocks[image],
+        imageChain,
+        image,
+        styles,
+      );
+      if (edges != null && edges != 0) {
+        (result ??= starts.toList())[position] = image;
+      }
+    }
+    if (starts.length == 1) continue;
     titleImages.add(image);
     final path = blocks[image].resourcePath!;
     if (known) {
       (knownArt[shape] ??= {}).add(path);
       continue;
     }
-    final freshPage = breaks.contains(image);
     final joinsTitle =
         imageChain.any((e) {
           if (e.firstBlock != image || e.lastBlock != image) return false;
@@ -299,7 +344,8 @@ bool _forcedPageBreak(String? value) => value == 'page' || value == 'always';
 bool _avoidPageBreak(String? value) =>
     value == 'avoid' || value == 'avoid-page';
 
-Set<int> _artworkPageBreaks(DisplaySourceIndex? source, StyleTable styles) {
+/// 章首插图与正文分段共用已解析的原书换页位置。数字表示新页第一个正文块的下标。
+Set<int> publicationPageBreaks(DisplaySourceIndex? source, StyleTable styles) {
   final breaks = <int>{};
   for (final e in source?.elements ?? const <DisplayElement>[]) {
     final flow = styles[e.styleId ?? 0].block;

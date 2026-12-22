@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../domain/models/backup_manifest.dart';
+import '../../domain/models/book_group.dart';
+import '../repositories/private_password.dart';
 import '../../domain/models/book_cover_choice.dart';
 import '../database/app_database.dart';
 import '../repositories/book_cover_repository.dart';
@@ -114,6 +116,11 @@ Future<int> validateBackupDatabase(
     }
     var count = 0;
     final books = await db.select(db.books).get();
+    final credential = await PrivatePassword(db, '${root.path}/library').read();
+    if (manifest.storageVersion < 3 &&
+        (credential != null || books.any((b) => b.groupId == privateGroupId))) {
+      throw const FormatException('备份缺少隐私分组格式标记');
+    }
     final covers = await DriftBookCoverRepository.load(
       db,
       books.map((b) => b.id),

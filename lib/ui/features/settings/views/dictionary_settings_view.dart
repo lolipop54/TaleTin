@@ -97,7 +97,8 @@ class _DictionarySettingsState extends ConsumerState<DictionarySettingsView> {
     if (action == 'delete') {
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
+        builder: (ctx) => GtDialog(
+          kind: GtDialogKind.delete,
           title: const Text('删除词典？'),
           content: Text('删除「${source.name}」的导入副本。'),
           actions: [
@@ -118,7 +119,8 @@ class _DictionarySettingsState extends ConsumerState<DictionarySettingsView> {
     var name = source.name;
     final value = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => GtDialog(
+        kind: GtDialogKind.edit,
         title: const Text('重命名词典'),
         content: TextFormField(
           initialValue: name,
@@ -130,6 +132,7 @@ class _DictionarySettingsState extends ConsumerState<DictionarySettingsView> {
           GtDialogAction(label: '取消', onPressed: () => Navigator.pop(ctx)),
           GtDialogAction(
             label: '保存',
+            role: GtDialogActionRole.primary,
             onPressed: () => Navigator.pop(ctx, name),
           ),
         ],
@@ -198,18 +201,21 @@ class _DictionarySettingsState extends ConsumerState<DictionarySettingsView> {
                               tooltip: '管理词典',
                               enabled: !busy,
                               onSelected: (action) => _manage(source, action),
-                              itemBuilder: (_) => const [
-                                PopupMenuItem(
+                              itemBuilder: (_) => [
+                                const PopupMenuItem(
                                   value: 'rename',
                                   child: Text('重命名'),
                                 ),
-                                PopupMenuItem(
+                                const PopupMenuItem(
                                   value: 'resources',
                                   child: Text('添加配套资源'),
                                 ),
                                 PopupMenuItem(
                                   value: 'delete',
-                                  child: Text('删除'),
+                                  child: Text(
+                                    '删除',
+                                    style: TextStyle(color: context.gtColors.danger),
+                                  ),
                                 ),
                               ],
                             ),

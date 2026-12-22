@@ -91,7 +91,7 @@ class LocalFileList extends StatelessWidget {
                                 ),
                                 decoration: BoxDecoration(
                                   color: entry.extension == 'pdf'
-                                      ? GtPalette.danger
+                                      ? colors.danger
                                       : entry.extension == 'epub'
                                       ? colors.success
                                       : colors.actionPrimary,

@@ -33,6 +33,10 @@ class DriftReadingControlsRepository implements ReadingControlsRepository {
         _ when value['imageViewing'] == false => ImageViewingGesture.longPress,
         _ => ImageViewingGesture.tap,
       },
+      // 旧数据里的手势同时用于普通书，不能据此推断用户给漫画单独选过轻点。
+      archiveImageViewingGesture: value['archiveImageViewingGesture'] == 'tap'
+          ? ImageViewingGesture.tap
+          : ImageViewingGesture.longPress,
       pdfFixedViewMode:
           (value['pdfFixedViewMode'] ?? value['pdfFixedViewMenu']) == true,
       pageTurnDurationMs: PageTurnTiming.read(value['pageTurnDurationMs']),
@@ -62,6 +66,7 @@ class DriftReadingControlsRepository implements ReadingControlsRepository {
         'statusBar': value.statusBar,
         'navigationBar': value.navigationBar,
         'imageViewingGesture': value.imageViewingGesture.name,
+        'archiveImageViewingGesture': value.archiveImageViewingGesture.name,
         'pdfFixedViewMode': value.pdfFixedViewMode,
         'pageTurnDurationMs': value.pageTurnDurationMs,
         'leftTapNextPage': value.leftTapNextPage,

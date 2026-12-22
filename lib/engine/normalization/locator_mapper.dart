@@ -30,13 +30,9 @@ String blockTextOf(ContentBlock block) {
 int snapToGrapheme(String text, int offset) {
   if (offset <= 0) return 0;
   if (offset >= text.length) return text.length;
-  var index = 0;
-  for (final cluster in text.characters) {
-    final next = index + cluster.length;
-    if (next > offset) return index;
-    index = next;
-  }
-  return text.length;
+  // 翻页时会反复确认同一个页首。只让字符库扩展目标处的范围，避免每帧
+  // 从长段开头逐字累加。落在组合字符中间时，范围左端仍是该字符的起点。
+  return CharacterRange.at(text, offset).stringBeforeLength;
 }
 
 /// 生成/解析 Locator 的工具。

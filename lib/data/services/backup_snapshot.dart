@@ -2,8 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
 
 import '../../domain/models/backup_manifest.dart';
+import '../../domain/models/book_group.dart';
+import '../repositories/private_password.dart';
 import '../../domain/models/backup_operation.dart';
 import '../../domain/services/library_file_gate.dart';
 import '../database/app_database.dart';
@@ -16,6 +19,25 @@ class BackupSnapshot {
   const BackupSnapshot(this.directory, this.manifest);
   final Directory directory;
   final BackupManifest manifest;
+
+  /// 自动快照可能来自另一书库。只读检查原快照，不回写失败次数或更改文件摘要。
+  Map<String, dynamic>? savedPassword() {
+    final database = sqlite3.open(
+      p.join(directory.path, 'database', 'reader.sqlite'),
+      mode: OpenMode.readOnly,
+    );
+    try {
+      final row = database.select(
+        "SELECT value_json FROM preferences WHERE scope='global' AND scope_id='global' AND key=?",
+        [privatePasswordKey],
+      );
+      if (row.isEmpty) return null;
+      return jsonDecode(row.first['value_json'] as String)
+          as Map<String, dynamic>;
+    } finally {
+      database.close();
+    }
+  }
 }
 
 /// 只复制持久数据；调用方先结算听书、位置与统计，再进入这个快照时点。
@@ -170,6 +192,20 @@ class BackupSnapshotService {
             "UPDATE books SET status = 'contentMissing' WHERE id = ?",
             [id],
           );
+        }
+        // 以真正在快照里的归属为准，旧版只认识格式 1、2，不能把这些书当普通书导入。
+        final privateBooks =
+            await (snapshotDb.select(snapshotDb.books)
+                  ..where((b) => b.groupId.equals(privateGroupId))
+                  ..limit(1))
+                .getSingleOrNull();
+        final password =
+            await (snapshotDb.select(snapshotDb.preferences)
+                  ..where((p) => p.key.equals(privatePasswordKey))
+                  ..limit(1))
+                .getSingleOrNull();
+        if (privateBooks != null || password != null) {
+          storageVersion = BackupManifest.formatVersion;
         }
         bookCount =
             (await snapshotDb

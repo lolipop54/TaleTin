@@ -5,8 +5,11 @@
          SecurityException、WebView 建不起来，表现就是「原书排版一直转圈」。
          debug/profile 的 manifest 自带这条（Flutter 模板为热重载加的），release 没有，
          所以这个坑只在正式包里出现：2026-09-24 用户在真机（正式包）上实测定位。
-         声明权限不等于会联网：正文与资源都从本地读，外部资源仍然不加载（设计文档 2.4）。 -->
+         检查更新使用网络访问 GitHub，书籍正文与资源仍然只从本地读取。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" android:maxSdkVersion="28"/>
 
     <!-- 离线听书的前台媒体服务（docs/离线听书实现计划.md 第 9 节）。
          WAKE_LOCK：播放期间持锁，锁屏后还能继续合成下一句；
@@ -27,6 +30,14 @@
         android:label="TaleTin"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <provider
+            android:name=".UpdateFileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_packages" />
+        </provider>
         <!-- 按当前性能优化要求使用 Impeller；单行绘制一致性检查继续保留。 -->
         <meta-data
             android:name="io.flutter.embedding.android.EnableImpeller"
@@ -61,6 +72,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/vnd.comicbook+zip" />
+                <data android:mimeType="application/x-cbz" />
+                <data android:mimeType="application/zip" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="application/x-mobipocket-ebook" />
                 <data android:mimeType="application/vnd.amazon.ebook" />

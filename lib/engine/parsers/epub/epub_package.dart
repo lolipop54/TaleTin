@@ -60,6 +60,8 @@ class EpubPackage {
     this.coverItem,
     this.guideCoverPath,
     this.fixedLayout = false,
+    this.spineRtl = false,
+    this.primaryVertical = false,
   });
 
   final String version;
@@ -92,6 +94,8 @@ class EpubPackage {
   ///
   /// 这类书不做重排，只按「一页一个图片」顺排显示，因此导入时给一句说明。
   final bool fixedLayout;
+  final bool spineRtl;
+  final bool primaryVertical;
 
   /// 解析 `META-INF/container.xml` 得到 OPF 路径。
   static String readOpfPath(EpubArchive archive) {
@@ -135,6 +139,7 @@ class EpubPackage {
     String? metaCoverId;
     String? guideCoverHref;
     var fixedLayout = false;
+    var spineRtl = false, primaryVertical = false;
     final uniqueIdentifier = _uniqueIdentifier(root);
 
     for (final element in root.descendantElements) {
@@ -161,7 +166,13 @@ class EpubPackage {
           spineLinear[idref] = element.getAttribute('linear') != 'no';
         case 'spine':
           tocId = element.getAttribute('toc');
+          spineRtl =
+              element.getAttribute('page-progression-direction') == 'rtl';
         case 'meta':
+          if (element.getAttribute('name') == 'primary-writing-mode') {
+            final mode = element.getAttribute('content')?.trim().toLowerCase();
+            primaryVertical = mode == 'vertical-rl' || mode == 'vertical-lr';
+          }
           if (element.getAttribute('name') == 'cover') {
             metaCoverId = element.getAttribute('content');
           }
@@ -209,6 +220,8 @@ class EpubPackage {
           ? null
           : resolveEntryPath(opfPath, guideCoverHref.split('#').first),
       fixedLayout: fixedLayout,
+      spineRtl: spineRtl,
+      primaryVertical: primaryVertical,
     );
   }
 

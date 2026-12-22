@@ -17,6 +17,18 @@ pub fn evaluate(metadata: &Value) -> Value {
     let mut computed: HashMap<usize, Computed> = HashMap::new();
     let mut variables: HashMap<usize, HashMap<String, String>> = HashMap::new();
     let mut result = serde_json::Map::new();
+    // 分段阅读只在大章合并重复记录。小章直接返回，避免为少量样式建立索引。
+    // 只数有样式的元素，不将文本和注释也算进去。
+    const LARGE_SECTION: usize = 1024;
+    let compact = metadata["compactSectionStyles"] == true
+        && dom
+            .nodes
+            .borrow()
+            .iter()
+            .filter(|node| node.name.is_some())
+            .nth(LARGE_SECTION - 1)
+            .is_some();
+    let mut table = compact.then(crate::style_table::StyleTable::new);
     if !engine.font_faces().is_empty() {
         result.insert("fontFaces".into(), json!(engine.font_faces()));
     }
@@ -35,11 +47,18 @@ pub fn evaluate(metadata: &Value) -> Value {
             );
             let mut record = style.to_json();
             record["fontSizeDeclared"] = json!(style.font_size_declared);
+            // 显式设为继承字号与完全未声明的标题可能显示不同，须在登记之前写入。
+            if let Some(table) = &mut table {
+                record = json!(table.intern(record));
+            }
             result.insert(node.id.to_string(), record);
             computed.insert(node.id, style);
             variables.insert(node.id, vars);
         }
         stack.extend(node.children.borrow().iter().rev().cloned());
+    }
+    if let Some(table) = table {
+        result.insert("sectionStyles".into(), table.to_json());
     }
     Value::Object(result)
 }

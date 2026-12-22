@@ -45,6 +45,43 @@ extension ReaderSpreadOrder on ReaderSessionNotifier {
   }
 }
 
+/// 第一批可能只排好奇数页。必须等另一页排好或确认到了章尾，再缓存这组双页。
+Future<SpreadPages> verticalSpreadAround(SpreadPageRef target) async {
+  var layout = target.layout;
+  final section = layout.spreadSectionAt(target.pageIndex);
+  final start = section == null ? 0 : await layout.sectionStartPage(section);
+  final first = target.pageIndex - (target.pageIndex - start) % 2;
+  if (!layout.isComplete && layout.page(first + 1) == null) {
+    layout = await layout.ensurePage(first + 1, lookAhead: 0);
+  }
+  return (
+    left: (layout: layout, pageIndex: first),
+    right:
+        layout.page(first + 1) == null ||
+            layout.spreadSectionAt(first + 1) != section
+        ? null
+        : (layout: layout, pageIndex: first + 1),
+  );
+}
+
+bool verticalPictureLeaf(ChapterLayout layout) {
+  if (layout.firstPage != 0 ||
+      layout.pageCount != 1 ||
+      !layout.rightToLeft ||
+      layout.hasLaterWindow) {
+    return false;
+  }
+  // 固定漫画页的图片位置由块按整张纸计算，没有普通插图的 imagePlacement。
+  if (layout.content.isFixedImagePage) return true;
+  final fragments = layout.page(0)!.fragments;
+  return fragments.length == 1 &&
+      fragments.first.imagePlacement != null &&
+      layout.content.blocks
+              .where((b) => !b.isContentless || b.resourcePath != null)
+              .length ==
+          1;
+}
+
 class _SpreadOrder {
   _SpreadOrder(this.reader, ReaderSession session, this.options)
     : book = session.book,
@@ -90,6 +127,7 @@ class _SpreadOrder {
   final _indexedStarts = <int, List<SpreadChapterStart>?>{};
   final _lastChapterStarts = <int, String?>{};
   final _sizes = <int, int>{};
+  final _pictureSlots = <int, int>{};
   Future<Map<int, int>>? _pdfRuns;
   Future<Map<int, int>> _scanRuns() async {
     final pages = await repository.pdfScanPages(reader.bookId, chapters);
@@ -100,6 +138,7 @@ class _SpreadOrder {
     }
     return runs;
   }
+
   final _after = <int, int>{};
   final _shown = <SpreadPages>[];
   late final LayoutCheckpointStore? store;
@@ -214,7 +253,7 @@ class _SpreadOrder {
       reader._nextChapterLayout,
       reader._previousChapterLayout,
     ]) {
-      final ready = reader._matchingChapterLayout(cached, live, index, options);
+      final ready = _matchingChapterLayout(cached, live, index, options);
       if (ready != null &&
           (end
               ? ready.isComplete && !ready.hasLaterWindow
@@ -419,7 +458,10 @@ class _SpreadOrder {
       final layout = await _file(i);
       final release = layout.task?.retainForDisplay();
       try {
-        if (layout.spreadStarts.isNotEmpty) return _sizes[root] = 2;
+        // 一个竖排文件即使只有一页，也不参与前后横排文件的拼页。
+        if (layout.spreadStarts.isNotEmpty || layout.rightToLeft) {
+          return _sizes[root] = 2;
+        }
         if (layout.pages.isEmpty) continue;
         if (++count == 2) return _sizes[root] = 2;
         final next = await layout.adjacentPage(
@@ -485,8 +527,54 @@ class _SpreadOrder {
     return slot;
   }
 
+  // 扫描书常把每张纸写成一个独立 XHTML。只为连续的整页图片配对，
+  // 遇到文字、空白以外的混合章或横排章就重新起算。目录直跳和回翻共用顺序。
+  Future<SpreadPages> _pictureSpread(SpreadPageRef target, int version) async {
+    final i = byId[target.layout.chapterId]!;
+    var first = i;
+    while (first > 0 && !_pictureSlots.containsKey(first)) {
+      // 目录跳转只需确认此前连续单图章的奇偶性。直接读章节结构，
+      // 不为每一张旧图加载字体、排版或解码图片。
+      final candidate = chapters[first - 1];
+      if (candidate.textLength > 1 && target.layout.content.textLength == 1) {
+        break;
+      }
+      final previous = await repository.chapter(reader.bookId, candidate);
+      _checkRequest(version);
+      if (previous.blocks.length != 1 ||
+          previous.blocks.single.kind != BlockKind.image ||
+          previous.blocks.single.resourcePath == null) {
+        break;
+      }
+      first--;
+    }
+    final start = _pictureSlots[first] ?? 0;
+    for (var j = first; j <= i; j++) {
+      _pictureSlots[j] = start + j - first;
+    }
+    final forward = _pictureSlots[i]!.isEven;
+    final other = await reader.adjacentSpreadPage(target, forward);
+    _checkRequest(version);
+    if (other != null &&
+        verticalPictureLeaf(other.layout) &&
+        byId[other.layout.chapterId] == i + (forward ? 1 : -1)) {
+      if (forward) _pictureSlots[i + 1] = _pictureSlots[i]! + 1;
+      return forward
+          ? (left: target, right: other)
+          : (left: other, right: target);
+    }
+    return (left: target, right: null);
+  }
+
   Future<SpreadPages> around(SpreadPageRef target) async {
     final version = reader._tokenVersion;
+    // 竖排章独立起配，最后只剩一页时左侧补白。相邻横排章从自己的左页起读。
+    if (target.layout.rightToLeft && !target.layout.readsBySection) {
+      if (verticalPictureLeaf(target.layout)) {
+        return _pictureSpread(target, version);
+      }
+      return verticalSpreadAround(target);
+    }
     final file = byId[target.layout.chapterId]!;
     _lastChapterStarts[file] = target.layout.lastDeclaredSpreadStart;
     final preparedEnds = <int, ChapterLayout>{};
@@ -534,7 +622,8 @@ class _SpreadOrder {
       final release = right.layout.task?.retainForDisplay();
       try {
         final rightRoot = roots[byId[right.layout.chapterId]!];
-        if (await _sizeClass(rightRoot, version) == 1) {
+        if (!right.layout.rightToLeft &&
+            await _sizeClass(rightRoot, version) == 1) {
           return (left: target, right: right);
         }
       } finally {
@@ -544,3 +633,19 @@ class _SpreadOrder {
     return (left: target, right: null);
   }
 }
+
+/// 预取和动画准备的排版只能交给同一本书、同一目标章及同一版式。
+ChapterLayout? _matchingChapterLayout(
+  ChapterLayout? layout,
+  ReaderSession session,
+  int index,
+  LayoutOptions options,
+) =>
+    layout != null &&
+        layout.task?.isDisposed != true &&
+        layout.bookId == session.book.id &&
+        layout.contentVersion == session.book.contentVersion &&
+        layout.chapterId == session.chapters[index].id &&
+        layout.options.layoutSignature == options.layoutSignature
+    ? layout
+    : null;

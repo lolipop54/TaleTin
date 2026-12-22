@@ -38,6 +38,8 @@ import '../widgets/bookshelf_widgets.dart';
 import '../widgets/shelf_action_button.dart';
 import '../widgets/shelf_header.dart';
 import '../widgets/shelf_scroll_area.dart';
+import '../widgets/shelf_startup.dart';
+import '../widgets/shelf_nearby.dart';
 import '../widgets/windows_shelf_drop_area.dart';
 import '../../import/widgets/shelf_import_tile.dart';
 import '../../import/view_models/import_view_model.dart';
@@ -54,9 +56,31 @@ class BookshelfView extends ConsumerStatefulWidget {
   ConsumerState<BookshelfView> createState() => _BookshelfViewState();
 }
 
-class _BookshelfViewState extends ConsumerState<BookshelfView> {
+class _BookshelfViewState extends ConsumerState<BookshelfView>
+    with SingleTickerProviderStateMixin {
   bool _closingSelection = false;
   bool _choosingFiles = false;
+  ShelfStartup? _startup;
+
+  @override
+  void initState() {
+    super.initState();
+    // 只有应用尚未发出首帧时挂载的书架才有资格播放。普通路由重建、
+    // 恢复备份重建主页或从阅读页回来，都不能重新取得这次机会。
+    if (!WidgetsBinding.instance.sendFramesToEngine &&
+        context.getInheritedWidgetOfExactType<MainPagesReady>() != null) {
+      _startup = ShelfStartup(
+        this,
+        windows: defaultTargetPlatform == TargetPlatform.windows,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _startup?.dispose();
+    super.dispose();
+  }
 
   Future<void> _openImport() async {
     if (defaultTargetPlatform != TargetPlatform.windows) {
@@ -125,6 +149,31 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
     final groups = ref.watch(bookGroupsProvider);
     // 排序和布局一起等：偏好没读好之前不显示书架，避免先闪默认网格。
     final preferences = ref.watch(shelfPreferencesProvider);
+    final startup = _startup;
+    if (startup != null && !startup.finished) {
+      final pages = context
+          .dependOnInheritedWidgetOfExactType<MainPagesReady>()!;
+      if (!pages.isCurrent ||
+          !pages.shelfActive ||
+          !(ModalRoute.isCurrentOf(context) ?? true) ||
+          MediaQuery.disableAnimationsOf(context) ||
+          shelf.filter != ShelfFilter.all ||
+          shelf.groupId != null ||
+          shelf.query.isNotEmpty ||
+          shelf.selectionMode ||
+          preferences.hasError ||
+          groups.hasError ||
+          visible.hasError ||
+          (visible.hasValue && visible.requireValue.isEmpty)) {
+        startup.finish();
+      } else if (pages.ready &&
+          preferences.hasValue &&
+          groups.hasValue &&
+          visible.hasValue &&
+          !visible.isLoading) {
+        startup.start();
+      }
+    }
     if (!preferences.hasValue) {
       return Scaffold(
         body: preferences.hasError
@@ -160,51 +209,58 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
     // 普通标题和多选工具栏共用行高；多选工具栏仍需 48dp 内容区，
     // 顶部三个普通按钮缩至 36dp，进入多选也不推移搜索框。
     final scaler = MediaQuery.textScalerOf(context);
-    final headerHeight =
-        GtSpacing.s4 +
-        math.max(
-          48.0,
-          math.max(
-            scaler.scale(24) * 1.25,
-            scaler.scale(15) * 1.5 + GtSpacing.s2 * 2,
-          ),
-        );
+    final headerHeight = math.max(
+      GtSpacing.s5 +
+          scaler.scale(GtSize.mainPageTitle) * GtSize.mainTitleLineHeight,
+      GtSpacing.s4 + math.max(48.0, scaler.scale(15) * 1.5 + GtSpacing.s2 * 2),
+    );
     final body = SafeArea(
       bottom: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ShelfHeader(
+            key: ValueKey(shelf.isPrivate),
             height: headerHeight,
             onImport: _openImport,
             selectionHeader: shelf.selectionMode
                 ? _buildSelectionHeader(shelf, colors)
                 : null,
           ),
-          const SizedBox(height: GtSpacing.s2),
+          const SizedBox(height: 10),
           const ShelfFilterBar(),
           Expanded(
             child: FrameFade(
+              privateScope: shelf.isPrivate,
+              background: colors.canvas,
+              ready: !visible.isLoading,
+              waitForImages: true,
               revision: (
                 shelf.filter,
                 shelf.groupId,
                 shelf.sort,
                 shelf.gridView,
               ),
-              child: visible.hasValue
-                  ? _buildBody(
-                      ref,
-                      visible.requireValue,
-                      hasBooks: library.value?.isNotEmpty ?? false,
-                      query: shelf.query.trim(),
-                    )
-                  : visible.hasError
-                  ? GtErrorView(
-                      title: '书架读取失败',
-                      message: '${visible.error}',
-                      onRetry: () => ref.invalidate(libraryBooksProvider),
-                    )
-                  : const GtLoadingView(label: '正在整理书架…'),
+              child: ColoredBox(
+                key: ValueKey(shelf.isPrivate),
+                color: colors.canvas,
+                child: visible.hasValue
+                    ? _buildBody(
+                        ref,
+                        shelf.displayed(visible.requireValue),
+                        hasBooks:
+                            shelf.isPrivate ||
+                            (library.value?.any(shelf.permits) ?? false),
+                        query: shelf.query.trim(),
+                      )
+                    : visible.hasError
+                    ? GtErrorView(
+                        title: '书架读取失败',
+                        message: '${visible.error}',
+                        onRetry: () => ref.invalidate(libraryBooksProvider),
+                      )
+                    : const GtLoadingView(label: '正在整理书架…'),
+              ),
             ),
           ),
         ],
@@ -289,7 +345,9 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
     required bool hasBooks,
     required String query,
   }) {
-    if (books.isNotEmpty || ref.watch(shelfImportItemsProvider).isNotEmpty) {
+    if (books.isNotEmpty ||
+        (!ref.watch(bookshelfProvider).isPrivate &&
+            ref.watch(shelfImportItemsProvider).isNotEmpty)) {
       return _buildGrid(ref, books);
     }
     // 书架本身为空与「搜索无结果」是两种不同状态
@@ -311,10 +369,13 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
 
   /// 自适应网格：按封面最小宽度计算能放几列，再按窗口形状限制列数。
   Widget _buildGrid(WidgetRef ref, List<Book> books) {
-    final imports = ref.watch(shelfImportItemsProvider);
+    final shelf = ref.watch(bookshelfProvider);
+    final imports = shelf.isPrivate
+        ? const <String, ImportItem>{}
+        : ref.watch(shelfImportItemsProvider);
     final ready = {
       for (final book in ref.watch(libraryBooksProvider).value ?? <Book>[])
-        book.id: book,
+        if (shelf.permits(book)) book.id: book,
     };
     final committingIds = imports.values.map((item) => item.bookId).toSet();
     books = [
@@ -322,6 +383,8 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
         importPlaceholder(entry.key, entry.value),
       ...books.where((book) => !committingIds.contains(book.id)),
     ];
+    final startup = _startup;
+    if (imports.isNotEmpty) startup?.finish();
     // 批量导入结束前保留每本书的位置；完成项原位交给正式书籍。
     Widget tile(int index, {double? gridWidth}) {
       final book = books[index];
@@ -334,8 +397,8 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
           ? ready[item.bookId]
           : null;
       final displayed = completed ?? book;
-      return KeyedSubtree(
-        key: ValueKey(book.id),
+      // 把滚动列表默认给每本书的重绘边界放到动效里面，移动时复用已画好的内容。
+      final content = RepaintBoundary(
         child: item != null && completed == null
             ? ShelfImportTile(
                 book: book,
@@ -346,9 +409,14 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
             ? _ListRow(book: displayed)
             : BookTile(book: displayed, gridWidth: gridWidth),
       );
+      return ShelfEntry(
+        key: ValueKey(book.id),
+        child: startup?.tile(index, content) ?? content,
+      );
     }
 
-    final gridView = ref.watch(bookshelfProvider.select((s) => s.gridView));
+    final gridView = shelf.gridView;
+    final coverPath = ref.watch(bookCoverFileProvider);
     return ShelfScrollToTop(
       builder: (scroll) => LayoutBuilder(
         builder: (context, constraints) {
@@ -385,42 +453,75 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
                 itemWidth,
                 MediaQuery.textScalerOf(context),
               );
-          if (!gridView) {
-            return ListView.separated(
-              controller: scroll,
-              // 提前一屏准备条目及图片，避免封面刚进入视口才开始解码。
-              scrollCacheExtent: const ScrollCacheExtent.viewport(1),
-              padding: EdgeInsets.fromLTRB(
-                GtSize.shelfPagePadding,
-                GtSpacing.s4,
-                GtSize.shelfPagePadding,
-                bottomPadding,
+          final rowHeight = gridView
+              ? itemWidth / aspectRatio + GtSize.shelfRowGap
+              : GtSize.listBookWidth / GtSize.shelfBookRatio + GtSpacing.s3;
+          if (startup != null && !startup.finished) {
+            final rows = ((constraints.maxHeight - bottomPadding) / rowHeight)
+                .ceil();
+            startup.layout(
+              scroll,
+              math.min(
+                books.length,
+                math.max(0, rows) * (gridView ? columns : 1),
               ),
-              itemCount: books.length,
-              separatorBuilder: (_, _) => const SizedBox(height: GtSpacing.s3),
-              itemBuilder: (context, index) => tile(index),
             );
           }
-          return GridView.builder(
-            controller: scroll,
-            scrollCacheExtent: const ScrollCacheExtent.viewport(1),
-            // 分类下原有的 16dp 留白放进滚动区，供书本上滑时渐隐；
-            // 另留 20dp 容纳封面顶部标签，静止时的书本位置保持一致。
-            padding: EdgeInsets.fromLTRB(
-              GtSize.shelfPagePadding,
-              GtSpacing.s4 + 20,
-              GtSize.shelfPagePadding + (contentWidth - gridWidth),
-              bottomPadding,
+          Widget nearby(Widget child) => ShelfNearby(
+            entrance: !windows && startup != null && !startup.finished
+                ? startup.entrance
+                : null,
+            scroll: scroll,
+            books: books,
+            coverPath: coverPath,
+            columns: gridView ? columns : 1,
+            width: gridView ? itemWidth : GtSize.listBookWidth,
+            rowHeight: rowHeight,
+            child: child,
+          );
+          if (!gridView) {
+            return nearby(
+              ListView.separated(
+                controller: scroll,
+                addRepaintBoundaries: false,
+                // 提前一屏准备条目及图片，避免封面刚进入视口才开始解码。
+                scrollCacheExtent: const ScrollCacheExtent.viewport(1),
+                padding: EdgeInsets.fromLTRB(
+                  GtSize.shelfPagePadding,
+                  GtSpacing.s4,
+                  GtSize.shelfPagePadding,
+                  bottomPadding,
+                ),
+                itemCount: books.length,
+                separatorBuilder: (_, _) =>
+                    const SizedBox(height: GtSpacing.s3),
+                itemBuilder: (context, index) => tile(index),
+              ),
+            );
+          }
+          return nearby(
+            GridView.builder(
+              controller: scroll,
+              addRepaintBoundaries: false,
+              scrollCacheExtent: const ScrollCacheExtent.viewport(1),
+              // 顶部 16dp 留给滚动渐隐，第一排的进度标签也要完全避开这段区域。
+              padding: EdgeInsets.fromLTRB(
+                GtSize.shelfPagePadding,
+                GtSpacing.s4 + 20,
+                GtSize.shelfPagePadding + (contentWidth - gridWidth),
+                bottomPadding,
+              ),
+              gridDelegate: ShelfGridDelegate(
+                crossAxisCount: columns,
+                crossAxisSpacing: gap,
+                mainAxisSpacing: GtSize.shelfRowGap,
+                // 整本书 + 书名两行 + 作者一行的精确比例
+                childAspectRatio: aspectRatio,
+              ),
+              itemCount: books.length,
+              itemBuilder: (context, index) =>
+                  tile(index, gridWidth: itemWidth),
             ),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              crossAxisSpacing: gap,
-              mainAxisSpacing: GtSize.shelfRowGap,
-              // 封面 2:3 + 书名两行 + 作者一行的精确比例
-              childAspectRatio: aspectRatio,
-            ),
-            itemCount: books.length,
-            itemBuilder: (context, index) => tile(index, gridWidth: itemWidth),
           );
         },
       ),
@@ -432,7 +533,7 @@ class _BookshelfViewState extends ConsumerState<BookshelfView> {
 class _ListRow extends ConsumerWidget {
   const _ListRow({required this.book});
 
-  static const _coverWidth = 56.0;
+  static const _coverWidth = GtSize.listBookWidth;
   final Book book;
 
   @override
@@ -443,7 +544,7 @@ class _ListRow extends ConsumerWidget {
     final selecting = shelf.selectionMode;
     final selected = shelf.selectedIds.contains(book.id);
     final vm = ref.read(bookshelfProvider.notifier);
-    return GtButton.raw(
+    return shelfBookAction(
       onPressed: () => selecting
           ? vm.toggleSelection(book.id)
           : openShelfBook(context, ref, book),
@@ -451,11 +552,7 @@ class _ListRow extends ConsumerWidget {
       child: Row(
         children: [
           if (selecting) ...[
-            GtIcon(
-              selected ? GtIcons.checkCircle : GtIcons.circle,
-              size: 20,
-              color: selected ? colors.actionPrimary : colors.textMuted,
-            ),
+            ShelfSelectionDot(selected: selected),
             const SizedBox(width: GtSpacing.s2),
           ],
           SizedBox(
@@ -463,6 +560,7 @@ class _ListRow extends ConsumerWidget {
             child: Stack(
               children: [
                 BookCover(
+                  bound: true,
                   bookId: book.id,
                   displayWidth: _coverWidth,
                   format: book.format,
@@ -470,8 +568,7 @@ class _ListRow extends ConsumerWidget {
                   title: book.title,
                   author: book.author,
                   imagePath: coverFile,
-                  preset: book.coverChoice?.preset,
-                  showImageText: book.coverChoice?.imagePath != null,
+                  choice: book.coverChoice,
                 ),
                 if (book.status == BookStatus.contentMissing)
                   const Positioned.fill(child: InvalidBookOverlay()),

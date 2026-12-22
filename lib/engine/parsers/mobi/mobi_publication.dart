@@ -15,6 +15,7 @@ import 'mobi_splitter.dart';
 Future<void> prepareMobiPublication(
   Directory directory, {
   required bool kf8,
+  bool preferPageBreaks = true,
   void Function(double fraction)? onProgress,
 }) async {
   final timing = traceImportPerf ? ImportTiming('mobi_publication') : null;
@@ -47,6 +48,7 @@ Future<void> prepareMobiPublication(
     if (size < 256 * 1024) continue;
     final split = await splitMobiHtml(
       file,
+      preferPageBreaks: preferPageBreaks,
       onProgress: (bytes) =>
           onProgress?.call(.5 * (processedBytes + bytes) / splitBytes),
     );

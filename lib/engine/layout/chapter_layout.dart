@@ -1,18 +1,19 @@
 /// 单章排版结果：整章测量 + 分页，并负责「位置 ↔ 页」的换算。
 ///
-/// 产出方式（实现计划第 7 节）：默认整章排完，这样章末翻页与页数都是准的；
-/// 测量按小批次让出事件循环，避免长章节一次性占满 UI isolate。以后实测发现
-/// 单章测量超过阈值，只需要把这里换成「排到需要处 + 后台补排」，
-/// 上层接口（[pages]、[locatorOf]、[pageIndexOf]）不用动。
+/// 页面分批排版，目标页完整后可交给阅读器。分段和续排都沿用同一套原文定位。
 library;
 
 import 'dart:async';
 import 'dart:isolate';
 import 'dart:ui' show Size, VoidCallback;
 
+import 'package:direct_read_rust/direct_read_rust.dart'
+    show NativeSectionStyles;
+
 import '../../core/diagnostics/reader_work_trace.dart';
 
 import '../../domain/models/book_document.dart';
+import '../../domain/models/reading_settings.dart';
 import '../../domain/models/exact_page_count.dart';
 import '../../domain/models/content_table.dart';
 import '../../domain/models/locator.dart';
@@ -37,45 +38,30 @@ import 'table_layout.dart';
 import 'parallel_flow_layout.dart';
 import 'layout_work_gate.dart';
 import 'measured_block_codec.dart';
+import 'vertical/vertical_font.dart';
+import 'vertical/vertical_paginator.dart';
 
 part 'chapter_layout_task.dart';
+part 'chapter_layout_background.dart';
+part 'chapter_section_preparation.dart';
+part 'vertical/vertical_task.dart';
 part 'chapter_page_count.dart';
 part 'chapter_tail_count.dart';
 part 'lazy_measured_blocks.dart';
 part 'spread_chapter_boundaries.dart';
 
-/// 排版任务令牌：参数变化或切章后旧任务作废，结果不再上屏
-/// （设计文档 4.1 第 6 条：丢弃过期排版结果）。
-class LayoutToken {
-  LayoutToken(this.version);
+part 'layout_token.dart';
 
-  final int version;
-  bool _cancelled = false;
+typedef _TxtPageWindowState = ({
+  _LazyMeasuredBlocks source,
+  Iterator<PageSlice?> steps,
+  List<PageSlice> pages,
+  bool complete,
+  ChapterLayout? snapshot,
+});
 
-  bool get isCancelled => _cancelled;
-
-  void cancel() => _cancelled = true;
-}
-
-/// 排版被取消（参数已变或已切章），调用方直接丢弃即可。
-enum LayoutCancellationReason {
-  requestCancelled,
-  requestSuperseded,
-  cacheEvicted,
-  layoutInvalidated,
-  taskDisposed,
-}
-
-class LayoutCancelled implements Exception {
-  const LayoutCancelled([
-    this.reason = LayoutCancellationReason.requestCancelled,
-  ]);
-
-  final LayoutCancellationReason reason;
-
-  @override
-  String toString() => 'LayoutCancelled';
-}
+/// 预取邻章时由阅读页决定是否需要先处理一帧。前台请求不依赖界面调度。
+typedef NeighborPause = Future<void> Function({required bool inParagraph});
 
 /// 每批测量的块数：一次让出事件循环，兼顾首屏速度与界面不卡顿
 const int kMeasureBatchSize = 6;
@@ -143,6 +129,14 @@ class ChapterLayout {
     if (page(next) != null) return (layout: this, pageIndex: next);
     if (next < 0) return null;
     if (_txtWindow case final window?) {
+      if (!forward &&
+          next >= consumedBeforeWindow &&
+          pages.firstOrNull?.vertical != null) {
+        final current = await ensurePage(next, lookAhead: lookAhead);
+        if (current.page(next) != null) {
+          return (layout: current, pageIndex: next);
+        }
+      }
       if (forward && !isComplete) {
         final current = await ensurePage(next, lookAhead: lookAhead);
         if (current.page(next) != null) {
@@ -192,6 +186,14 @@ class ChapterLayout {
 
   /// 原始正文：摘录、前后文与重定位都要回到内容块本身
   final ChapterContent content;
+
+  // 固定图页不需要排字。用生成当前画面的设置判断页序，切换时旧画面方向保持不变。
+  bool get rightToLeft =>
+      pages.firstOrNull?.vertical != null ||
+      (content.isFixedImagePage &&
+          content.pdfScanImage == null &&
+          !options.settings.layoutMode.isOriginal &&
+          options.settings.writingMode == ReaderWritingMode.vertical);
 
   /// 本次排版使用的全部参数（设置、内容区尺寸、TextScaler）。
   ///
@@ -248,6 +250,7 @@ class ChapterLayout {
     if (firstPage == 0 || pages.isEmpty || locator.chapterId != chapterId) {
       return false;
     }
+    if (_beforeVerticalRestart(locator) case final earlier?) return earlier;
     if (readsBySection) {
       final target = task!._indexedSections!.orderOf(locator.blockId);
       final first = task!._indexedSections!.orderOf(content.blocks.first.id)!;
@@ -312,10 +315,11 @@ class ChapterLayout {
   ///
   /// 只用内容位置算，与排版无关——所以改字号、换主题都不会让进度跳变
   /// （设计文档 6.3）。
-  double progressOfPage(int pageIndex) {
+  double progressOfPage(int pageIndex, {Locator? visible}) {
     final slice = page(pageIndex);
     if (slice == null || totalLength <= 0) return 0;
-    final order = _orderOf(slice.start.blockId);
+    // 滚动已落到页内某列时，仍使用整章累计字数和相同的长章窗口起点。
+    final order = _orderOf(visible?.blockId ?? slice.start.blockId);
     if (order < 0) return 0;
     // 分母用标准化正文长度（与全书百分比同口径），分子也换算到同一坐标系
     var consumed = consumedBeforeWindow;
@@ -336,7 +340,8 @@ class ChapterLayout {
         consumed += block.text.length - block.displayPrefixLength + 1;
       }
     }
-    final position = consumed + _blockOffsetOf(slice.start);
+    final position =
+        consumed + (visible?.utf16Offset ?? _blockOffsetOf(slice.start));
     return (position / totalLength).clamp(0.0, 1.0);
   }
 
@@ -407,6 +412,11 @@ class ChapterLayout {
   // 表格各列同时续排，继续逐片段核对，不能按首尾块号二分查找。
   int? _pageIndexOf(Locator locator, {int fromPage = 0}) {
     if (locator.chapterId != chapterId) return null;
+    if (pages.firstOrNull?.vertical != null) {
+      final index = _verticalIndex ??= task?._verticalIndex ?? _VerticalIndex();
+      final hit = index.find(this, locator, fromPage);
+      if (hit != null) return firstPage + hit;
+    }
     final first = pages.firstOrNull;
     if (fromPage == 0 &&
         first != null &&
@@ -476,6 +486,7 @@ class ChapterLayout {
     return pages.isEmpty || !isComplete ? null : pageCount - 1;
   }
 
+  _VerticalIndex? _verticalIndex;
   DisplayTree? _locatorDisplayTree;
 
   /// 内容顺序比较：先比块序，再比块内偏移，最后比定位倾向。
@@ -496,6 +507,7 @@ class ChapterLayout {
   String textOfPage(int pageIndex) {
     final slice = page(pageIndex);
     if (slice == null) return '';
+    if (slice.vertical != null) return _verticalTextOf(slice);
     final buffer = StringBuffer();
     for (final fragment in slice.fragments) {
       final block = fragment.block;
@@ -545,6 +557,42 @@ class ChapterLayout {
   }
 
   /// 按参数与正文构造一章的排版（异步、分批测量、可取消）。
+  static Future<ChapterLayout> produceVertical({
+    required String bookId,
+    required int contentVersion,
+    required Chapter chapter,
+    required ChapterContent content,
+    required LayoutOptions options,
+    LayoutToken? token,
+    VerticalMeasurements? measurements,
+  }) async {
+    final result = await paginateVertical(
+      content,
+      options,
+      token: token,
+      measurements: measurements,
+      title: chapter.title,
+    );
+    content = result.content;
+    final mapper = LocatorMapper(
+      bookId: bookId,
+      contentVersion: contentVersion,
+      chapterId: chapter.id,
+    );
+    return ChapterLayout._(
+      bookId: bookId,
+      contentVersion: contentVersion,
+      chapterId: chapter.id,
+      chapterTitle: chapter.title,
+      blocks: result.blocks,
+      pages: result.pages,
+      mapper: mapper,
+      totalLength: mapper.totalLength(content.blocks),
+      content: content,
+      options: options,
+    );
+  }
+
   static Future<ChapterLayout> produce({
     required String bookId,
     required int contentVersion,
@@ -647,10 +695,7 @@ class ChapterLayout {
         }
         if (tableIds.contains(block.id)) continue;
         // 首行缩进只给普通正文段落和引用块，且只在段首那一片
-        final withIndent =
-            options.settings.indent &&
-            (block.kind == BlockKind.paragraph ||
-                block.kind == BlockKind.quote);
+        final withIndent = options.readerIndents(block.kind);
         measured.add(
           measurer.measure(
             block,
@@ -687,7 +732,11 @@ class ChapterLayout {
       final paginator = ChapterPaginator(
         parallelFlow: parallel,
         compactIllustrations: content.pdfPage == null,
-        chapterStarts: _spreadStarts(content, options, measurer.displayTree!),
+        chapterStarts: spreadChapterStarts(
+          content,
+          options,
+          measurer.displayTree!,
+        ),
         pageHeight: options.contentHeight,
         measurer: measurer,
         pageImages: measurer.pageImagesOf(content),

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/di/app_providers.dart';
 import '../../../../domain/models/book.dart';
+import '../../../../domain/models/book_group.dart';
 import '../../../../domain/models/import_job.dart';
 import '../../../../platform/channels/system_toast.dart';
 import '../../../core/theme/gt_tokens.dart';
@@ -29,6 +30,11 @@ class ShelfImportItems extends Notifier<Map<String, ImportItem>> {
         ref.watch(libraryBooksProvider).value?.map((b) => b.id).toSet() ??
         <String>{};
     final queue = ref.watch(importProvider);
+    final privateIds = {
+      for (final book
+          in ref.watch(libraryBooksProvider).value ?? const <Book>[])
+        if (book.groupId == privateGroupId) book.id,
+    };
     final items = queue.items;
     if (!queue.running) _batchSlots.clear();
     // 正式书籍接管后不再恢复占位，避免以后删除书籍时旧任务重新出现。
@@ -38,8 +44,13 @@ class ShelfImportItems extends Notifier<Map<String, ImportItem>> {
         if (queue.running) _batchSlots.add(item.key);
       } else if (item.stage != ImportStage.failed &&
           ids.contains(item.bookId) &&
-          ref.read(libraryBooksProvider).value?.where((b) => b.id == item.bookId)
-              .firstOrNull?.status == BookStatus.active) {
+          ref
+                  .read(libraryBooksProvider)
+                  .value
+                  ?.where((b) => b.id == item.bookId)
+                  .firstOrNull
+                  ?.status ==
+              BookStatus.active) {
         _handedOff.add(item.key);
       }
     }
@@ -47,6 +58,7 @@ class ShelfImportItems extends Notifier<Map<String, ImportItem>> {
       for (final item in items)
         if ((!_handedOff.contains(item.key) ||
                 _batchSlots.contains(item.key)) &&
+            !privateIds.contains(item.bookId) &&
             item.stage != ImportStage.cancelled &&
             item.stage != ImportStage.duplicate &&
             (_batchSlots.contains(item.key) ||
@@ -64,7 +76,9 @@ Book importPlaceholder(String id, ImportItem item) => Book(
   sourceHash: '',
   title: item.document.name.replaceFirst(RegExp(r'\.[^.]+$'), ''),
   author: '',
-  format: BookFormat.fromCode(item.document.name.split('.').last.toLowerCase()) ?? BookFormat.txt,
+  format:
+      BookFormat.fromCode(item.document.name.split('.').last.toLowerCase()) ??
+      BookFormat.txt,
   importedAt: DateTime(1970),
 );
 
@@ -134,8 +148,11 @@ class ShelfImportTile extends ConsumerWidget {
     );
     void tap() {
       if (item.stage != ImportStage.failed) {
-        final current = ref.read(libraryBooksProvider).value
-            ?.where((b) => b.id == item.bookId).firstOrNull;
+        final current = ref
+            .read(libraryBooksProvider)
+            .value
+            ?.where((b) => b.id == item.bookId)
+            .firstOrNull;
         if (current != null) {
           openShelfBook(context, ref, current);
           return;
@@ -145,7 +162,8 @@ class ShelfImportTile extends ConsumerWidget {
       }
       showDialog<void>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
+        builder: (dialogContext) => GtDialog(
+          kind: GtDialogKind.warning,
           title: Text(book.title),
           content: Text(item.failure?.displayText ?? '导入失败，请重试'),
           actions: [
@@ -182,10 +200,12 @@ class ShelfImportTile extends ConsumerWidget {
       child: Row(
         children: [
           SizedBox(
-            width: 56,
+            width: GtSize.listBookWidth,
             child: Stack(
               children: [
                 BookCover(
+                  bound: true,
+                  displayWidth: GtSize.listBookWidth,
                   bookId: book.id,
                   format: book.format,
                   title: book.title,

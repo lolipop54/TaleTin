@@ -73,9 +73,13 @@ class XhtmlBlocks {
     String path, {
     required bool first,
     String? title,
+    bool? openingVertical,
   }) {
-    final source = displaySourceJson;
-    if (source == null) return null;
+    final raw = displaySourceJson;
+    if (raw == null) return null;
+    final source = openingVertical == null
+        ? raw
+        : {...raw, 'openingVertical': openingVertical};
     final named =
         first &&
         (RegExp(
@@ -94,7 +98,9 @@ class XhtmlBlocks {
       }
     }
     // 单图的旧逐章文件只需补查一次封面身份；普通章节沿用原索引。
-    return singleImagePath != null || first ? {...source, 'coverPage': false} : source;
+    return singleImagePath != null || first
+        ? {...source, 'coverPage': false}
+        : source;
   }
 
   /// 第一个标题（或首段摘录），作为章节标题兜底

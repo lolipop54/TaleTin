@@ -5,6 +5,8 @@ import '../../../../app/di/app_providers.dart';
 import '../../../../app/di/device_status_providers.dart';
 import '../../../../app/di/reading_controls_providers.dart';
 import '../../../../domain/models/reading_settings.dart';
+import '../../../../domain/models/locator.dart';
+import '../../../../domain/repositories/reading_controls_repository.dart';
 import '../../../../domain/services/toc_entry_index.dart';
 import '../../../core/theme/reading_theme.dart';
 import '../../settings/view_models/settings_view_model.dart';
@@ -24,6 +26,7 @@ PageInformation readerInformation(
   ReadingTheme theme,
   int chapterIndex,
   double fraction, {
+  ImageSide? imageSide,
   bool showReturnProgress = true,
   bool bookmarked = false,
   int? spreadSide,
@@ -49,11 +52,24 @@ PageInformation readerInformation(
             )]
             .title;
   final menu = ref.watch(searchMenuAppearanceProvider(session.book.id));
+  final pictureBook = session.book.format.isImageArchive;
+  final side = switch (imageSide) {
+    ImageSide.left => '·左',
+    ImageSide.right => '·右',
+    null => '',
+  };
+  final showPages = pictureBook
+      ? ref.watch(
+              readingControlsProvider.select((v) => v.value?.progressStyle),
+            ) ==
+            ReadingProgressStyle.pages
+      : simplifiedPage && ref.watch(showBookPagesProvider);
   final showNavigationBar =
       ref.watch(readingControlsProvider).value?.navigationBar ?? true;
   return PageInformation(
-    externalProgress: simplifiedPage && ref.watch(showBookPagesProvider),
+    externalProgress: !pictureBook && showPages,
     bookmarked: bookmarked,
+    darkRibbon: theme.isNight,
     bookEdges: settings.bookEdges,
     paper: theme.background,
     backgroundImage: theme.texture?.image,
@@ -65,8 +81,9 @@ PageInformation readerInformation(
         : (!showReturnProgress ? null : menu),
     chapter: title,
     book: session.book.title,
-    progress:
-        '${(session.readingProgressAt(chapterIndex, fraction) * 100).toStringAsFixed(2)}%',
+    progress: pictureBook && showPages
+        ? '${chapterIndex + 1}$side/${session.chapters.length}'
+        : '${(session.readingProgressAt(chapterIndex, fraction, side: imageSide) * 100).toStringAsFixed(2)}%',
     clock:
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
     battery: ref.watch(batteryLevelProvider).value,

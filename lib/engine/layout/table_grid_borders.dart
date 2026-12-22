@@ -35,15 +35,72 @@ List<MeasuredBlock> measureEmptyGrid(
         tree,
         null,
         display,
-      ) ??
+      ).whereType<List<MeasuredBlock>>().firstOrNull ??
       const [];
 }
 
 /// 对表、列组、列、行组和行只登记外周。列 span 与行组边界来自原 DOM。
+// 横竖排共用 CSS 单元格盒与边框冲突计算。坐标仍是原始表格的行、列。
+List<BlockBox?> resolveTableCellBoxes(
+  DisplayTableGrid display,
+  StyleTable styles,
+  LayoutOptions options,
+  double width,
+  bool collapse,
+) => [
+  for (final cell in display.table.cells)
+    if (display.cells[cell] case final node?)
+      _resolveCell(styles[node.element.styleId ?? 0], options, width, collapse)
+    else
+      null,
+];
+
+BlockBox? _resolveCell(
+  ComputedStyle style,
+  LayoutOptions options,
+  double width,
+  bool collapse,
+) => resolveBlockBox(
+  style.box,
+  DisplayBoxLayout.context(style, options, width, authorTableCell: true),
+  collapsedCell: collapse,
+  tableColor: style.text.color?.argb,
+);
+
+CollapsedTableBorders resolveTableGrid(
+  DisplayTableGrid display,
+  StyleTable styles,
+  LayoutOptions options,
+  double width,
+  List<BlockBox?> boxes,
+) {
+  final table = display.table;
+  final rtl =
+      styles[display.element?.element.styleId ?? 0].table.direction == 'rtl';
+  final grid = CollapsedTableBorders(rtl: rtl);
+  _structuralBorders(grid, table, display, styles, options, width);
+  for (final (i, cell) in table.cells.indexed) {
+    final col = tableVisualColumn(cell, table.columns, rtl);
+    final node = display.cells[cell];
+    grid.add(
+      i,
+      Rect.fromLTWH(
+        col.toDouble(),
+        cell.row.toDouble(),
+        cell.columnSpan.toDouble(),
+        cell.rowSpan.toDouble(),
+      ),
+      boxes[i],
+      hiddenTableBorders(styles[node?.element.styleId ?? 0].box.border),
+    );
+  }
+  return grid;
+}
+
 void _structuralBorders(
   CollapsedTableBorders grid,
   ContentTable table,
-  _DisplayTable display,
+  DisplayTableGrid display,
   StyleTable styles,
   LayoutOptions options,
   double width,

@@ -11,7 +11,9 @@ extension _ReaderPageContent on _PageAreaState {
     final resolve = ref.read(chapterContentRepositoryProvider);
     final bookId = widget.bookId;
     final version = session.book.contentVersion;
-    late final pictures = ref.read(remotePictureLibraryProvider).book(bookId, version);
+    late final pictures = ref
+        .read(remotePictureLibraryProvider)
+        .book(bookId, version);
     final pullingBookmark = BookmarkPullScope.activeOf(context);
 
     // 书页包括顶部信息、正文及底部状态，静态页与翻页共用完整画布。
@@ -230,12 +232,14 @@ extension _ReaderPageContent on _PageAreaState {
       bottom: currentCanvas.information?.bottom ?? 0,
     );
     final manual = PageTurnArea(
+      orderDragSamples: true,
       deferBookFontRefresh: true,
       key: _inputKey,
       inputRevision: (settings, pageSize, session.book.contentVersion),
       effect: settings.pageTurnEffect,
       animationDurationMs: ref.watch(pageTurnDurationProvider),
       leftTapNextPage: ref.watch(leftTapNextPageProvider),
+      reverseReading: layout.rightToLeft,
       fastTurnAllowed: () =>
           ref.read(readerProvider).allowsRapidPageTurns &&
           !ReaderDisplayTransition.isCovering(context),
@@ -316,6 +320,11 @@ extension _ReaderPageContent on _PageAreaState {
           return true;
         }
         if (!mounted) return true;
+        final table = layout.page(session.pageIndex)?.vertical?.tableView;
+        if (table != null && table.preview.contains(localPoint)) {
+          await showVerticalTable(context, canvas, table, _currentMaterial);
+          return true;
+        }
         return openPagedReaderImage(
           context,
           ref,
@@ -327,7 +336,8 @@ extension _ReaderPageContent on _PageAreaState {
           resolveResource: canvas.resolveResource,
           theme: widget.settings.theme,
           tap: true,
-          viewImages: ref.read(imageViewingGestureProvider) == ImageViewingGesture.tap,
+          viewImages:
+              ref.read(imageViewingGestureProvider) == ImageViewingGesture.tap,
         );
       },
       resolvePage: (direction) async {
@@ -338,6 +348,63 @@ extension _ReaderPageContent on _PageAreaState {
         }
         return page(target.layout, target.pageIndex);
       },
+      onNextDrag: session.book.format == BookFormat.pdf
+          ? null
+          : (landing, direction, isPending) {
+              final source = landing.page.layout;
+              final step = direction == PageTurnDirection.forward ? 1 : -1;
+              final at = landing.page.pageIndex + step;
+              if (!mounted ||
+                  source.samePageAs(layout, at, session.pageIndex)) {
+                return;
+              }
+              if (identical(source.identity, layout.identity) &&
+                  source.page(at) != null) {
+                unawaited(_prepareNextDrag(content(source, at)));
+                return;
+              }
+              if (step > 0 &&
+                  source.rightToLeft &&
+                  source.paginatesInWindows &&
+                  !settings.spreadEnabled &&
+                  identical(source.identity, layout.identity) &&
+                  source.firstPage == landing.page.pageIndex) {
+                bool current() =>
+                    mounted &&
+                    isPending() &&
+                    widget.bookId == bookId &&
+                    widget.settings.settings == settings &&
+                    layout.samePageAs(
+                      widget.session.layout,
+                      session.pageIndex,
+                      widget.session.pageIndex,
+                    );
+                unawaited(() async {
+                  final next = await source.continueSectionForDrag(
+                    landing.page.pageIndex,
+                    stillDragging: current,
+                  );
+                  if (next != null &&
+                      current() &&
+                      next.task?.isDisposed != true) {
+                    await _prepareNextDrag(content(next, at));
+                  }
+                }());
+                return;
+              }
+              final next = ref
+                  .read(readerSessionProvider(bookId).notifier)
+                  .peekAfterLanding(
+                    source,
+                    landing.page.pageIndex,
+                    forward: step > 0,
+                  );
+              if (next != null) {
+                unawaited(
+                  _prepareNextDrag(content(next.layout, next.pageIndex)),
+                );
+              }
+            },
       prepareFold: (direction) {
         final forward = direction == PageTurnDirection.forward;
         final target = forward ? peekNext : peekPrevious;
@@ -465,6 +532,7 @@ extension _ReaderPageContent on _PageAreaState {
                 insertChapterTitle: layout.options.insertChapterTitle,
               ).layoutSignature ==
               layout.options.layoutSignature,
+      vertical: layout.rightToLeft,
       bounds: Offset.zero & size,
       paper: widget.settings.theme.background,
       line: widget.settings.theme.secondary,

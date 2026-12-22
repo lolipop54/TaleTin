@@ -3,17 +3,22 @@ part of 'block_measure.dart';
 // 只在可独立换行的位置截取预览。双向控制、组合文字等需要完整上下文时，
 // 仍从真实行首量到事件末尾。区间中的软连字符和字符偏移交给原有显示映射。
 final _inlineContextualText = RegExp(
-  r'[^ -~\u00a0-\u024f\u2000-\u200b\u2010-\u2027\u2030-\u205e\u3000-\u303f\u4e00-\u9fff\uff01-\uff60]',
+  // 竖排标点、扩展汉字、独立假名和单独的“◎”不依赖后面整段文字。
+  // 组合浊点、变体选择符和双向文字仍使用完整上下文。
+  r'[^ -~\u00a0-\u024f\u2000-\u200b\u2010-\u2027\u2030-\u205e\u25ce'
+  r'\u3000-\u3029\u3030-\u3096\u309b-\u30ff\u3400-\u9fff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60]',
 );
+
+bool _independentCjk(int c) =>
+    c >= 0x3400 && c <= 0x9fff ||
+    c >= 0x3041 && c <= 0x3096 ||
+    c >= 0x30a1 && c <= 0x30fa;
 
 int _inlineWindowEnd(String text, int target, int to) {
   for (var end = target; end < to; end++) {
     final before = text.codeUnitAt(end - 1), after = text.codeUnitAt(end);
     if (before == 32 && after != 32 ||
-        before >= 0x4e00 &&
-            before <= 0x9fff &&
-            after >= 0x4e00 &&
-            after <= 0x9fff) {
+        _independentCjk(before) && _independentCjk(after)) {
       return end;
     }
   }

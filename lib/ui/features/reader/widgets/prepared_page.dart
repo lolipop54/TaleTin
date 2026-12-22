@@ -31,9 +31,12 @@ import 'book_colors.dart';
 import 'background_image_color.dart';
 import 'book_svg_picture.dart';
 import 'book_raster_size.dart';
+import 'picture_raster.dart';
 import '../../../core/theme/reading_theme.dart';
 import '../../../core/theme/paper_bar_colors.dart';
 part 'prepared_paper_surface.dart';
+part 'prepared_picture.dart';
+part 'prepared_svg.dart';
 
 /// 一页内容的绘制材料。准备正文及书内背景图片，不对整页抓图。
 /// 调用方须等 load 完成再展示，并在替换或丢弃过期结果时 dispose。
@@ -67,6 +70,7 @@ class PreparedPage {
   final Map<String, File> _pictureFiles;
   final PageCanvas page;
   final Map<String, ImageInfo?> _images;
+  ui.Image? get archiveFrame => _images.values.singleOrNull?.image;
   bool get hasBookImages => _images.values.any((image) => image != null);
   bool get hasFailedImages => _images.values.any((image) => image == null);
 
@@ -169,12 +173,16 @@ class PreparedPage {
 
   static Future<PreparedPage> load(
     PageCanvas page,
-    ImageConfiguration configuration,
-  ) async {
+    ImageConfiguration configuration, {
+    PreparedFormulaImages? formulas,
+  }) async {
     final background = page.theme.texture?.image.clone();
     final slice = page.layout.page(page.pageIndex);
     final root = page.cssBackground?.backgroundImage;
     final blockBackgrounds = <String>{
+      // 竖排题签可以只有绘制框，没有横排的 PageFragment。
+      for (final frame in slice?.vertical?.frames ?? const [])
+        if (frame.box.backgroundImage case final image?) image.path,
       for (final f in slice?.paintFragments ?? const <PageFragment>[])
         ...blockBackgroundPaths(f.block),
     };
@@ -212,6 +220,12 @@ class PreparedPage {
       final block = fragment.block;
       if (block.resourcePath case final path?) {
         rasterSizes.include(path, fragment.imageSize!, block.imageFit);
+        if (path.startsWith(MathTypesetting.resourcePrefix)) {
+          final natural = fragment.imageSize!;
+          if (natural.width > (formulaSizes[path]?.width ?? 0)) {
+            formulaSizes[path] = natural;
+          }
+        }
       }
     }
     for (final fragment
@@ -257,6 +271,7 @@ class PreparedPage {
                   : _loadPageImage(
                       File(page.resolveResource(path)),
                       configuration,
+                      formulas: formulas,
                       pdfScan: page.pdfScan?.call(path),
                       formulaColor:
                           path.startsWith(MathTypesetting.resourcePrefix)
@@ -347,6 +362,7 @@ class PreparedPage {
     File file,
     ImageConfiguration configuration, {
     Color? formulaColor,
+    PreparedFormulaImages? formulas,
     Size? targetSize,
     PdfScanLoader? pdfScan,
     Size? backgroundSize,
@@ -359,51 +375,23 @@ class PreparedPage {
         configuration,
       );
     }
-    try {
-      final picture = await loadBookSvg(
+    final ratio = configuration.devicePixelRatio ?? 1;
+    if (formulaColor != null && targetSize != null && backgroundSize == null) {
+      return _PendingFormula.load(
         file,
-        theme: formulaColor == null
-            ? null
-            : SvgTheme(currentColor: formulaColor),
+        targetSize,
+        ratio,
+        formulaColor,
+        formulas,
       );
-      final ratio = configuration.devicePixelRatio ?? 1;
-      final factor = backgroundSize == null
-          ? 1.0
-          : math.min(
-              4096 /
-                  (math.max(picture.size.width, picture.size.height) * ratio),
-              math.max(
-                backgroundSize.width / picture.size.width,
-                backgroundSize.height / picture.size.height,
-              ),
-            );
-      final size = backgroundSize == null
-          ? targetSize ?? picture.size
-          : picture.size * factor;
-      final recorder = ui.PictureRecorder();
-      (Canvas(recorder)..scale(
-            ratio * size.width / picture.size.width,
-            ratio * size.height / picture.size.height,
-          ))
-          .drawPicture(picture.picture);
-      final scaled = recorder.endRecording();
-      try {
-        return ImageInfo(
-          image: scaled.toImageSync(
-            (size.width * ratio).ceil(),
-            (size.height * ratio).ceil(),
-          ),
-          scale: backgroundSize == null ? ratio : ratio * factor,
-        );
-      } finally {
-        scaled.dispose();
-        picture.picture.dispose();
-      }
-    } on Object catch (error, stack) {
-      AppErrors.report(error, stack, operation: '正文图片加载失败', notify: false);
-      traceTurn('image-error $error');
-      return null;
     }
+    return _renderPageSvg(
+      file,
+      ratio,
+      formulaColor,
+      targetSize,
+      backgroundSize,
+    );
   }
 
   /// 复用 Flutter 图片缓存；持有监听器给出的 ImageInfo，释放时不清全局缓存。
@@ -472,7 +460,9 @@ class PreparedPage {
     Size size, {
     PageCanvas? appearance,
     bool paintBackground = true,
+    bool paintPaper = true,
     bool paintRemote = true,
+    Offset? clippedBodyOrigin,
   }) {
     final page = appearance ?? this.page;
     final content = page.layout.contentSize;
@@ -504,20 +494,25 @@ class PreparedPage {
         origin: paper.topLeft,
       );
     }
-    paintChapterPaper(canvas, paper, page);
-    final information = page.cssBackground == null
+    if (paintPaper) paintChapterPaper(canvas, paper, page);
+    // 竖排滚动已经单独画了固定的信息栏，裁剪到正文的片段只需要正文原点。
+    final information = clippedBodyOrigin != null
+        ? null
+        : page.cssBackground == null
         ? page.information
         : page.information?.withColor(
             paperInformationColor(page.theme.secondary),
           );
     canvas.save();
     final infoTop = information?.top ?? 0;
-    final origin = page.layout.options.pageOrigin(
-      size,
-      top: infoTop,
-      bottom: information?.bottom ?? 0,
-      side: side,
-    );
+    final origin =
+        clippedBodyOrigin ??
+        page.layout.options.pageOrigin(
+          size,
+          top: infoTop,
+          bottom: information?.bottom ?? 0,
+          side: side,
+        );
     canvas.translate(origin.dx, origin.dy);
     page.paintText(
       canvas,
@@ -643,6 +638,21 @@ class PreparedPage {
     page.information?.searchMenu?.paint(canvas, size);
   }
 
+  /// 放大时继续用已经准备好的图片和矢量文字，避免重新解码或生成超大整表位图。
+  void paintVerticalTable(Canvas canvas, Rect preview) {
+    final slice = page.layout.page(page.pageIndex)!;
+    canvas.save();
+    canvas.clipRect(preview);
+    page.paintText(canvas, images: (key) => _images[key], backdrop: backdrop);
+    for (final f in slice.paintedImages) {
+      final path = f.block.resourcePath;
+      final rect = f.imagePlacement;
+      if (rect == null || path == null || !rect.overlaps(preview)) continue;
+      _paintPageImage(canvas, rect, path, f.block.alt, f.block.imageFit, true);
+    }
+    canvas.restore();
+  }
+
   /// 画一张正文图片；解码失败时保留原尺寸，并用替代文字占位。
   void _paintPageImage(
     Canvas canvas,
@@ -682,6 +692,20 @@ class PreparedPage {
     }
     final image = _images[path];
     if (image != null) {
+      if (fit?.quarterTurn == true) {
+        canvas.save();
+        canvas.translate(rect.right, rect.top);
+        canvas.rotate(math.pi / 2);
+        paintImage(
+          canvas: canvas,
+          rect: Offset.zero & rect.size.flipped,
+          image: image.image,
+          fit: BoxFit.fill,
+          filterQuality: FilterQuality.medium,
+        );
+        canvas.restore();
+        return;
+      }
       if (fit != null) {
         canvas.save();
         canvas.clipRect(rect);

@@ -17,6 +17,7 @@ import '../../core/diagnostics/app_errors.dart';
 import '../../core/io/publication_cache_path.dart';
 
 import '../../domain/models/book_document.dart';
+import '../../domain/models/picture_reading.dart';
 import '../../domain/models/book.dart';
 import '../../domain/models/locator.dart';
 import '../../engine/normalization/source_position_matcher.dart';
@@ -147,6 +148,13 @@ class FileChapterContentRepository implements ChapterContentRepository {
       );
 
   /// 同一次开书的正文和目录共用清单；换书只保留最近四份，更新/恢复时一并作废。
+  @override
+  Future<PictureIndex?> pictureIndex(String bookId,int contentVersion) async {
+    final directory=p.join(libraryRoot,bookId,'content','$contentVersion');
+    final index=(await _manifest(directory))?.sourceIndex;
+    return index!=null && index.isImageArchive ? PictureIndex.fromSource(index):null;
+  }
+
   Future<ChapterManifest?> _manifest(String directory) {
     final pending = _manifests.remove(directory) ?? _readManifest(directory);
     _manifests[directory] = pending;
@@ -240,7 +248,11 @@ class FileChapterContentRepository implements ChapterContentRepository {
   }) => _requestChapter(bookId, chapter, textOnly: textOnly);
 
   @override
-  Future<Uint8List> pdfThumbnail(
+  Future<Uint8List> pdfThumbnail(String bookId,Chapter page,int width,Future<Uint8List> Function() render) =>
+    pageThumbnail(bookId,page,width,render);
+
+  @override
+  Future<Uint8List> pageThumbnail(
     String bookId,
     Chapter page,
     int width,
@@ -540,24 +552,7 @@ class FileChapterContentRepository implements ChapterContentRepository {
       return cached;
     }
     var content = await _readChapterFile(bookId, chapter);
-    if (chapter.href != null &&
-        (content.displaySourceJson == null ||
-            content.displaySourceJson?['spreadChapters'] == null ||
-            content.displaySourceJson?['htmlPresentation'] != 7 ||
-            (content.displaySourceJson?['coverPage'] == null &&
-                content.displaySourceJson?['coverImage'] == null &&
-                (chapter.ordinal == 0 || content.blocks.length == 1) &&
-                content.blocks.any((b) => b.kind == BlockKind.image)) ||
-            (content.displaySourceJson?['tableGridRevision'] != 3 &&
-                (content.tables.isNotEmpty ||
-                    (content.displaySourceJson?['elements'] as List? ??
-                            const [])
-                        .any((e) => e['tag'] == 'table'))) ||
-            content.displaySourceJson?['linkSemantics'] != true ||
-            content.displaySourceJson?['codeLines'] == null ||
-            (content.displaySourceJson?['computed'] == true &&
-                content.displaySourceJson?['fontSizeDeclarations'] == null &&
-                content.displaySourceJson?['css'] == null))) {
+    if (needsLegacyDisplayRefresh(chapter, content)) {
       final directory = p.join(libraryRoot, bookId);
       var source = bookSourcePath(directory, 'epub');
       if (!await File(source).exists()) {

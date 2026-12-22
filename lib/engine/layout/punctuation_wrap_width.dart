@@ -6,11 +6,9 @@ const _cjkLetter =
     r'[\u3041-\u3096\u30a1-\u30fa\u3400-\u9fff\uf900-\ufaff'
     r'\uac00-\ud7a3\u{20000}-\u{323af}][\ufe00-\ufe0f\u{e0100}-\u{e01ef}]?';
 const _punctuationNeighbor = '$_cjkLetter|[a-zA-Z0-9]+';
-const _cjkOpening = '（【〔［｛《〈「『〖〘〚“‘';
-const _cjkClosing = '，、。！？；：）】〕］｝》〉」』〗〙〛”’．％';
 final _punctuationGroup = RegExp(
-  '($_punctuationNeighbor)([$_cjkClosing]+)|'
-  '([$_cjkOpening]+)($_punctuationNeighbor)([$_cjkClosing]*)',
+  '($_punctuationNeighbor)([${TextFlowRules.closing}]+)|'
+  '([${TextFlowRules.opening}]+)($_punctuationNeighbor)([${TextFlowRules.closing}]*)',
   unicode: true,
 );
 
@@ -19,15 +17,16 @@ bool _asciiWordUnit(int unit) =>
     (unit >= 65 && unit <= 90) ||
     (unit >= 97 && unit <= 122);
 
-bool _canCompensatePunctuation(BlockKind kind) => switch (kind) {
-  BlockKind.paragraph ||
-  BlockKind.listItem ||
-  BlockKind.quote ||
-  BlockKind.footnote => true,
-  _ => false,
-};
-
 extension _PunctuationWrapWidth on BlockMeasurer {
+  // 横排正文的普通折行与避头尾行共用栏宽。仍保留原书的左右对齐，
+  // 使末行、手动换行和单行署名按原位置绘制。表格仍遵守格内对齐。
+  bool _fillAlignedParagraph(BlockKind kind, String? align) =>
+      kind == BlockKind.paragraph &&
+      (align == 'left' || align == 'right') &&
+      !flatNest &&
+      !authorTableCell &&
+      !tableBody;
+
   /// 确认避头尾挪走了原本放得下的内容后，返回本行的可用宽度。
   /// 英文词或数字与标点相邻时按整词检查，保留正常的词间换行。
   double? _punctuationWrapWidth({

@@ -120,7 +120,7 @@ class MeasuredLine {
     required this.end,
     required this.height,
     required this.width,
-    this.punctuationTargetWidth,
+    this.wrapTargetWidth,
     this.hyphenated = false,
     this.hardBreak = false,
     this.left = 0,
@@ -129,6 +129,9 @@ class MeasuredLine {
     this.stacked = false,
     this.floatInterval,
   });
+
+  /// 源文件有空行，标准化正文里没有对应的字符。
+  bool get isDisplayBlank => start == end && hardBreak && width == 0;
 
   /// 行首偏移（UTF-16 code unit，相对整块文本）
   final int start;
@@ -146,9 +149,9 @@ class MeasuredLine {
   /// 拉开字距，行就能顶到右边（见 `createFragmentPainter` 的说明）。
   final double width;
 
-  /// 避头尾补偿后普通文字行占满的可用宽度，用于绘制和命中。
+  /// 保留书内对齐时，自动换行需要补足的目标宽度，用于绘制和命中。
   /// 混排行已在测量时分摊补偿，直接保存补偿后的片段坐标。
-  final double? punctuationTargetWidth;
+  final double? wrapTargetWidth;
 
   /// 显示层的英文断字连字符，不计入原文范围。
   final bool hyphenated;

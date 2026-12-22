@@ -63,6 +63,20 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
     final session = state.value;
     if (session == null) return;
     final chapter = session.chapters[index];
+    if (session.book.format.isImageArchive) {
+      requestScrollPosition(
+        Locator(
+          bookId: bookId,
+          contentVersion: session.book.contentVersion,
+          chapterId: chapter.id,
+          blockId: 'b0',
+          utf16Offset: 0,
+          imageY: fraction.clamp(0.0, 1.0),
+        ),
+        chapterOpening: chapterOpening,
+      );
+      return;
+    }
     final contents = ref.read(chapterContentRepositoryProvider);
     final source = _mode.isOriginal
         ? null
@@ -195,17 +209,23 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
     Locator anchor, {
     int? jumpToken,
     int? sectionOffset,
+    int? pictureOrdinal,
     bool atEnd = false,
   }) {
     final session = state.value;
     if (session == null || !session.scrolling) return false;
     if (jumpToken != session.scrollJump?.token) return false;
-    final index = session.chapters.indexWhere((c) => c.id == anchor.chapterId);
+    final index =
+        pictureOrdinal ??
+        session.chapters.indexWhere((c) => c.id == anchor.chapterId);
     if (index < 0) return false;
     state = AsyncData(
       session.copyWith(
         chapterIndex: index,
-        pdfAtEnd: session.book.format == BookFormat.pdf && atEnd,
+        pdfAtEnd:
+            (session.book.format == BookFormat.pdf ||
+                session.book.format.isImageArchive) &&
+            atEnd,
         content: content,
         scrollSectionOffset: sectionOffset,
         scrollAnchor: anchor,
@@ -215,18 +235,15 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
     reportDisplayArrival(anchor);
     if (jumpToken != null && jumpToken == speechScrollToken) {
       // 只有滚动显示器真实回报位置才算落位，发出跳转请求不代表已经显示。
-      _speechDiagnostics?.step(
-        'scrollArrived',
-        {
-          'token': jumpToken,
-          'chapter': index,
-          'anchor': listeningDiagnosticPosition(anchor),
-          'target': listeningDiagnosticPosition(
-            session.scrollJump?.locator,
-            relativeTo: anchor,
-          ),
-        },
-      );
+      _speechDiagnostics?.step('scrollArrived', {
+        'token': jumpToken,
+        'chapter': index,
+        'anchor': listeningDiagnosticPosition(anchor),
+        'target': listeningDiagnosticPosition(
+          session.scrollJump?.locator,
+          relativeTo: anchor,
+        ),
+      });
     }
     _scrollLanding?.complete();
     _scrollLanding = null;

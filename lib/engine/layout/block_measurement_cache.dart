@@ -1,27 +1,49 @@
 import 'measured_block.dart';
+import 'vertical/vertical_typesetting.dart';
 
-/// 一个阅读会话持有的小量块测量。键包含只读正文对象与完整测量参数。
-/// 取消的整章排版也可留下已完成的块，不保存进行中的结果或分页状态。
-class BlockMeasurementCache {
-  BlockMeasurementCache({this.capacity = 512, this.maxTextUnits = 200000});
+/// 横排保留行测量，竖排只保存可复用的字形与前进量。两种结果各有独立的容量预算。
+class BlockMeasurementCache extends _Measurements<MeasuredBlock> {
+  BlockMeasurementCache({super.capacity, super.maxTextUnits});
+  @override
+  int length(MeasuredBlock value) => value.text.length;
+}
+
+class VerticalMeasurements extends _Measurements<List<VerticalUnit>> {
+  VerticalMeasurements({super.capacity, super.maxTextUnits});
+  @override
+  int length(List<VerticalUnit> value) =>
+      value.isEmpty ? 1 : value.last.end + 1;
+}
+
+abstract class _Measurements<T extends Object> {
+  _Measurements({this.capacity = 512, this.maxTextUnits = 200000});
   final int capacity, maxTextUnits;
-  final _entries = <Object, MeasuredBlock>{};
+  final _entries = <Object, T>{};
   int _textUnits = 0;
-
-  MeasuredBlock? get(Object key) {
+  int hits = 0, misses = 0, evictions = 0;
+  int get textUnits => _textUnits;
+  int length(T value);
+  T? get(Object key) {
     final value = _entries.remove(key);
-    if (value != null) _entries[key] = value;
+    if (value != null) {
+      hits++;
+      _entries[key] = value;
+    } else {
+      misses++;
+    }
     return value;
   }
 
-  void put(Object key, MeasuredBlock value) {
+  void put(Object key, T value) {
     final previous = _entries.remove(key);
-    _textUnits -= previous?.text.length ?? 0;
-    if (value.text.length > maxTextUnits) return;
+    if (previous != null) _textUnits -= length(previous);
+    final cost = length(value);
+    if (cost > maxTextUnits) return;
     _entries[key] = value;
-    _textUnits += value.text.length;
+    _textUnits += cost;
     while (_entries.length > capacity || _textUnits > maxTextUnits) {
-      _textUnits -= _entries.remove(_entries.keys.first)!.text.length;
+      _textUnits -= length(_entries.remove(_entries.keys.first)!);
+      evictions++;
     }
   }
 

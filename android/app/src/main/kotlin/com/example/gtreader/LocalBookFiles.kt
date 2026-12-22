@@ -17,16 +17,24 @@ import android.system.StructStat
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.security.MessageDigest
 
 /** 仅枚举共享存储；文件内容仍交给原来的分块导入通道。 */
 class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
     private val browsableExtensions = setOf(
-        "txt", "epub", "mobi", "azw3", "pdf", "ttf", "otf", "ttc", "mdx", "mdd",
+        "txt", "epub", "mobi", "azw3", "pdf", "cbz", "zip", "ttf", "otf", "ttc", "mdx", "mdd",
         "css", "woff", "woff2", "png", "gif", "jpg", "jpeg", "svg", "webp", "bmp",
     )
     private val worker = Executors.newSingleThreadExecutor()
+    // 扫描按批排队，两路只读目录和文件属性。空闲后释放线程。
+    private val directoryReaders = ThreadPoolExecutor(
+        2, 2, 10, TimeUnit.SECONDS, LinkedBlockingQueue()
+    ).apply { allowCoreThreadTimeOut(true) }
     private var permissionResult: MethodChannel.Result? = null
     private var storageRoots: List<File>? = null
     private val transliterator by lazy {
@@ -51,7 +59,7 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
                                 }
                                 "list" -> {
                                     val extensions = call.argument<List<String>>("extensions")?.toSet()
-                                        ?: setOf("txt", "epub", "mobi", "azw3", "pdf")
+                                        ?: setOf("txt", "epub", "mobi", "azw3", "pdf", "cbz", "zip")
                                     require(extensions.isNotEmpty() && extensions.all {
                                         it in browsableExtensions })
                                     val dir = checkedFile(call.argument<String>("path")!!)
@@ -134,7 +142,7 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
         return file
     }
 
-    private fun supported(file: File, extensions: Set<String> = setOf("txt", "epub", "mobi", "azw3", "pdf")): Boolean =
+    private fun supported(file: File, extensions: Set<String> = setOf("txt", "epub", "mobi", "azw3", "pdf", "cbz", "zip")): Boolean =
         (file.isDirectory && !privateDirectory(file) ||
             file.isFile && file.extension.lowercase() in extensions) &&
             file.canonicalPath == file.absolutePath
@@ -147,7 +155,7 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
     }
 
     private fun entry(file: File, counts: Boolean,
-        extensions: Set<String> = setOf("txt", "epub", "mobi", "azw3", "pdf"),
+        extensions: Set<String> = setOf("txt", "epub", "mobi", "azw3", "pdf", "cbz", "zip"),
         info: StructStat? = try { Os.stat(file.path) } catch (_: ErrnoException) { null },
         sortDirectory: Boolean = true): Map<String, Any> {
         // One stat reads type, bytes and timestamp together. Keep millisecond API units.
@@ -167,24 +175,36 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
                     (extensions.none { ext -> ext in setOf("ttf", "otf", "ttc") } || it.isFile) } ?: -1) else -1)
     }
 
-    /** 智能导入不显示目录名；用同一次 lstat 判断类型、排除符号链接并取得文件属性。 */
+    /** 每个子项只查一次属性。null 表示目录暂时不可读，空列表表示确实没有候选。 */
+    private fun scanDirectory(path: String, extensions: Set<String>): List<Pair<File, StructStat>>? {
+        val children = try {
+            val parent = checkedFile(path)
+            // 两批之间目录可能被换成链接，不能改扫链接指向的另一个目录。
+            if (parent.path == path) parent.listFiles() else null
+        } catch (_: Exception) { null }
+        return children?.mapNotNull { file ->
+            val info = try { Os.lstat(file.path) } catch (_: ErrnoException) { return@mapNotNull null }
+            if (OsConstants.S_ISDIR(info.st_mode)) {
+                if (privateDirectory(file)) return@mapNotNull null
+            } else if (!OsConstants.S_ISREG(info.st_mode) || file.extension.lowercase() !in extensions) {
+                return@mapNotNull null
+            }
+            file to info
+        }
+    }
+
     private fun scanDirectories(paths: List<String>, extensions: Set<String>): Map<String, Any> {
+        // 在原来的工作线程准备好存储卷。invokeAll 按输入顺序返回，拼音排序器仍只在这里使用。
+        roots()
+        val batches = if (paths.size <= 1) paths.map { scanDirectory(it, extensions) }
+            else directoryReaders.invokeAll(paths.map { path ->
+                Callable { scanDirectory(path, extensions) }
+            }).map { it.get() }
         val entries = mutableListOf<Map<String, Any>>()
         val unavailable = mutableListOf<String>()
-        for (path in paths) {
-            val children = try {
-                val parent = checkedFile(path)
-                // 两批之间目录可能被换成链接；不能改扫链接指向的另一个目录。
-                if (parent.path == path) parent.listFiles() else null
-            } catch (_: Exception) { null }
-            if (children == null) { unavailable.add(path); continue }
-            for (file in children) {
-                val info = try { Os.lstat(file.path) } catch (_: ErrnoException) { continue }
-                if (OsConstants.S_ISDIR(info.st_mode)) {
-                    if (privateDirectory(file)) continue
-                } else if (!OsConstants.S_ISREG(info.st_mode) || file.extension.lowercase() !in extensions) {
-                    continue
-                }
+        for ((index, files) in batches.withIndex()) {
+            if (files == null) { unavailable.add(paths[index]); continue }
+            for ((file, info) in files) {
                 entries.add(entry(file, false, extensions, info, sortDirectory = false))
             }
         }

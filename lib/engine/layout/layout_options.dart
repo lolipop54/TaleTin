@@ -17,6 +17,7 @@ import '../styles/tag_defaults.dart';
 import '../styles/style_box_value.dart'
     show TextDecorationSpec, TextDecorationLine, TextDecorationLineStyle;
 import 'publication_font_set.dart';
+import 'text_flow_rules.dart';
 
 typedef PreparePublicationFonts = Future<LayoutOptions> Function(
   String,
@@ -187,7 +188,8 @@ class LayoutOptions {
     textScaler: textScaler,
     paperInset: Offset(paperInset.dx, scrollContentTop),
     paperRightInset: paperRightInset,
-    paperBottomInset: (scrollPaperHeight ?? contentHeight) - contentHeight - scrollContentTop,
+    paperBottomInset:
+        (scrollPaperHeight ?? contentHeight) - contentHeight - scrollContentTop,
     insertChapterTitle: insertChapterTitle,
     cssDark: cssDark,
     publicationFonts: publicationFonts,
@@ -314,7 +316,14 @@ class LayoutOptions {
   /// 123：合并块级排版时保留只有公式的行，重新生成排版及点击数据。
   /// 124：保留书内对齐的正文处理标点避头尾后的字距补偿。
   /// 125：避头尾补偿使用这一行的完整可用宽度。
-  static const int engineVersion = 125;
+  /// 126：代码块按源文件保留空行，封面和扉页可跟随正文竖排。
+  /// 127：同组等尺寸插图共用首图的分页尺寸，旧页数和图集内断点不能沿用。
+  /// 131：横排左右对齐正文按本行可用宽度补齐字距，旧缓存只保存避头尾行的补偿。
+  /// 132：浮动行内块约束插图和图注宽度，外层正文可沿图绕排。
+  /// 133：显式零宽边框和零边距不再隔开浮图与后文，旧页需重新绕排。
+  /// 134：浮图旁的正文换页后按本页实际可用宽度断行，旧断点和页数失效。
+  /// 135：同一文件各篇的贴边题图分别按纸面测量，旧图片位置和页数需要重算。
+  static const int engineVersion = 135;
 
   double get contentWidth => contentSize.width;
 
@@ -329,6 +338,11 @@ class LayoutOptions {
   ///
   /// 保留两个占位字符参与坐标换算；测量与绘制统一用2em空白替代，
   /// 避免字体把全角空格画成半角或零宽。缩进仍计入首行换行宽度。
+  // 引文中的普通段落也跟随阅读设置，容器和对齐例外由 allowsIndent 判断。
+  bool readerIndents(BlockKind kind) =>
+      settings.indent &&
+      (kind == BlockKind.paragraph || kind == BlockKind.quote);
+
   String get indentPrefix => '\u3000\u3000';
 
   /// 块内容宽度：引用块左右各缩进两字，列表项按层级左侧缩进。
@@ -509,14 +523,7 @@ class LayoutOptions {
   /// 块后是否需要两端对齐：代码、图注和明确居中／右对齐的块不拉伸。
   bool justifies(BlockKind kind, String? align) {
     if (align == 'center' || align == 'right' || align == 'left') return false;
-    return switch (kind) {
-      BlockKind.paragraph ||
-      BlockKind.listItem ||
-      BlockKind.quote ||
-      BlockKind.heading ||
-      BlockKind.footnote => true,
-      _ => false,
-    };
+    return TextFlowRules.isProse(kind) || kind == BlockKind.heading;
   }
 
   /// 块前是否补段距：标题与其后紧跟的块之间用段距的一半做呼吸，正文块之间用整段距。
@@ -531,6 +538,11 @@ class LayoutOptions {
   /// TextScaler 与引擎版本全部在内；颜色主题不在键内（换主题不重排）。
   String get layoutSignature => [
     'v$engineVersion',
+    // 图片、换行和表格的断页位置变了。旧竖排断点不能再用，横排键保留。
+    if (settings.writingMode != ReaderWritingMode.horizontal) ...[
+      'verticalFit15',
+      settings.pageTurnEffect.name == 'scroll',
+    ],
     readingGeometrySignature,
     // 旧版 Windows 量的是纯文字回退，不能沿用其分页、滚动断点或页数。
     if (Platform.isWindows) 'mathSvg1',
@@ -556,6 +568,8 @@ class LayoutOptions {
             .join(',');
     return [
       'cssDark$cssDark',
+      if (settings.writingMode != ReaderWritingMode.book)
+        settings.writingMode.name,
       if (paperInset != Offset.zero) 'paper${paperInset.dx},${paperInset.dy}',
       if (paperRightInset != null) 'right$paperRightInset',
       if (paperBottomInset != null) 'bottom$paperBottomInset',
@@ -592,3 +606,10 @@ class LayoutOptions {
     _ => true,
   };
 }
+
+/// 只转换沿行的起止端。段落方向不决定页序，明确的左右对齐也不翻转。
+String? resolveBookAlignment(String? align, bool rtl) => switch (align) {
+  'end' => rtl ? 'left' : 'right',
+  'start' || null when rtl => 'right',
+  _ => align,
+};

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 普通位图可能被系统先缩小再放大。单帧让系统直接按显示尺寸绘制。
+     只有这一张静态图，不轮播、不增加展示时间。 -->
+<animation-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:oneshot="true">
+    <item android:drawable="@drawable/splash_taletin" android:duration="0" />
+</animation-list>

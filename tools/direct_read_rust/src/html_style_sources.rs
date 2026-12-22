@@ -106,6 +106,8 @@ impl Html {
         let mut opening = true;
         let mut image_template = None;
         let mut opening_template = None;
+        let mut math_count = 0;
+        let mut first_math = None;
         let mut stack = find(&self.dom.document, "body")
             .map(|b| {
                 b.children
@@ -120,6 +122,13 @@ impl Html {
             let t = tag(&n);
             if ignored(t) || t == "style" || t == "link" {
                 continue;
+            }
+            // 借用已解析的正文节点，不把注释、脚本或纯文本里的标签当作公式。
+            if self.preview_math && t == "math" {
+                math_count += 1;
+                if first_math.is_none() {
+                    first_math = Some(n.clone());
+                }
             }
             // 已有的资源遍历同时记录“第一项为图片、紧随章题”的模板。
             if opening {
@@ -163,6 +172,13 @@ impl Html {
             }
             stack.extend(n.children.borrow().iter().rev().cloned());
         }
-        json!({"images":images,"links":links,"css":style_sources(&self.dom),"opening":opening_template})
+        let mut refs = json!({"images":images,"links":links,"css":style_sources(&self.dom),"opening":opening_template});
+        // 与需要两批转换的长段一致。仅返回一次临时提示，不写进书籍索引。
+        if math_count >= 18 {
+            if let Some(node) = first_math {
+                refs["firstMath"] = Value::String(crate::mathml::serialize(&node));
+            }
+        }
+        refs
     }
 }

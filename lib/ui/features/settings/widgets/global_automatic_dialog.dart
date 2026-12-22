@@ -93,7 +93,8 @@ class GlobalAutomaticDialog extends ConsumerWidget {
         ),
       );
     }
-    return AlertDialog(
+    return GtDialog(
+      kind: GtDialogKind.confirm,
       title: const Text('自动阅读默认值'),
       content: content,
       actions: [

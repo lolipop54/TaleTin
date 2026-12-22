@@ -29,5 +29,7 @@ class Bookmark {
       !locator.needsRelocation &&
       locator.chapterId == other.chapterId &&
       locator.blockId == other.blockId &&
-      locator.utf16Offset == other.utf16Offset;
+      locator.imageSide == other.imageSide &&
+      locator.utf16Offset == other.utf16Offset &&
+      ((locator.imageY ?? 0) - (other.imageY ?? 0)).abs() < 0.00001;
 }

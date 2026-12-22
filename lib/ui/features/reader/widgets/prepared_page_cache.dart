@@ -13,7 +13,10 @@ class PreparedPageCache {
   final _pages = <Object, PreparedPage>{};
   final _pending = <Object, Future<void>>{};
   Set<Object> _wanted = {};
+  Object? _nextDrag;
   bool _disposed = false;
+  PreparedFormulaImages? _formulas;
+  Object? _formulaOwner;
 
   Object _key(PageCanvas page, ImageConfiguration configuration) => (
     page.layout.bookId,
@@ -25,6 +28,10 @@ class PreparedPageCache {
 
   int get bytes {
     final counted = <String, List<ui.Image>>{};
+    return _pageBytes(counted) + (_formulas?.bytesOutside(counted) ?? 0);
+  }
+
+  int _pageBytes(Map<String, List<ui.Image>> counted) {
     return _pages.values.fold(
       0,
       (sum, page) => sum + page.countImageBytes(counted),
@@ -40,6 +47,23 @@ class PreparedPageCache {
   }
 
   void retain(List<PageCanvas> pages, ImageConfiguration configuration) {
+    if (_disposed) return;
+    _nextDrag = null;
+    final current = pages.firstOrNull;
+    final owner = current == null
+        ? null
+        : (
+            current.layout.bookId,
+            current.layout.contentVersion,
+            current.layout.chapterId,
+            current.theme.primary,
+            configuration,
+          );
+    if (owner != _formulaOwner) {
+      _formulas?.limitTo(0);
+      _formulas = null;
+      _formulaOwner = owner;
+    }
     _wanted = {for (final page in pages) _key(page, configuration)};
     for (final key in _pages.keys.toList()) {
       if (!_wanted.contains(key)) _pages.remove(key)!.dispose();
@@ -50,15 +74,18 @@ class PreparedPageCache {
   void remember(PreparedPage page, ImageConfiguration configuration) {
     if (_disposed || page.hasFailedImages) return;
     final key = _key(page.page, configuration);
-    if (!_wanted.contains(key)) return;
+    if (!_wanted.contains(key) && key != _nextDrag) return;
     final previous = _pages[key];
     if (previous != null && previous.sameImagesAs(page)) return;
     _pages.remove(key)?.dispose();
     _pages[key] = page.clone();
     // 三个阅读页通常远小于预算；极端图文页按实际解码字节淘汰，不能无界保留。
-    while (bytes > budgetBytes && _pages.isNotEmpty) {
+    var available = budgetBytes - _pageBytes({});
+    while (available < 0 && _pages.isNotEmpty) {
       _pages.remove(_pages.keys.first)!.dispose();
+      available = budgetBytes - _pageBytes({});
     }
+    _formulas?.limitTo(available);
   }
 
   bool contains(PageCanvas page, ImageConfiguration configuration) =>
@@ -78,6 +105,22 @@ class PreparedPageCache {
     return ready.cloneFor(page);
   }
 
+  /// 在途动画还持有当前三页。额外只认下一次拖动的一页，仍计入原图片预算。
+  /// 切换窗口后，未被新窗口接收的结果不能重新进入缓存。
+  Future<void> prepareForDrag(
+    PageCanvas page,
+    ImageConfiguration configuration,
+  ) {
+    if (_disposed) return Future.value();
+    final key = _key(page, configuration);
+    final old = _nextDrag;
+    if (old != null && old != key && !_wanted.contains(old)) {
+      _pages.remove(old)?.dispose();
+    }
+    _nextDrag = key;
+    return prepare(page, configuration);
+  }
+
   Future<void> prepare(PageCanvas page, ImageConfiguration configuration) {
     final key = _key(page, configuration);
     if (_disposed || contains(page, configuration)) return Future.value();
@@ -90,7 +133,16 @@ class PreparedPageCache {
     Object key,
   ) async {
     try {
-      final prepared = await PreparedPage.load(page, configuration);
+      if (_formulas == null &&
+          _formulaOwner != null &&
+          page.formulaColor != null) {
+        _formulas = PreparedFormulaImages(budgetBytes - _pageBytes({}));
+      }
+      final prepared = await PreparedPage.load(
+        page,
+        configuration,
+        formulas: _formulas,
+      );
       try {
         remember(prepared, configuration);
       } finally {
@@ -103,6 +155,9 @@ class PreparedPageCache {
 
   void dispose() {
     _disposed = true;
+    _formulas?.limitTo(0);
+    _formulas = null;
+    _nextDrag = null;
     _wanted = {};
     for (final page in _pages.values) {
       page.dispose();

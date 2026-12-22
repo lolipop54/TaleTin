@@ -21,6 +21,9 @@ import '../widgets/reading_day_sheet.dart';
 import '../widgets/reading_trend_card.dart';
 import '../widgets/statistics_overview.dart';
 
+const _maxContentWidth = 1648.0;
+const _heading = MainPageHeading(title: '统计');
+
 /// 阅读统计页：概览、阅读日历、阅读趋势和阅读勋章。
 class AchievementsView extends ConsumerWidget {
   const AchievementsView({super.key, this.artPrepared = false});
@@ -48,7 +51,7 @@ class AchievementsView extends ConsumerWidget {
             : const GtLoadingView(label: '正在读取阅读记录…'),
       );
     }
-    final page = AchievementRewardHost(
+    final content = AchievementRewardHost(
       child: _AchievementsPage(
         data: data,
         // 三个区块都使用同一份快照的日期，跨日准备期间不混用新旧日期。
@@ -61,6 +64,16 @@ class AchievementsView extends ConsumerWidget {
         },
       ),
     );
+    // Windows 固定页头只跟随主页切换。统计正文首次渐入时，插画不能再淡一次。
+    final page = defaultTargetPlatform == TargetPlatform.windows
+        ? Scaffold(
+            body: WindowsMainPageLayout(
+              heading: _heading,
+              maxContentWidth: _maxContentWidth,
+              child: content,
+            ),
+          )
+        : content;
     return artPrepared ? page : AchievementArtReady(child: page);
   }
 }
@@ -84,8 +97,6 @@ class _AchievementsPage extends StatefulWidget {
 }
 
 class _AchievementsPageState extends State<_AchievementsPage> {
-  static const _maxContentWidth = 1648.0;
-
   // 换布局时继续使用原来的年份、日期、趋势周期和柱子。
   final _calendarKey = GlobalKey();
   final _trendKey = GlobalKey();
@@ -93,13 +104,6 @@ class _AchievementsPageState extends State<_AchievementsPage> {
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
-    final windows = defaultTargetPlatform == TargetPlatform.windows;
-    final heading = MainPageHeading(
-      title: '统计',
-      subtitle: '以阅读，见更大的自己',
-      signature: const ('书页之间', '自有远方'),
-      columnGap: windows ? GtSpacing.s3 : 0,
-    );
     final retryButton = widget.error
         ? GtButton(
             onPressed: widget.retry,
@@ -111,46 +115,43 @@ class _AchievementsPageState extends State<_AchievementsPage> {
           _statisticsLayout(context, colors, box.maxWidth),
     );
     final wall = AchievementWall(data: widget.achievements);
-    final body = windows
-        ? WindowsMainPageLayout(
-            heading: heading,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.only(bottom: GtSpacing.s6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [?retryButton, statistics, wall],
-              ),
-            ),
-          )
-        : SafeArea(
-            bottom: false,
-            child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                GtSpacing.s5,
-                GtSpacing.s5,
-                GtSpacing.s5,
-                // 页面延伸到底栏后方，末尾留白保证最后一组勋章能滚出底栏。
-                GtSpacing.s6 + MediaQuery.paddingOf(context).bottom,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  heading,
-                  ?retryButton,
-                  const SizedBox(height: GtSpacing.s4),
-                  statistics,
-                  wall,
-                ],
-              ),
-            ),
-          );
-    final horizontalPadding = windows ? GtSpacing.s8 : GtSpacing.s5;
+    if (defaultTargetPlatform == TargetPlatform.windows) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.only(bottom: GtSpacing.s6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [?retryButton, statistics, wall],
+        ),
+      );
+    }
+    final body = SafeArea(
+      bottom: false,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          GtSpacing.s5,
+          GtSpacing.s5,
+          GtSpacing.s5,
+          // 页面延伸到底栏后方，末尾留白保证最后一组勋章能滚出底栏。
+          GtSpacing.s6 + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _heading,
+            ?retryButton,
+            const SizedBox(height: GtSpacing.s4),
+            statistics,
+            wall,
+          ],
+        ),
+      ),
+    );
     return Scaffold(
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: _maxContentWidth + 2 * horizontalPadding,
+          constraints: const BoxConstraints(
+            maxWidth: _maxContentWidth + 2 * GtSpacing.s5,
           ),
           child: body,
         ),

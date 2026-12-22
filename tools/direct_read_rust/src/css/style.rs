@@ -34,6 +34,15 @@ pub struct Computed {
     pub font_style: Option<&'static str>,
     pub font_family: Option<Vec<String>>,
     pub language: Option<String>,
+    pub writing_mode: Option<&'static str>,
+    pub own_writing_mode: bool,
+    pub text_orientation: Option<&'static str>,
+    pub text_combine: Option<String>,
+    pub ruby_position: Option<&'static str>,
+    pub column_count: Option<u8>,
+    pub column_fill: Option<&'static str>,
+    pub column_gap: Option<String>,
+    pub column_rule: Option<bool>,
     pub link_node: Option<usize>,
     pub reader_text_ink: bool,
     pub(super) link_ink: [Option<LinkInk>; 2],
@@ -279,7 +288,14 @@ impl Computed {
             out.insert("d".to_owned(), json!(value));
         }
         if let Some(value) = self.text_align {
-            out.insert("ta".to_owned(), json!(value));
+            // 只在 RTL 下需要区分 start/end 和明确的 left/right。
+            let align = match (self.direction.as_deref(), value) {
+                (Some("rtl"), _) => value,
+                (_, "start") => "left",
+                (_, "end") => "right",
+                _ => value,
+            };
+            out.insert("ta".to_owned(), json!(align));
         }
         if let Some(value) = self.text_align_last {
             out.insert("tal".to_owned(), json!(value));

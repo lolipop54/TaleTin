@@ -9,6 +9,7 @@ import '../../../../domain/repositories/storage_repository.dart';
 import '../../../../data/repositories/file_storage_repository.dart';
 import '../../../../data/repositories/file_chapter_content_repository.dart';
 import '../../../../platform/channels/installed_storage.dart';
+import 'update_view_model.dart';
 
 final storageRepositoryProvider = Provider<StorageRepository>((ref) {
   final listening = ref.watch(listeningServiceProvider);
@@ -18,6 +19,7 @@ final storageRepositoryProvider = Provider<StorageRepository>((ref) {
     cacheRoot: ref.watch(cacheRootPathProvider),
     originals: ref.watch(epubSourceRepositoryProvider),
     clearPictureCache: ref.watch(remotePictureLibraryProvider).clearCache,
+    clearUpdateCache: () => ref.read(updatesProvider).clearCache(),
     readInstalledStorage: readInstalledStorage,
     windowsExecutablePath: Platform.isWindows
         ? Platform.resolvedExecutable

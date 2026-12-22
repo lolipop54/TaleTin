@@ -27,6 +27,7 @@ import '../../core/diagnostics/import_timing.dart';
 import '../../core/diagnostics/reader_work_trace.dart';
 import '../../core/io/source_fingerprint.dart';
 import '../models/book.dart';
+import '../models/book_group.dart';
 import '../models/book_document.dart';
 import '../models/import_job.dart';
 import '../models/source_position_preparation.dart';
@@ -39,6 +40,7 @@ import '../services/book_content_change.dart';
 import '../services/text_preparation.dart';
 
 part 'import_result.dart';
+part 'import_format.dart';
 
 /// TXT 导入前由用户在预览里确认的编码与章节规则。
 class TxtImportChoice {
@@ -322,18 +324,7 @@ class ImportBooksUseCase {
         throw _sourceTooLarge;
       }
 
-      // 2) 真实格式探测（只认文件头，不信任扩展名）
-      final header = await _readHeader(sourceTmp);
-      final format = _parsers.probe(
-        FileProbe(
-          header: header,
-          sizeBytes: copied.byteCount,
-          fileName: picked.name,
-        ),
-      );
-      if (format == null) {
-        throw const ImportFailure(ImportErrorCode.unsupportedFormat);
-      }
+      final (header,format)=await _probeFile(sourceTmp,picked.name,copied.byteCount);
 
       // 同一路径（包含文件名）去重；改名、复制或移动后允许作为新书导入。
       var existing = reparse && replaceBookId != null
@@ -361,7 +352,7 @@ class ImportBooksUseCase {
           key: key,
           stage: ImportStage.duplicate,
           bookId: existing.id,
-          note: '书架中已有《${existing.title}》',
+          note: existing.groupId==privateGroupId?'书架中已有此书':'书架中已有《${existing.title}》',
         );
       }
 
@@ -500,9 +491,11 @@ class ImportBooksUseCase {
           existing != null &&
           await Directory(contentTarget).exists()) {
         // 重导入只有新解析全部成功才替换；提交失败还能恢复旧索引及资源。
+        final backup = p.join(stagingDir, 'previous_content');
+        await _storage.move(from: contentTarget, to: backup);
+        // 旧目录实际移走后才能登记回滚，否则备份失败时会误删原内容。
         replacedContent = contentTarget;
-        replacedBackup = p.join(stagingDir, 'previous_content');
-        await _storage.move(from: contentTarget, to: replacedBackup);
+        replacedBackup = backup;
       } else {
         await _storage.deleteRecursively(contentTarget);
       }
@@ -782,18 +775,5 @@ class ImportBooksUseCase {
       chapterCount: document.chapters.length,
       warnings: document.warnings,
     );
-  }
-
-  /// 读取文件头，用于格式探测与编码识别。
-  Future<Uint8List> _readHeader(String path) async {
-    final file = File(path);
-    final length = await file.length();
-    final size = length < headerBytes ? length : headerBytes;
-    final handle = await file.open();
-    try {
-      return await handle.read(size);
-    } finally {
-      await handle.close();
-    }
   }
 }

@@ -81,13 +81,7 @@ extension _InlineTextBoxMeasurement on BlockMeasurer {
       final style = styleTable![node.element.styleId ?? 0];
       final context = _lengthContext(style, width);
       final box = resolveBlockBox(style.box, context);
-      final m = style.block.margin?.resolve(context);
-      final margin = EdgeInsets.fromLTRB(
-        m?.left ?? 0,
-        m?.top ?? 0,
-        m?.right ?? 0,
-        m?.bottom ?? 0,
-      );
+      final margin = DisplayBoxLayout.inlineMargin(style, context);
       final sizes = BoxSizeResolver(
         context,
         style.size,
@@ -169,7 +163,7 @@ extension _InlineTextBoxMeasurement on BlockMeasurer {
             for (final point in boundaries)
               if (point > start && point < end) point - start,
           },
-        );
+        ).last!;
         var y = top;
         baseline = top;
         for (final (i, line) in inner.lines.indexed) {
@@ -225,7 +219,7 @@ extension _InlineTextBoxMeasurement on BlockMeasurer {
         baseline = top + (metrics.lastOrNull?.baseline ?? contentHeight);
       }
       final align = style.text.verticalAlign;
-      final lift = _inlineBaselineLift(
+      final lift = inlineBaselineLift(
         style,
         context,
         () => painter.computeLineMetrics().first.height,

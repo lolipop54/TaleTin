@@ -83,9 +83,46 @@ class _LazyMeasuredBlocks implements MeasuredBlockSource {
   late final bool _contentTitle;
   int _cursor;
   final int _endBlock;
+  // 随本段的迭代器保存。跨页背景可能延迟交付，必须等这一页真正取出。
+  int? lastPageIndex;
   bool _started = false;
   bool _exhausted = false;
   int _requested = -1;
+  bool _needsFormula = false;
+  Future<void>? get waitingForMath =>
+      _needsFormula ? measurer.mathNeededAt(_endBlock) : null;
+
+  /// 同步分页器开始放一块之前，确认这一步所依赖的后文也已经可读。
+  /// 空盒、背景图和连续标题不计入正文。只有整组判断才需要预读。
+  bool canStartBlock(int index) {
+    if (measurer.pendingFormulaBlock == null) return true;
+    if (has(index)) {
+      final block = this[index];
+      if (!block.positionedOverlay && block.tableId == null) {
+        if (block.kind != BlockKind.heading &&
+            block.kind != BlockKind.image &&
+            block.imageSize == null &&
+            measurer.displayTree?.portraits[block.blockId] == null) {
+          return true;
+        }
+        // 标题后可能接图和图注，人物题名后可能接肖像和生平。
+        var needed = 2;
+        for (var j = index + 1; has(j); j++) {
+          final next = this[j];
+          if (next.positionedOverlay || next.tableId != null) break;
+          if (next.isPageImage ||
+              next.collapsesThrough ||
+              next.kind == BlockKind.heading) {
+            continue;
+          }
+          if (--needed == 0) return true;
+        }
+      }
+    }
+    _needsFormula = true;
+    return false;
+  }
+
   int get cursor => _cursor;
   bool get needsCachedRows => values.length - _requested <= 3;
 
@@ -170,6 +207,119 @@ class _LazyMeasuredBlocks implements MeasuredBlockSource {
     }
   }
 
+  // 后台只提前处理马上会被分页器读取的长表。下一步 has() 可能为段后
+  // 留白或标题同页向前看几个块，所以在它进入同步测量前分批交出控制权。
+  final _readyTables = <String, List<MeasuredBlock>>{};
+  Iterable<PageSlice?> countSteps(Iterator<PageSlice?> pages) sync* {
+    final tree = measurer.displayTree!;
+    final large =
+        _tables.entries
+            .where(
+              (e) =>
+                  e.value.cells.length >= 32 &&
+                  tree.blockIndexById.containsKey(e.key) &&
+                  !_parallel.groups.containsKey(tree.blockIndexById[e.key]),
+            )
+            .toList()
+          ..sort(
+            (a, b) => tree.blockIndexById[a.key]!.compareTo(
+              tree.blockIndexById[b.key]!,
+            ),
+          );
+    var i = 0;
+    while (true) {
+      while (i < large.length) {
+        final entry = large[i];
+        final position = tree.blockIndexById[entry.key]!;
+        if (position > _cursor + 4) break;
+        i++;
+        if (position < _cursor) continue;
+        for (final batch in measureTableSteps(
+          entry.value,
+          _byId,
+          options,
+          cache: measurementCache,
+          styleTable: ChapterStyler.layoutTableOf(content),
+          displayTree: tree,
+          order: content.blocks,
+        )) {
+          if (batch == null) {
+            yield null;
+          } else {
+            _readyTables[entry.key] = batch;
+          }
+        }
+      }
+      if (!pages.moveNext()) break;
+      yield pages.current;
+    }
+  }
+
+  // 分页器可能向前读四块来决定标题同页、段间留白等。只对即将读取的
+  // 普通长段分次测量。整段完成后仍按原顺序入队，表格和浮动组独立处理。
+  final _readyParagraphs = <int, MeasuredBlock>{};
+  int _checkedThrough = -1;
+
+  Future<void>? prepareLongParagraph(
+    NeighborPause pause,
+    LayoutToken? token,
+    void Function(LayoutToken?) check,
+  ) {
+    if (_checkedThrough < _cursor - 1) _checkedThrough = _cursor - 1;
+    while (_checkedThrough < _cursor + 4 && _checkedThrough + 1 < _endBlock) {
+      if (measurer.mathNeededAt(_checkedThrough + 1) != null) break;
+      final i = ++_checkedThrough;
+      final block = content.blocks[i];
+      // 浮动组结束位置要到实际排版才知道，不抢先把组内正文当独立段落量。
+      if (_parallel.groups.containsKey(i)) {
+        _checkedThrough = i - 1;
+        break;
+      }
+      if (_tableIds.contains(block.id) ||
+          measurer.displayTree!.hiddenBlocks.contains(i) ||
+          blockTextOf(block).length < 768) {
+        continue;
+      }
+      return _measureLongParagraph(i, pause, () => check(token));
+    }
+    return null;
+  }
+
+  Future<void> _measureLongParagraph(
+    int i,
+    NeighborPause pause,
+    void Function() check,
+  ) async {
+    final block = content.blocks[i];
+    final watch = Stopwatch()..start();
+    var batches = 0;
+    Future<void> giveWay() async {
+      if ((++batches).isEven) {
+        await pause(inParagraph: true);
+      } else {
+        await Future<void>.delayed(Duration.zero);
+      }
+      check();
+      watch.reset();
+    }
+
+    try {
+      final result = measurer.measureSteps(
+        block,
+        withIndent: options.readerIndents(block.kind),
+        asChapterTitle: _contentTitle && i == 0,
+        breaks: (due: () => watch.elapsedMicroseconds >= 1350, pause: giveWay),
+      );
+      final measured = result is MeasuredBlock ? result : await result;
+      check();
+      _readyParagraphs[i] = measured;
+    } catch (_) {
+      // 取消这次预取后，同一任务仍可能被翻页请求接手，必须重新量这一段。
+      _checkedThrough = i - 1;
+      rethrow;
+    }
+  }
+
   /// 量下一块（表格按整块量）。返回是否还有内容可量。
   bool _measureNext() {
     if (!readerWorkTraceEnabled) return _measureNextBlock();
@@ -209,30 +359,30 @@ class _LazyMeasuredBlocks implements MeasuredBlockSource {
         _queue(group[i], sourceCursor: i == group.length - 1 ? _cursor : null);
       }
     } else if (table != null) {
-      final group = measureTable(
-        table,
-        _byId,
-        options,
-        cache: measurementCache,
-        // 增量分页也要按同一份样式表量单元格，否则粗体、颜色和上下标会丢。
-        styleTable: ChapterStyler.layoutTableOf(content),
-        displayTree: measurer.displayTree,
-        order: content.blocks,
-      );
+      final group =
+          _readyTables.remove(block.id) ??
+          measureTable(
+            table,
+            _byId,
+            options,
+            cache: measurementCache,
+            // 增量分页也要按同一份样式表量单元格，否则粗体、颜色和上下标会丢。
+            styleTable: ChapterStyler.layoutTableOf(content),
+            displayTree: measurer.displayTree,
+            order: content.blocks,
+          );
       for (var i = 0; i < group.length; i++) {
         // 表格整组按首格的游标续排：只有整组最后一块记游标，恢复时才不会从中间重开表格。
         _queue(group[i], sourceCursor: i == group.length - 1 ? _cursor : null);
       }
     } else if (!_tableIds.contains(block.id)) {
       _queue(
-        measurer.measure(
-          block,
-          withIndent:
-              options.settings.indent &&
-              (block.kind == BlockKind.paragraph ||
-                  block.kind == BlockKind.quote),
-          asChapterTitle: _contentTitle && ordinal == 0,
-        ),
+        _readyParagraphs.remove(ordinal) ??
+            measurer.measure(
+              block,
+              withIndent: options.readerIndents(block.kind),
+              asChapterTitle: _contentTitle && ordinal == 0,
+            ),
         sourceCursor: _cursor,
       );
     }
@@ -323,6 +473,7 @@ class _LazyMeasuredBlocks implements MeasuredBlockSource {
       if (wasEncoded) encodedThrough = _encoded.length;
     }
     _cursor = cursor;
+    _readyParagraphs.removeWhere((i, _) => i < cursor);
     _started = true;
     _exhausted = cursor >= content.blocks.length;
     _delivered = values.isEmpty ? null : values.last;
@@ -351,7 +502,7 @@ class _LazyMeasuredBlocks implements MeasuredBlockSource {
         if (_base + values.length <= index) break;
         continue;
       }
-      if (!_measureNext()) break;
+      if (measurer.mathNeededAt(_cursor) != null || !_measureNext()) break;
     }
     return index >= _base && index < _base + values.length;
   }

@@ -1,8 +1,14 @@
 import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+
+import '../../../core/widgets/gt_icon.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/di/book_group_providers.dart';
+import '../../../../app/di/app_providers.dart';
+import '../view_models/visible_shelf_books.dart';
 import '../../../../domain/models/book.dart';
 import '../../../../domain/models/book_group.dart';
 import '../../../../domain/repositories/book_group_repository.dart';
@@ -23,24 +29,47 @@ Future<void> showBookGroupSheet(
 }) async {
   final groups = await ref.read(bookGroupsProvider.future);
   if (!context.mounted) return;
+  final vm = ref.read(bookshelfProvider.notifier);
+  final sheet = BookGroupSheet(
+    groups: groups,
+    books: books,
+    repository: ref.read(bookGroupRepositoryProvider),
+    onDeleted: vm.groupDeleted,
+    onHidden: vm.leavePrivate,
+    onMoved: (ids, target) async {
+      vm.moved(ids, target);
+      if (!context.mounted) return;
+      // 面板先遮住旧书架，跨组后的书籍列表准备好再收起。
+      ref.invalidate(libraryBooksProvider);
+      await ref
+          .read(visibleShelfBooksProvider.future)
+          .then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    },
+    privateOpen: () => ref.read(bookshelfProvider).privateOpen,
+  );
+  if (defaultTargetPlatform == TargetPlatform.windows) {
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: ctx.gtColors.canvas,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(23)),
+        insetPadding: const EdgeInsets.all(16),
+        child: SizedBox(width: 446, child: sheet),
+      ),
+    );
+    return;
+  }
   await showModalBottomSheet<bool>(
     context: context,
     useRootNavigator: true,
     isScrollControlled: true,
     showDragHandle: false,
     shape: const RoundedRectangleBorder(),
-    backgroundColor: context.gtColors.surface,
+    backgroundColor: context.gtColors.canvas,
     sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
         ? AnimationStyle.noAnimation
         : null,
-    builder: (_) => EdgeToEdgeSheet(
-      child: BookGroupSheet(
-        groups: groups,
-        books: books,
-        repository: ref.read(bookGroupRepositoryProvider),
-        onDeleted: ref.read(bookshelfProvider.notifier).groupDeleted,
-      ),
-    ),
+    builder: (_) => EdgeToEdgeSheet(child: sheet),
   );
 }
 
@@ -52,7 +81,13 @@ class BookGroupSheet extends StatefulWidget {
     this.books = const [],
     required this.repository,
     this.onDeleted,
+    this.onHidden,
+    this.onMoved,
+    this.privateOpen,
   });
+  final VoidCallback? onHidden;
+  final Future<void> Function(Set<String>, String?)? onMoved;
+  final bool Function()? privateOpen;
   final List<BookGroup> groups;
   final List<Book> books;
   final BookGroupRepository repository;
@@ -62,7 +97,12 @@ class BookGroupSheet extends StatefulWidget {
 }
 
 class _BookGroupSheetState extends State<BookGroupSheet> {
-  late List<BookGroup> groups = [...widget.groups];
+  late List<BookGroup> groups = widget.groups
+      .where((g) => !g.isPrivate)
+      .toList();
+  late BookGroup privacy =
+      widget.groups.where((g) => g.isPrivate).firstOrNull ??
+      defaultPrivateGroup;
   late final memberships = widget.books.map((b) => b.groupId).toSet();
   bool sorting = false;
   bool busy = false;
@@ -88,10 +128,15 @@ class _BookGroupSheetState extends State<BookGroupSheet> {
       error = null;
     });
     try {
-      await widget.repository.moveBooks(
-        widget.books.map((b) => b.id).toSet(),
-        id,
-      );
+      final ids = widget.books.map((b) => b.id).toSet();
+      final fromPrivate = memberships.contains(privateGroupId);
+      if (fromPrivate && widget.privateOpen?.call() != true) {
+        throw StateError('分组已锁定');
+      }
+      await widget.repository.moveBooks(ids, id, fromPrivate: fromPrivate);
+      if (!sameShelfScope(fromPrivate ? privateGroupId : null, id)) {
+        await widget.onMoved?.call(ids, id);
+      }
       if (mounted) Navigator.pop(context, true);
     } catch (appError, appStack) {
       AppErrors.report(appError, appStack, operation: '移动书籍失败');
@@ -167,6 +212,30 @@ class _BookGroupSheetState extends State<BookGroupSheet> {
     }
   }
 
+  Future<void> toggleHidden() async {
+    if (busy || sorting) return;
+    setState(() => busy = true);
+    try {
+      final next = await widget.repository.setPrivateHidden(!privacy.hidden);
+      if (!mounted) return;
+      setState(() {
+        privacy = next;
+        error = null;
+      });
+      if (next.hidden) {
+        widget.onHidden?.call();
+        if (memberships.contains(privateGroupId) && mounted) {
+          Navigator.pop(context);
+        }
+      }
+    } catch (e, s) {
+      AppErrors.report(e, s, operation: '修改分组显示失败');
+      if (mounted) setState(() => error = '分组设置未保存，请重试');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> edit(BookGroup group) async {
     if (busy || sorting) return;
     final edited = await showBookGroupDialog(
@@ -176,6 +245,7 @@ class _BookGroupSheetState extends State<BookGroupSheet> {
     );
     if (edited == null || !mounted) return;
     setState(() {
+      if (edited.isPrivate) privacy = edited;
       groups = [for (final row in groups) row.id == edited.id ? edited : row];
       error = null;
     });
@@ -190,7 +260,7 @@ class _BookGroupSheetState extends State<BookGroupSheet> {
       error = null;
     });
     if (canMoveBooks) {
-      SystemToast.show('退出多选后，长按书架分组标签可编辑分组').ignore();
+      SystemToast.show('退出多选后，点击分组标签右侧的编辑按钮可编辑分组').ignore();
     }
   }
 
@@ -217,7 +287,35 @@ class _BookGroupSheetState extends State<BookGroupSheet> {
                     Expanded(
                       child: Text(
                         canMoveBooks ? '移动到分组' : '编辑分组',
-                        style: GtText.sectionTitle(colors.textPrimary),
+                        style: GtText.sectionTitle(colors.textPrimary)
+                            .copyWith(fontSize: 18),
+                      ),
+                    ),
+                    GtButton.raw(
+                      key: const ValueKey('book-group-create'),
+                      onPressed: busy || sorting ? null : create,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                          horizontal: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            GtIcon(
+                              GtIcons.plus,
+                              size: 18,
+                              color: colors.actionPrimary,
+                            ),
+                            Text(
+                              '新建分组',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: colors.actionPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     GtButton(
@@ -241,23 +339,33 @@ class _BookGroupSheetState extends State<BookGroupSheet> {
                   key: const ValueKey('book-group-list'),
                   shrinkWrap: true,
                   buildDefaultDragHandles: false,
-                  padding: EdgeInsets.zero,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 22),
                   onReorderItem: reorder,
                   header: BookGroupRow(
                     key: const ValueKey('book-group-ungrouped'),
+                    first: true,
+                    last: groups.isEmpty,
                     name: '未分组',
                     selected:
                         memberships.length == 1 && memberships.single == null,
                     onTap: canSelectGroup ? () => move(null) : null,
                   ),
-                  footer: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: GtButton(
-                        key: const ValueKey('book-group-create'),
-                        onPressed: busy || sorting ? null : create,
-                        child: const Text('新建分组'),
-                      ),
+                  footer: Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: BookGroupRow(
+                      key: const ValueKey('book-group-private'),
+                      name: privacy.name,
+                      first: true,
+                      last: true,
+                      private: true,
+                      hidden: privacy.hidden,
+                      selected:
+                          memberships.length == 1 &&
+                          memberships.single == privateGroupId,
+                      onTap: canSelectGroup ? () => move(privateGroupId) : null,
+                      showActions: !sorting,
+                      onEdit: busy ? null : () => edit(privacy),
+                      onDelete: busy ? null : toggleHidden,
                     ),
                   ),
                   children: [
@@ -265,6 +373,7 @@ class _BookGroupSheetState extends State<BookGroupSheet> {
                       BookGroupRow(
                         key: ValueKey('book-group-${groups[i].id}'),
                         name: groups[i].name,
+                        last: i == groups.length - 1,
                         selected:
                             memberships.length == 1 &&
                             memberships.single == groups[i].id,

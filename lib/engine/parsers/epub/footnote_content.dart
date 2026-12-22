@@ -148,7 +148,7 @@ String? footnoteTextFromHtml(
   if (numberedNote != null && !_inSemanticNote(element)) {
     final back = _leadingNoteLink(element);
     final href = back?.attributes['href'];
-    // 「注＋数字」也可能是普通链接。没有同号的段首回链时沿用普通跳转。
+    // 「注20」「〔一〕」也可能是普通链接。没有同号的段首回链时沿用普通跳转。
     if (back == null ||
         href == null ||
         noteMarkerKey(back.text) != numberedNote) {

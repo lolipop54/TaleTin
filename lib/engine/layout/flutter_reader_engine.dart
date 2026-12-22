@@ -20,6 +20,9 @@ import '../selection/selection_rects.dart';
 import 'chapter_layout.dart';
 import 'layout_cache.dart';
 import 'block_measurement_cache.dart';
+import 'vertical/writing_direction.dart';
+import 'vertical/vertical_paginator.dart';
+import '../../platform/channels/reading_fonts.dart';
 import 'english_hyphenation.dart';
 import 'layout_options.dart';
 import '../normalization/content_fingerprint.dart';
@@ -62,6 +65,14 @@ class FlutterReaderEngine extends ReaderEngine {
   }
 
   final LayoutCheckpointStore? checkpoints;
+  LayoutCheckpointStore? get _verticalStore =>
+      ReaderDeliveryExperiments.checkpoint &&
+          const bool.fromEnvironment(
+            'GT_VERTICAL_CHECKPOINTS',
+            defaultValue: true,
+          )
+      ? checkpoints
+      : null;
   final PreparePublicationFonts? prepareFonts;
 
   Future<LayoutOptions>? _fontPreparation(LayoutRequest request) {
@@ -73,6 +84,7 @@ class FlutterReaderEngine extends ReaderEngine {
 
   final LayoutCache _cache;
   final _measurements = BlockMeasurementCache();
+  final verticalMeasurements = VerticalMeasurements();
   final _tasks = <Object, ChapterLayoutTask>{};
   final _opening = <Object, Future<ChapterLayoutTask>>{};
   int _allInvalidation = 0;
@@ -90,7 +102,11 @@ class FlutterReaderEngine extends ReaderEngine {
     bool atEnd = false,
     LayoutToken? token,
   }) async {
-    if (!ReaderDeliveryExperiments.incremental && request.sections == null) {
+    // 短章直接交付准确页数。较长的竖排章沿用已有的按需请求、取消和后台调度。
+    final vertical = _vertical(request);
+    if (vertical
+        ? request.sections == null && request.content.textLength < 8192
+        : !ReaderDeliveryExperiments.incremental && request.sections == null) {
       return layoutChapter(request, token: token);
     }
     final task = await _taskFor(request);
@@ -103,6 +119,7 @@ class FlutterReaderEngine extends ReaderEngine {
       foregroundBudgetUs: request.targetFirst ? 4000 : 2000,
       deferCheckpointEncoding: request.targetFirst,
       allowPageRestart: request.allowPageRestart,
+      pauseNeighbor: request.pauseNeighbor,
     );
   }
 
@@ -134,7 +151,9 @@ class FlutterReaderEngine extends ReaderEngine {
       request.contentVersion,
       request.chapter.id,
       digest,
-      options.chapterSignature,
+      _vertical(request)
+          ? '${options.chapterSignature}|vertical3|${ReadingFonts.environmentRevision}'
+          : options.chapterSignature,
       options.contentSize,
     );
     var task = _tasks.remove(key);
@@ -170,6 +189,25 @@ class FlutterReaderEngine extends ReaderEngine {
     LayoutOptions options,
   ) async {
     final sections = request.sections;
+    if (sections == null && _vertical(request)) {
+      final paginator = await VerticalPaginator.open(
+        request.content,
+        options,
+        title: request.chapter.title,
+        measurements: verticalMeasurements,
+      );
+      return ChapterLayoutTask(
+        bookId: request.bookId,
+        contentVersion: request.contentVersion,
+        chapter: request.chapter,
+        content: request.content,
+        options: options,
+        vertical: paginator,
+        verticalMeasurements: verticalMeasurements,
+        verticalStore: _verticalStore,
+        onExactPages: _reporter(request),
+      );
+    }
     if (sections != null) {
       return ChapterLayoutTask(
         bookId: request.bookId,
@@ -178,6 +216,9 @@ class FlutterReaderEngine extends ReaderEngine {
         content: null,
         options: options,
         indexedSections: sections,
+        verticalSections: _vertical(request),
+        verticalMeasurements: verticalMeasurements,
+        verticalStore: _verticalStore,
         prepareSectionOptions:
             prepareFonts == null || !options.settings.useBookFontsInSimplified
             ? null
@@ -264,6 +305,7 @@ class FlutterReaderEngine extends ReaderEngine {
     LayoutRequest request, {
     LayoutToken? token,
   }) async {
+    final vertical = _vertical(request);
     if (request.sections != null) {
       return layoutWindow(request, token: token);
     }
@@ -279,27 +321,38 @@ class FlutterReaderEngine extends ReaderEngine {
         bookId: request.bookId,
         contentVersion: request.contentVersion,
         chapterId: request.chapter.id,
-        layoutSignature: options.chapterSignature,
+        layoutSignature:
+            '${options.chapterSignature}${vertical ? '|vertical3|${ReadingFonts.environmentRevision}' : ''}',
       );
       final cached = _cache.get(key);
       trace?.details['hit'] = cached != null;
       if (cached != null) {
-        _recordCompleteChapter(request, options, cached);
+        if (!vertical) _recordCompleteChapter(request, options, cached);
         return cached;
       }
 
-      final layout = await ChapterLayout.produce(
-        bookId: request.bookId,
-        contentVersion: request.contentVersion,
-        chapter: request.chapter,
-        content: request.content,
-        options: options,
-        token: token,
-        measurementCache: _measurements,
-      );
+      final layout = await (vertical
+          ? ChapterLayout.produceVertical(
+              measurements: verticalMeasurements,
+              bookId: request.bookId,
+              contentVersion: request.contentVersion,
+              chapter: request.chapter,
+              content: request.content,
+              options: options,
+              token: token,
+            )
+          : ChapterLayout.produce(
+              bookId: request.bookId,
+              contentVersion: request.contentVersion,
+              chapter: request.chapter,
+              content: request.content,
+              options: options,
+              token: token,
+              measurementCache: _measurements,
+            ));
       // 结果产出后才入缓存：取消的排版不会污染后续请求
       _cache.put(key, layout);
-      _recordCompleteChapter(request, options, layout);
+      if (!vertical) _recordCompleteChapter(request, options, layout);
       return layout;
     } catch (error) {
       trace?.finish(status: error.runtimeType.toString());
@@ -308,6 +361,14 @@ class FlutterReaderEngine extends ReaderEngine {
       trace?.finish();
     }
   }
+
+  // 分节请求只提供索引，不能访问整章正文。强制竖排和原书竖排章
+  // 已在上游选择整章入口，横排长章继续按需读取小节。
+  bool _vertical(LayoutRequest request) => usesVerticalWriting(
+    request.book?.format,
+    request.sections == null ? request.content : null,
+    request.options.settings,
+  );
 
   void _recordCompleteChapter(
     LayoutRequest request,
@@ -421,6 +482,7 @@ class FlutterReaderEngine extends ReaderEngine {
     _current = null;
     _cache.invalidate(bookId: bookId);
     _measurements.clear();
+    verticalMeasurements.clear();
     _tasks.removeWhere((_, task) {
       if (bookId != null && task.bookId != bookId) return false;
       task.dispose(reason: LayoutCancellationReason.layoutInvalidated);

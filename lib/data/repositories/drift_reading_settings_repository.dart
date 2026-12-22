@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 
 import '../../domain/models/reading_settings.dart';
+import '../../domain/models/picture_reading.dart';
 import '../../domain/models/custom_reading_theme.dart';
 import '../../domain/models/reading_theme_ids.dart';
 import '../../domain/repositories/reading_settings_repository.dart';
@@ -21,6 +22,26 @@ class DriftReadingSettingsRepository implements ReadingSettingsRepository {
 
   /// 全局阅读默认值的键
   static const _typographyKey = 'typography';
+
+  @override
+  Future<PictureOptions> loadPictureOptions(String bookId) async =>
+      PictureOptions.fromJson(
+        await _readJson(
+              scope: _bookScope,
+              scopeId: bookId,
+              key: 'pictureOptions',
+            ) ??
+            const {},
+      );
+
+  @override
+  Future<void> savePictureOptions(String bookId, PictureOptions options) =>
+      _writeJson(
+        scope: _bookScope,
+        scopeId: bookId,
+        key: 'pictureOptions',
+        json: options.toJson(),
+      );
   static const _fontOrderKey = 'fontOrder';
 
   /// 阅读主题的键

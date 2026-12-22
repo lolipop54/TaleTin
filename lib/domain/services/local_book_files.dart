@@ -1,5 +1,12 @@
 import 'document_platform.dart';
 
+enum LocalFilesMode { smart, folders }
+
+abstract interface class LocalFilesModeRepository {
+  Future<Map<LocalFilePurpose, LocalFilesMode>> load();
+  Future<void> save(LocalFilePurpose purpose, LocalFilesMode mode);
+}
+
 enum LocalFilePurpose {
   books,
   fonts,
@@ -26,14 +33,14 @@ enum LocalFilePurpose {
         }
       : this == fonts
       ? const {'ttf', 'otf', 'ttc'}
-      : const {'txt', 'epub', 'mobi', 'azw3', 'pdf'};
+      : const {'txt', 'epub', 'mobi', 'azw3', 'pdf', 'cbz', 'zip'};
   String get emptyMessage => this == dictionaries
       ? '没有找到 MDX 词典文件'
       : this == dictionaryResources
       ? '没有找到词典资源文件'
       : this == fonts
       ? '没有找到 TTF、OTF、TTC 字体文件'
-      : '没有找到 TXT、EPUB、MOBI、AZW3、PDF 文件';
+      : '没有找到 TXT、EPUB、MOBI、AZW3、PDF、CBZ、ZIP 文件';
 }
 
 /// 手机共享存储中的目录或书籍，路径只在设备文件服务中使用。
@@ -80,7 +87,15 @@ abstract class LocalBookFiles {
   Future<List<LocalBookEntry>> list(
     String path, {
     bool counts = true,
-    Set<String> extensions = const {'txt', 'epub', 'mobi', 'azw3', 'pdf'},
+    Set<String> extensions = const {
+      'txt',
+      'epub',
+      'mobi',
+      'azw3',
+      'pdf',
+      'cbz',
+      'zip',
+    },
   });
 
   /// 一次列出一批目录的直接子项；单个目录不可读不影响同批其他目录。

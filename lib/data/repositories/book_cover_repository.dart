@@ -184,6 +184,7 @@ class DriftBookCoverRepository implements BookCoverRepository {
   @override
   Future<void> saveGlobal(
     BookFormat format, {
+    bool hideText = false,
     BookCoverPreset? preset,
     Uint8List? image,
     String? existingImage,
@@ -209,7 +210,11 @@ class DriftBookCoverRepository implements BookCoverRepository {
               scopeId: '',
               key: '$preferenceKey:${format.code}',
               valueJson: jsonEncode(
-                BookCoverChoice(preset: preset, imagePath: relative).toJson(),
+                BookCoverChoice(
+                  preset: preset,
+                  imagePath: relative,
+                  hideText: hideText,
+                ).toJson(),
               ),
               updatedAt: DateTime.now().toUtc(),
             ),
@@ -244,8 +249,28 @@ class DriftBookCoverRepository implements BookCoverRepository {
   }
 
   @override
+  Future<void> setTextHidden(Iterable<String> ids, bool hidden) =>
+      _saveBooks(ids, hideText: hidden, textOnly: true);
+
+  @override
   Future<void> save(
     Iterable<String> ids, {
+    bool hideText = false,
+    BookCoverPreset? preset,
+    Uint8List? image,
+    String? existingImage,
+  }) => _saveBooks(
+    ids,
+    hideText: hideText,
+    preset: preset,
+    image: image,
+    existingImage: existingImage,
+  );
+
+  Future<void> _saveBooks(
+    Iterable<String> ids, {
+    required bool hideText,
+    bool textOnly = false,
     BookCoverPreset? preset,
     Uint8List? image,
     String? existingImage,
@@ -272,9 +297,40 @@ class DriftBookCoverRepository implements BookCoverRepository {
         await created.writeAsBytes(image, flush: true);
       }
       // 空选择也保留，明确选择原书封面时不能再被全局设置覆盖。
-      final choice = BookCoverChoice(preset: preset, imagePath: relative);
+      final selectedCover = BookCoverChoice(
+        preset: preset,
+        imagePath: relative,
+        hideText: hideText,
+      );
       await db.transaction(() async {
-        for (final id in selected) {
+        final current = textOnly ? await loadBooks(selected) : null;
+        final defaults = textOnly ? await loadGlobal() : null;
+        for (final book in existing) {
+          final id = book.id;
+          var choice = selectedCover;
+          if (textOnly) {
+            // 批量只改文字时不能把第一本的封面复制给其他书。
+            final previous = current![id];
+            if (previous == null || previous.followFormat) {
+              final format = defaults![BookFormat.fromCode(book.format)];
+              if (hideText == (format?.hideText ?? false)) {
+                // 切回格式默认的显示状态时，恢复完整继承。
+                if (previous != null) {
+                  await (db.delete(db.preferences)..where(
+                        (t) =>
+                            t.scope.equals('book') &
+                            t.scopeId.equals(id) &
+                            t.key.equals(preferenceKey),
+                      ))
+                      .go();
+                }
+                continue;
+              }
+              choice = BookCoverChoice(followFormat: true, hideText: hideText);
+            } else {
+              choice = previous.withHiddenText(hideText);
+            }
+          }
           await db
               .into(db.preferences)
               .insertOnConflictUpdate(
@@ -393,6 +449,7 @@ class DriftBookCoverRepository implements BookCoverRepository {
                 BookCoverChoice(
                   preset: choice?.preset,
                   imagePath: selectedTarget,
+                  hideText: choice?.hideText ?? false,
                 ).toJson(),
               ),
             ),

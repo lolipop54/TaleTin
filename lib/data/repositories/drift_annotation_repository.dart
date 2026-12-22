@@ -12,6 +12,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../domain/models/annotation.dart';
 import '../../domain/models/annotation_query.dart';
+import '../../domain/models/book_group.dart';
 import '../../domain/models/book.dart';
 import '../../domain/models/bookmark.dart';
 import '../../domain/models/locator.dart';
@@ -49,6 +50,7 @@ class DriftAnnotationRepository implements AnnotationRepository {
     final b = _db.books;
     final query = _db.select(a).join([innerJoin(b, b.id.equalsExp(a.bookId))])
       ..where(a.kind.isIn(_textKinds));
+    query.where(b.groupId.isNull() | b.groupId.equals(privateGroupId).not());
     if (filter.bookId != null) query.where(a.bookId.equals(filter.bookId!));
     final keyword = filter.keyword.trim().toLowerCase();
     if (keyword.isNotEmpty) {
@@ -91,7 +93,7 @@ class DriftAnnotationRepository implements AnnotationRepository {
     final a = _db.annotations;
     final b = _db.books;
     final query = _db.selectOnly(b, distinct: true)
-      ..addColumns([b.id, b.title, b.status])
+      ..addColumns([b.id, b.title, b.status, b.groupId])
       ..join([innerJoin(a, a.bookId.equalsExp(b.id))])
       ..where(a.kind.isIn(_textKinds))
       ..orderBy([OrderingTerm.asc(b.title), OrderingTerm.asc(b.id)]);
@@ -102,6 +104,7 @@ class DriftAnnotationRepository implements AnnotationRepository {
             row.read(b.id)!,
             row.read(b.title)!,
             BookStatus.fromCode(row.read(b.status)!),
+            isPrivate: row.read(b.groupId) == privateGroupId,
           ),
       ],
     );
@@ -158,6 +161,13 @@ class DriftAnnotationRepository implements AnnotationRepository {
   @override
   Future<void> removeBookmark(String id) async {
     await (_db.delete(_db.annotations)..where((t) => t.id.equals(id))).go();
+  }
+
+  @override
+  Future<void> clearBookmarks(String bookId) async {
+    await (_db.delete(_db.annotations)
+          ..where((t) => t.bookId.equals(bookId) & t.kind.equals(bookmarkKind)))
+        .go();
   }
 
   @override
@@ -236,5 +246,13 @@ class DriftAnnotationRepository implements AnnotationRepository {
   @override
   Future<void> deleteAnnotation(String id) async {
     await (_db.delete(_db.annotations)..where((t) => t.id.equals(id))).go();
+  }
+
+  @override
+  Future<void> clearBookNotes(String bookId) async {
+    // 与 watchAnnotations 使用同一组类型，一次删除，避免逐条刷新或只删掉一部分。
+    await (_db.delete(
+      _db.annotations,
+    )..where((t) => t.bookId.equals(bookId) & t.kind.isIn(_textKinds))).go();
   }
 }

@@ -27,6 +27,19 @@ extension ChapterTailCount on ChapterLayoutTask {
         await knownWindow?.call(window, _windowOffset(window), _txtWindowCount);
     _checkActive(token);
     if (known != null) return known;
+    if (verticalSections) {
+      final body = await _indexedSections!.readSectionForCount(window);
+      final active = await prepareSectionOptions?.call(body) ?? options;
+      final result = await paginateVertical(
+        body,
+        active,
+        token: token,
+        title: window == 0 ? chapter.title : '',
+      );
+      _checkActive(token);
+      _rememberCount(window, result.pages.length);
+      return result.pages.length;
+    }
     final source = await _sectionCountSource(window, token);
     final count = await _countFrom(source, _windowOffset(window), 0, token);
     _rememberCount(window, count);
@@ -82,11 +95,17 @@ extension ChapterTailCount on ChapterLayoutTask {
   ) async {
     _checkActive(token);
     if (_windowTailCounts[blockId] case final known?) return known;
+    if (verticalSections) {
+      final page = await ensure(txtWindow: window, atEnd: true, token: token);
+      if (!page.spreadStarts.contains(blockId)) return null;
+      return _windowTailCounts[blockId] =
+          page.pageCount - await page.sectionStartPage(blockId);
+    }
     final source = await _sectionCountSource(window, token, from: blockId);
     final tree = source.measurer.displayTree!;
     final index = tree.blockIndexById[blockId];
     if (index == null ||
-        !_spreadStarts(source.content, options, tree).contains(blockId)) {
+        !spreadChapterStarts(source.content, options, tree).contains(blockId)) {
       return null;
     }
     if (index == 0) {

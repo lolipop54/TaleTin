@@ -8,6 +8,7 @@ import '../../../../domain/services/reading_statistics_summary.dart';
 import '../../../../domain/services/reading_trend.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
+import '../../../core/widgets/brush_section_title.dart';
 import '../../../core/widgets/gt_button.dart';
 import '../view_models/statistics_providers.dart';
 import 'statistics_card.dart';
@@ -45,7 +46,7 @@ class _ReadingTrendCardState extends State<ReadingTrendCard> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const StatisticsSectionTitle('阅读趋势'),
+        const BrushSectionTitle('阅读趋势', atPageEdge: true),
         const SizedBox(height: GtSpacing.s3),
         StatisticsCard(
           key: const ValueKey('reading-trend'),
@@ -60,10 +61,11 @@ class _ReadingTrendCardState extends State<ReadingTrendCard> {
                 child: _periodTabs(colors, surface, dark),
               ),
               Padding(
-                // 双栏年历用左栏的高度来定方格大小，保留原有的纵向空间。
-                padding: EdgeInsets.symmetric(
-                  horizontal: GtSpacing.s4,
-                  vertical: widget.wide ? GtSpacing.s6 : GtSpacing.s4,
+                padding: EdgeInsets.fromLTRB(
+                  GtSpacing.s4,
+                  widget.wide ? 20 : 16,
+                  GtSpacing.s4,
+                  widget.wide ? 22 : 16,
                 ),
                 child: _TrendChart(
                   key: ValueKey(_period),
@@ -87,7 +89,7 @@ class _ReadingTrendCardState extends State<ReadingTrendCard> {
         if (period == _period) return;
         setState(() {
           _period = period;
-          _buckets = readingTrend(widget.summary, _period);
+          _buckets = readingTrend(widget.summary, period);
         });
       },
     ),
@@ -362,24 +364,61 @@ class _TrendChartState extends State<_TrendChart> {
           padding: EdgeInsets.only(left: axisWidth),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final width = constraints.maxWidth / buckets.length;
-              final labelWidth = MediaQuery.textScalerOf(context).scale(32);
+              final scaler = MediaQuery.textScalerOf(context);
+              final width = constraints.maxWidth;
+              final columnWidth = width / buckets.length;
+              final last = buckets.length - 1;
+              // 只减少横轴刻度。保留首尾两根柱的标签，避免窄屏或大字号时叠字。
+              final spacing = switch (widget.period) {
+                ReadingTrendPeriod.week => 30.0,
+                ReadingTrendPeriod.month => 42.0,
+                ReadingTrendPeriod.year => 24.0,
+              };
+              final monthly = widget.period == ReadingTrendPeriod.month;
+              final available = monthly ? width : width - columnWidth;
+              final intervals = (available / scaler.scale(spacing))
+                  .floor()
+                  .clamp(1, monthly ? 6 : last);
+              final naturalWidth = scaler.scale(38);
+              final labelWidth = math.min(naturalWidth, (width + 20) / 2);
+
+              Widget tick(int index) {
+                final date = buckets[index].date;
+                final text = switch (widget.period) {
+                  ReadingTrendPeriod.week =>
+                    index == last ? '今天' : _weekdays[date.weekday - 1],
+                  ReadingTrendPeriod.month => '${date.month}/${date.day}',
+                  ReadingTrendPeriod.year =>
+                    index == 0 || index == last
+                        ? '${date.month}月'
+                        : '${date.month}',
+                };
+                final center = columnWidth * (index + .5);
+                final label = Text(
+                  text,
+                  style: labelStyle,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                );
+                return Positioned(
+                  left: (center - labelWidth / 2).clamp(
+                    -10.0,
+                    width - labelWidth + 10,
+                  ),
+                  width: labelWidth,
+                  child: labelWidth < naturalWidth
+                      ? FittedBox(fit: BoxFit.scaleDown, child: label)
+                      : label,
+                );
+              }
+
               return SizedBox(
-                height: MediaQuery.textScalerOf(context).scale(16),
+                height: scaler.scale(16),
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    for (final (index, bucket) in buckets.indexed)
-                      if (_tick(index, bucket.date) case final tick?)
-                        Positioned(
-                          left: width * (index + .5) - labelWidth / 2,
-                          width: labelWidth,
-                          child: Text(
-                            tick,
-                            textAlign: TextAlign.center,
-                            style: labelStyle,
-                          ),
-                        ),
+                    for (var i = 0; i <= intervals; i++)
+                      tick((i * last / intervals).round()),
                   ],
                 ),
               );
@@ -390,19 +429,8 @@ class _TrendChartState extends State<_TrendChart> {
     );
   }
 
-  String? _tick(int index, DateTime date) => switch (widget.period) {
-    ReadingTrendPeriod.week => _weekdays[index],
-    ReadingTrendPeriod.month =>
-      (index == 0 ||
-              (date.day % 5 == 0 && index < widget.buckets.length - 2) ||
-              index == widget.buckets.length - 1)
-          ? '${date.day}'
-          : null,
-    ReadingTrendPeriod.year => '${date.month}',
-  };
-
   String _label(DateTime date) => widget.period == ReadingTrendPeriod.year
-      ? '${date.month}月'
+      ? '${date.year}年${date.month}月'
       : _dayLabel(date);
 
   Widget _bar({

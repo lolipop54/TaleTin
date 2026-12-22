@@ -6,11 +6,18 @@ import '../../../core/theme/gt_tokens.dart';
 const bookmarkRibbonColor = GtPalette.danger;
 const bookmarkRibbonSize = Size(16, 28);
 const bookmarkRibbonRight = 18.0;
-final bookmarkRibbonSvg =
-    '<svg width="16" height="28" viewBox="0 0 16 28" xmlns="http://www.w3.org/2000/svg"><path d="M0 0H16V28L8 22L0 28Z" fill="#${bookmarkRibbonColor.toARGB32().toRadixString(16).substring(2)}"/></svg>';
+Color bookmarkColor(bool dark) =>
+    dark ? GtPalette.dangerDark : bookmarkRibbonColor;
+
+// 书签路径相同，两种颜色的 SVG 各生成一次。
+final bookmarkRibbonSvg = _ribbonSvg(bookmarkRibbonColor);
+final bookmarkRibbonSvgDark = _ribbonSvg(GtPalette.dangerDark);
+String _ribbonSvg(Color color) =>
+    '<svg width="16" height="28" viewBox="0 0 16 28" xmlns="http://www.w3.org/2000/svg"><path d="M0 0H16V28L8 22L0 28Z" fill="#${color.toARGB32().toRadixString(16).substring(2)}"/></svg>';
 
 class BookmarkRibbonPainter extends CustomPainter {
-  const BookmarkRibbonPainter({this.outline = false});
+  const BookmarkRibbonPainter({this.outline = false, this.dark = false});
+  final bool dark;
   final bool outline;
   @override
   void paint(Canvas canvas, Size size) {
@@ -26,12 +33,13 @@ class BookmarkRibbonPainter extends CustomPainter {
     canvas.drawPath(
       path,
       Paint()
-        ..color = bookmarkRibbonColor
+        ..color = bookmarkColor(dark)
         ..style = outline ? PaintingStyle.stroke : PaintingStyle.fill
         ..strokeWidth = 1.5,
     );
   }
 
   @override
-  bool shouldRepaint(BookmarkRibbonPainter old) => old.outline != outline;
+  bool shouldRepaint(BookmarkRibbonPainter old) =>
+      old.outline != outline || old.dark != dark;
 }

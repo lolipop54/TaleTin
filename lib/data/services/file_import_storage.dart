@@ -17,6 +17,28 @@ import '../../domain/services/import_storage.dart';
 import '../../domain/models/book_document.dart';
 import 'remove_redundant_txt_copy.dart' as txt_cleanup;
 
+/// Windows 上刚写完的正文目录可能仍被短暂占用。只重试同卷重命名，
+/// 不重复解析或写数据库。目标已出现时不能覆盖它，持续失败仍保留原错误。
+Future<void> renameWindowsImportDirectory(Directory source, String to) async {
+  for (var attempt = 0; ; attempt++) {
+    try {
+      await source.rename(to);
+      return;
+    } on FileSystemException catch (error) {
+      // 拒绝访问、共享冲突、锁冲突。五次等待合计最多 620 毫秒。
+      if (attempt >= 5 ||
+          !const {5, 32, 33}.contains(error.osError?.errorCode)) {
+        rethrow;
+      }
+      await Future<void>.delayed(Duration(milliseconds: 20 << attempt));
+      if (await FileSystemEntity.type(to, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        rethrow;
+      }
+    }
+  }
+}
+
 class FileImportStorage implements ImportStorage {
   FileImportStorage({Directory? libraryRoot, Directory? cacheRoot})
     : _libraryOverride = libraryRoot,
@@ -73,8 +95,10 @@ class FileImportStorage implements ImportStorage {
   @override
   Future<int> directorySize(String path) async {
     final images = await _bookPictureDirectory(path);
-    return await _directorySize(path) +
-        (images == null ? 0 : await _directorySize(images));
+    return Isolate.run(
+      () =>
+          _directorySize(path) + (images == null ? 0 : _directorySize(images)),
+    );
   }
 
   Future<String?> _bookPictureDirectory(String path) async {
@@ -84,14 +108,17 @@ class FileImportStorage implements ImportStorage {
     return p.join(cache.path, 'remote-pictures', p.basename(path));
   }
 
-  Future<int> _directorySize(String path) async {
+  static int _directorySize(String path) {
     final dir = Directory(path);
-    if (!await dir.exists()) return 0;
+    if (FileSystemEntity.typeSync(path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return 0;
+    }
     var total = 0;
-    await for (final entity in dir.list(recursive: true, followLinks: false)) {
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
       if (entity is! File) continue;
       try {
-        total += await entity.length();
+        total += entity.lengthSync();
       } on FileSystemException {
         // 统计失败不影响删除：按 0 计
       }
@@ -186,7 +213,11 @@ class FileImportStorage implements ImportStorage {
       await File(from).rename(to);
       return;
     }
-    await source.rename(to);
+    if (Platform.isWindows) {
+      await renameWindowsImportDirectory(source, to);
+    } else {
+      await source.rename(to);
+    }
   }
 
   @override
@@ -223,15 +254,19 @@ class FileImportStorage implements ImportStorage {
 StorageDeletion _deleteAndCount(String path) {
   var freed = 0;
   var failed = false;
-  void remove(String current) {
+  // 目录列举已经区分了普通文件和链接。文件不再逐个重复查询类型。
+  // 单独传入的根和递归进入的目录仍在进入前检查，始终不跟随链接。
+  void remove(String current, {bool regularFile = false}) {
     try {
-      final type = FileSystemEntity.typeSync(current, followLinks: false);
+      final type = regularFile
+          ? FileSystemEntityType.file
+          : FileSystemEntity.typeSync(current, followLinks: false);
       if (type == FileSystemEntityType.notFound) return;
       if (type == FileSystemEntityType.link) {
         Link(current).deleteSync();
       } else if (type == FileSystemEntityType.directory) {
         for (final child in Directory(current).listSync(followLinks: false)) {
-          remove(child.path);
+          remove(child.path, regularFile: child is File);
         }
         Directory(current).deleteSync();
       } else {

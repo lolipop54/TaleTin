@@ -20,6 +20,24 @@ class _ReaderCanvas extends StatelessWidget {
 }
 
 extension _ReaderPagePreparation on _PageAreaState {
+  // 动画期间只准备解码图片和文字。提前画整页会与眼前的动画争用绘制时间。
+  Future<void> _prepareNextDrag(PageCanvas page) async {
+    final configuration = createLocalImageConfiguration(context);
+    try {
+      await _pageMaterials.prepareForDrag(page, configuration);
+      if (!mounted) return;
+      final ready = _pageMaterials.find(page, configuration);
+      if (ready == null) return;
+      try {
+        ready.prepareText();
+      } finally {
+        ready.dispose();
+      }
+    } on Object {
+      // 这次准备不阻拦当前动画，实际翻页仍按当时的画面和资源状态重新查找。
+    }
+  }
+
   void _prepareWindow(
     ChapterLayout source,
     int index,

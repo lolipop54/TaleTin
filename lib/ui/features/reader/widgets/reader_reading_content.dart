@@ -46,9 +46,12 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
   var _originalKey = GlobalKey();
   var _pageKey = GlobalKey<_PageAreaState>();
   var _scrollKey = GlobalKey<OriginalScrollAreaState>();
+  final _pictureViewport = PictureScrollViewport();
+  var _pictureScrollKey = GlobalKey<PictureScrollAreaState>();
   var _textScrollKey = GlobalKey<SimplifiedScrollAreaState>();
   var _pdfKey = GlobalKey<PdfReaderAreaState>();
   final _spreadKey = GlobalKey<_ReaderSpreadAreaState>();
+  final _stripKey = GlobalKey<_ReaderSpreadAreaState>();
   Book? _displayBook;
   OriginalLayoutController? _displayOriginal;
   Object? _reportedOriginalError;
@@ -58,6 +61,7 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
   ReadingTheme get theme => widget.theme;
   ReaderSettingsState get settings =>
       widget.settings.forViewport(MediaQuery.sizeOf(context).width);
+
   bool get settingsReady => widget.settingsReady;
 
   @override
@@ -108,6 +112,12 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
             .isLoading) {
       return false;
     }
+    // 跳到另一张图时，会话可能已经发布而画布尚未替换，不能提前撤下跳转遮罩。
+    if (current.book.format.isImageArchive &&
+        !current.scrolling &&
+        !spreadShowsSession(ref.read(visibleSpreadProvider(bookId)), current)) {
+      return false;
+    }
     if (ref.read(readerSessionProvider(bookId).notifier).displayTarget !=
         null) {
       return false;
@@ -118,8 +128,12 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
         return OriginalReaderArea.ready(_originalKey);
       }
     }
+    if (_pictureScrollKey.currentState case final scroll?) {
+      return scroll.isReady;
+    }
     if (_textScrollKey.currentState case final scroll?) return scroll.isReady;
     if (_pdfKey.currentState case final pdf?) return pdf.isReady;
+    if (_stripKey.currentState case final strip?) return strip.isReady;
     if (_spreadKey.currentState case final spread?) return spread.isReady;
     return _pageKey.currentState?.isReady ?? false;
   }
@@ -142,6 +156,7 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
       _originalKey = GlobalKey();
       _pageKey = GlobalKey<_PageAreaState>();
       _scrollKey = GlobalKey<OriginalScrollAreaState>();
+      _pictureScrollKey = GlobalKey<PictureScrollAreaState>();
       _textScrollKey = GlobalKey<SimplifiedScrollAreaState>();
       _pdfKey = GlobalKey<PdfReaderAreaState>();
       _reportedOriginalError = null;
@@ -161,6 +176,14 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
       desktopScrolling: desktop
           ? settings.settings.pageTurnEffect == PageTurnEffect.scroll
           : null,
+      desktopReverseReading:
+          settings.pictures?.rtl ??
+          session != null &&
+              readsRightToLeft(
+                session.book.format,
+                session.content,
+                settings.settings,
+              ),
       onDesktopShortcut: widget.onDesktopShortcut,
       wheelReadyDetails: readerTurnStateDiagnosticsEnabled
           ? () => {
@@ -176,17 +199,30 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
               if (_pdfKey.currentState case final pdf?) {
                 await pdf.scrollBy(delta);
               } else {
-                await _textScrollKey.currentState?.scrollBy(delta);
+                if (_stripKey.currentState case final strip?) {
+                  await strip.scrollBy(delta);
+                } else {
+                  await _pictureScrollKey.currentState?.scrollBy(delta);
+                  await _textScrollKey.currentState?.scrollBy(delta);
+                }
               }
             }
           : null,
+      // Windows 统一入口先于内部滚动列表接到滚轮，按当前阅读器转发。
       onDesktopZoom:
-          desktop &&
-              session?.book.format == BookFormat.pdf &&
-              settings.settings.layoutMode.isOriginal
+          desktop && settings.pictures != null && session?.scrolling == true
+          ? (delta, position) =>
+                _pictureScrollKey.currentState?.zoomFromWheel(delta, position)
+          : desktop &&
+                session?.book.format == BookFormat.pdf &&
+                settings.settings.layoutMode.isOriginal
           ? (delta, position) =>
                 _pdfKey.currentState?.zoomFromWheel(delta, position)
           : null,
+      canContinueZoom: () =>
+          !searchBusy &&
+          !jumpBusy &&
+          _pictureScrollKey.currentState?.zoomPending == true,
       onTurn: (forward, {required allowRapid}) async {
         if (ReaderTurnStateDiagnostics.tracingWheel) {
           ReaderTurnStateDiagnostics.record('wheel.target', {
@@ -203,8 +239,12 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
         }
         if (_spreadKey.currentState case final spread?) {
           await spread.turn(forward, allowRapid: allowRapid);
+        } else if (_stripKey.currentState case final strip?) {
+          await strip.turn(forward);
         } else if (_pdfKey.currentState case final pdf?) {
           await pdf.volumeTurn(forward, allowRapid: allowRapid);
+        } else if (_pictureScrollKey.currentState case final scroll?) {
+          await scroll.volumeTurn(forward);
         } else if (_textScrollKey.currentState case final scroll?) {
           await scroll.volumeTurn(forward);
         } else if (ReadingLayoutMode.originalIncluded &&
@@ -250,8 +290,26 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
                   if (MediaQuery.viewInsetsOf(context).bottom == 0) {
                     _originalViewport = constraints.biggest;
                   }
-                  final body = _body(context, ref, sessionAsync, session);
-                  return ReaderDisplayTransition(
+                  final content = _body(context, ref, sessionAsync, session);
+                  // 分页的返回提示已画在书页里。滚动时也把提示放进截图范围，
+                  // 跳回原处时由整张旧画面一起淡出，不会提前消失或重复绘制。
+                  final body = session?.scrolling == true
+                      ? Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            content,
+                            if (state.panel == ReaderPanel.none &&
+                                !state.controlsVisible)
+                              SearchReturnBar(
+                                bookId: bookId,
+                                theme: theme,
+                                statusBar: widget.statusBar,
+                                navigationBar: widget.navigationBar,
+                              ),
+                          ],
+                        )
+                      : content;
+                  final transition = ReaderDisplayTransition(
                     key: _transitionKey,
                     onWorkChanged: (busy) {
                       _barPageCovered = busy;
@@ -276,7 +334,9 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
                             .confirmCurrentSimplifiedPage();
                       }
                     },
-                    viewport: originalPaged || widget.sideContents ? _originalViewport : null,
+                    viewport: originalPaged || widget.sideContents
+                        ? _originalViewport
+                        : null,
                     reflow: originalPaged
                         ? (
                             settings.settings.fontSize,
@@ -292,7 +352,14 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
                             MediaQuery.textScalerOf(context),
                             ref.watch(statusInfoVisibleProvider).value,
                           )
-                        : searchBusy,
+                        // 切换文字方向也会替换整页内容。保留已读画面，
+                        // 等目标方向的分页或滚动内容就绪后一次换上。
+                        : (
+                            searchBusy,
+                            reading.layoutMode.isOriginal
+                                ? null
+                                : reading.writingMode,
+                          ),
                     display: (
                       reading.layoutMode,
                       reading.layoutMode.isOriginal && reading.spreadEnabled,
@@ -348,6 +415,27 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
                             )
                           : body,
                     ),
+                  );
+                  bool canDrag() =>
+                      mounted &&
+                      !searchBusy &&
+                      !jumpBusy &&
+                      !state.controlsVisible &&
+                      state.selection == null &&
+                      state.panel == ReaderPanel.none &&
+                      reading.pageTurnEffect == PageTurnEffect.scroll;
+                  return PaperScrollDrag(
+                    hit: (point) => canDrag()
+                        ? _textScrollKey.currentState?.paperDragAt(point)
+                        : null,
+                    strip: () {
+                      final area = _stripKey.currentState;
+                      if (area == null || !canDrag() || !area.isReady) return null;
+                      return ReaderDisplayTransition.switchingDisplay(area.context)
+                          ? area._strip.motion
+                          : null;
+                    },
+                    child: transition,
                   );
                 },
               ),
@@ -412,6 +500,43 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
     if (settings.settings.pageTurnEffect == PageTurnEffect.scroll &&
         (!settings.settings.layoutMode.isOriginal ||
             !session.book.format.supportsOriginalLayout)) {
+      if (settings.pictures != null) {
+        if (!session.scrolling) return const SizedBox.expand();
+        return PictureScrollArea(
+          key: _pictureScrollKey,
+          viewport: _pictureViewport,
+          session: session,
+          settings: settings,
+        );
+      }
+      final vertical = readsRightToLeft(
+        session.book.format,
+        session.content,
+        settings.settings,
+      );
+      // 混排书切章后按目标正文再选一次滚动轴。横向窗口复用竖排页，不读纵向像素位置。
+      if (vertical == session.scrolling && session.currentAnchor != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              ref.read(readerSessionProvider(bookId)).value != session ||
+              settings.settings.pageTurnEffect != PageTurnEffect.scroll) {
+            return;
+          }
+          unawaited(
+            ref
+                .read(readerSessionProvider(bookId).notifier)
+                .switchReadingDisplay(settings.settings.layoutMode, !vertical),
+          );
+        });
+      }
+      if (vertical) {
+        return _ReaderSpreadArea(
+          key: _stripKey,
+          bookId: bookId,
+          session: session,
+          settings: settings,
+        );
+      }
       return SimplifiedScrollArea(
         key: _textScrollKey,
         bookId: bookId,
@@ -420,7 +545,7 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
       );
     }
 
-    if (settings.settings.spreadEnabled &&
+    if ((settings.pictures != null || settings.settings.spreadEnabled) &&
         !settings.settings.layoutMode.isOriginal) {
       return _ReaderSpreadArea(
         key: _spreadKey,

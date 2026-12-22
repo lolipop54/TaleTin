@@ -1,6 +1,23 @@
 part of 'block_measure.dart';
 
 extension BlockImageMeasurement on BlockMeasurer {
+  // 正立图片在两种正文方向下使用同一个包含框。这里不重复应用 img 自身的百分比。
+  double imageContainerWidth(ContentBlock block) =>
+      _insetOf(block, _styleOf(block)).containerWidth;
+
+  String? imageAlignment(ContentBlock block) =>
+      _imageAlignment(_styleOf(block));
+
+  // 横排与竖排按同一优先级选择对齐，图片本身的自动外边距优先于段落。
+  String? _imageAlignment(ResolvedBlockStyle style) {
+    final margin = style.computed.block.margin;
+    return margin?.left?.isAuto == true
+        ? (margin?.right?.isAuto == true ? 'center' : 'right')
+        : margin?.right?.isAuto == true
+        ? 'left'
+        : style.align;
+  }
+
   /// 图片如果落在书内的引用框／背景框里，左右内边距要缩小可用宽度，
   /// 上下内边距计入块高度，盒子才会连续地包住图片。
   MeasuredBlock _measureImage(ContentBlock block) {
@@ -35,6 +52,33 @@ extension BlockImageMeasurement on BlockMeasurer {
       );
     }
     final style = _styleOf(block);
+    final viewport = Size(options.contentWidth, options.contentHeight);
+    if (paginated &&
+        normalFlow &&
+        displayTree?.blockIndexById.length == 1 &&
+        (block.resourceWidth ?? 0) > 0 &&
+        (block.resourceHeight ?? 0) > 0 &&
+        oversizedImagePage(style.computed, viewport)) {
+      final size = containPageImage(
+        Size(block.resourceWidth!.toDouble(), block.resourceHeight!.toDouble()),
+        viewport,
+      );
+      final gap = math.max(0.0, (viewport.height - size.height) / 2);
+      return MeasuredBlock(
+        blockId: block.id,
+        kind: block.kind,
+        resourcePath: block.resourcePath,
+        alt: block.alt,
+        noteLink: block.noteLink,
+        altIsFootnote: block.altIsFootnote,
+        imageSize: size,
+        align: 'center',
+        layoutWidth: viewport.width,
+        height: viewport.height,
+        bodyTop: gap,
+        bodyBottom: gap,
+      );
+    }
     final spacing = _insetOf(block, style);
     final box = spacing.box;
     final index = displayTree?.blockIndexById[block.id];
@@ -49,9 +93,8 @@ extension BlockImageMeasurement on BlockMeasurer {
     final margin = style.computed.block.margin;
     final left = pixels(margin?.left) ?? 0.0;
     final right = pixels(margin?.right) ?? 0.0;
-    final opening = displayTree?.openingArtwork;
-    final edges = !positioned && normalFlow && opening?.id == block.id
-        ? opening!.edges
+    final edges = !positioned && normalFlow
+        ? displayTree?.openingArtworkEdges[block.id] ?? 0
         : 0;
     final leftBleed = edges & 1 != 0
         ? options.paperInset.dx + spacing.left + left
@@ -59,7 +102,7 @@ extension BlockImageMeasurement on BlockMeasurer {
     final rightBleed = edges & 4 != 0
         ? options.rightPaperInset + spacing.rightSpace + right
         : 0.0;
-    final topBleed = edges & 2 != 0 ? options.paperInset.dy : 0.0;
+    final topBleed = paginated && edges & 2 != 0 ? options.paperInset.dy : 0.0;
     final maxWidth = math.max(
       1.0,
       options.contentWidth +
@@ -83,17 +126,32 @@ extension BlockImageMeasurement on BlockMeasurer {
             options.paperInset != Offset.zero ||
             options.paperRightInset != null);
     // 滚动可以看完超过一屏的大图，只给分页和单独贴上沿的图保留高度上限。
-    final fillsPaperWidth = !paginated && edges & 5 != 0;
+    final sides = edges & 5;
+    final fillsPaperWidth = !paginated && sides != 0;
+    // 单侧贴边时保留图片或父框的原定宽度，只补这一侧的纸边。
+    // 左右都贴边的通栏图仍按整张纸的宽度排。矮屏等比缩小后也要靠指定的边。
+    var artworkWidth = maxWidth;
+    if (paperArtwork && (sides == 1 || sides == 4)) {
+      final width = BoxSizeResolver.widthOf(
+        context,
+        style.computed.size,
+        box,
+      ).use(spacing.containerWidth);
+      final extra = sides == 1
+          ? options.paperInset.dx
+          : options.rightPaperInset;
+      artworkWidth = math.min(maxWidth, width + extra);
+    }
     final size = paperArtwork
         ? Size(
                 block.resourceWidth!.toDouble(),
                 block.resourceHeight!.toDouble(),
               ) *
               math.min(
-                maxWidth / block.resourceWidth!,
-                 fillsPaperWidth
-                     ? double.infinity
-                     : maxHeight / block.resourceHeight!,
+                artworkWidth / block.resourceWidth!,
+                fillsPaperWidth
+                    ? double.infinity
+                    : maxHeight / block.resourceHeight!,
               )
         : imageSizeIn(
             block,
@@ -104,13 +162,11 @@ extension BlockImageMeasurement on BlockMeasurer {
             maxHeight,
             spacing.containerHeight,
           );
-    final align = positioned
+    final align = positioned || sides == 1
         ? 'left'
-        : margin?.left?.isAuto == true
-        ? (margin?.right?.isAuto == true ? 'center' : 'right')
-        : margin?.right?.isAuto == true
-        ? 'left'
-        : style.align;
+        : sides == 4
+        ? 'right'
+        : _imageAlignment(style);
     final imageLeft = positioned
         ? DisplayPosition.offset(
             style.computed,

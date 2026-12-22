@@ -80,8 +80,8 @@ class SearchMenuAppearance {
   Color _iconColor(int i) {
     if (i == 3) return _closeColor;
     final unavailable = (i == 0 && !previous) || (i == 2 && !next);
-    final waiting = busy && i == (returnProgress ? 1 : activeButton);
-    // 可点击状态仍统一防止重复操作，颜色只反映边界或本次点击。
+    // 返回按钮会和旧页一起淡出。等待时只禁用点击，避免旧页截图先变浅一帧。
+    final waiting = busy && !returnProgress && i == activeButton;
     return unavailable || waiting
         ? Color.lerp(colors.textMuted, colors.surface, .65)!
         : colors.textMuted;

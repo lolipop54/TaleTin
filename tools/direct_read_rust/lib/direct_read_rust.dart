@@ -134,11 +134,14 @@ class NativeTxtStream implements Finalizable {
 /// Dart keeps the existing book-resource URI rules; Rust owns parsing and conversion.
 class NativeHtml implements Finalizable {
   /// Decode the original EPUB bytes in Rust, using the batch BOM rules.
-  NativeHtml.bytes(Uint8List source)
+  NativeHtml.bytes(Uint8List source, {bool previewMath = false})
     : _handle = withNativeInput(
         source,
-        (p, n) =>
-            gt_html_bytes(p, n, ProcessingFeatures.htmlAllocations ? 1 : 0),
+        (p, n) => gt_html_bytes(
+          p,
+          n,
+          (ProcessingFeatures.htmlAllocations ? 1 : 0) | (previewMath ? 2 : 0),
+        ),
       ) {
     _finalizer.attach(
       this,
@@ -171,19 +174,23 @@ class NativeHtml implements Finalizable {
     Map<String, Object> metadata, {
     bool statisticsOnly = false,
     bool buildTextMap = false,
-  }) => withNativeInput(
-    utf8.encode(jsonEncode(metadata)),
+  }) =>
+      jsonDecode(
+            _convertJson(
+              jsonEncode(metadata),
+              (statisticsOnly ? 1 : 0) | (buildTextMap ? 2 : 0),
+            ),
+          )
+          as Map<String, dynamic>;
+
+  String _convertJson(String metadata, int flags) => withNativeInput(
+    utf8.encode(metadata),
     (input, length) => withNativeResult(
-      (o) => gt_html_convert(
-        _handle,
-        input,
-        length,
-        (statisticsOnly ? 1 : 0) | (buildTextMap ? 2 : 0),
-        o,
-      ),
-      (b) => jsonDecode(utf8.decode(b)) as Map<String, dynamic>,
+      (o) => gt_html_convert(_handle, input, length, flags, o),
+      (b) => utf8.decode(b),
     ),
   );
+
   Map<String, dynamic> anchorPositions(Map<String, Object> metadata) =>
       withNativeInput(
         utf8.encode(jsonEncode(metadata)),
@@ -283,5 +290,62 @@ class NativeHtmlBatch implements Finalizable {
       gt_html_batch_close(_handle);
       _handle = nullptr;
     }
+  }
+}
+
+/// 一次分段阅读最多保留同一章的一份条件样式。输入包含原始样式规则、
+/// 全章元素和本次阅读环境，每一项都相同才可以复用。只保存不可变的字符串，
+/// 预读传入后台时不必再复制每个节点的计算结果和原生句柄。
+final class NativeSectionStyles {
+  String? _request;
+  String? _response;
+  bool _sharedRecords = false;
+
+  /// 最近一次返回的样式是否含有可按对象身份复用的只读记录。
+  bool get sharedRecords => _sharedRecords;
+
+  int get retainedCodeUnits =>
+      (_request?.length ?? 0) + (_response?.length ?? 0);
+
+  Map<String, dynamic> _decode(String text) {
+    final result = jsonDecode(text) as Map<String, dynamic>;
+    final records = result.remove('sectionStyles')?['styles'] as List?;
+    _sharedRecords = records != null;
+    if (records != null) {
+      // 仅节点样式是整数引用。字体列表和错误信息仍按原格式传递。
+      result.updateAll((key, value) => value is int ? records[value] : value);
+    }
+    return result;
+  }
+
+  Map<String, dynamic> resolve(Map program, Map<String, Object> environment) {
+    final input = jsonEncode({
+      'compactSectionStyles': true,
+      'styleProgram': program,
+      'cssEnvironment': environment,
+    });
+    if (input == _request) {
+      return _decode(_response!);
+    }
+    final native = NativeHtml('<html><body></body></html>');
+    try {
+      final output = native._convertJson(input, 0);
+      final styles = _decode(output);
+      // 两个字符串合计最多 512 Ki 个 UTF-16 码元。大章照常计算，不长留整章结果。
+      if (styles['cssError'] == null &&
+          input.length + output.length <= 512 * 1024) {
+        _request = input;
+        _response = output;
+      }
+      return styles;
+    } finally {
+      native.close();
+    }
+  }
+
+  void clear() {
+    _request = null;
+    _response = null;
+    _sharedRecords = false;
   }
 }

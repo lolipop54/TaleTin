@@ -8,6 +8,8 @@ class ScrollTextPictures {
   final _pictures = <Object, Picture>{};
   var _bytes = 0;
 
+  bool contains(Object key) => _pictures.containsKey(key);
+
   void paint(Canvas canvas, Object key, void Function(Canvas) draw) {
     final cached = _pictures.remove(key);
     if (cached != null) {

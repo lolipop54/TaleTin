@@ -16,7 +16,15 @@ class AndroidLocalBookFiles implements LocalBookFiles {
   Future<List<LocalBookEntry>> list(
     String path, {
     bool counts = true,
-    Set<String> extensions = const {'txt', 'epub', 'mobi', 'azw3', 'pdf'},
+    Set<String> extensions = const {
+      'txt',
+      'epub',
+      'mobi',
+      'azw3',
+      'pdf',
+      'cbz',
+      'zip',
+    },
   }) => _entries('list', {
     'path': path,
     'counts': counts,

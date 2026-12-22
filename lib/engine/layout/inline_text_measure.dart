@@ -5,7 +5,9 @@ extension _InlineTextMeasurement on BlockMeasurer {
   ///
   /// 只有存在行内图片或行内盒子时使用；普通正文仍交给 TextPainter 整块
   /// 断行。行内图片比文字高时把这一行撑高，文字在行内垂直居中。
-  MeasuredBlock _measureInlineText({
+  /// 暂停期间保留行内的字位、注音与盒子，恢复时从同一步继续，不另切一段正文。
+  Iterable<MeasuredBlock?> _measureInlineText({
+    bool Function()? due,
     required ContentBlock block,
     required List<TextRun> runs,
     required List<TextStyle> styles,
@@ -43,7 +45,7 @@ extension _InlineTextMeasurement on BlockMeasurer {
     double bodyTopOverride = 0,
     double bodyBottomOverride = 0,
     int sourceOffset = 0,
-  }) {
+  }) sync* {
     final blockIndex = displayTree?.blockIndexById[block.id];
     final atoms = columns != null || blockIndex == null
         ? const <_InlineSpec>[]
@@ -138,24 +140,28 @@ extension _InlineTextMeasurement on BlockMeasurer {
     var segments = <MeasuredSegment>[];
     var pending = <_InlineSpec>[];
     final justify = options.justifies(block.kind, align);
+    final fillLine = justify || _fillAlignedParagraph(block.kind, align);
     final compensatePunctuation =
-        !justify && _canCompensatePunctuation(block.kind);
+        !fillLine && TextFlowRules.isProse(block.kind);
 
     void finishLine({double punctuationGap = 0}) {
       if (!hasContent) return;
       // 固定内边距不拉伸，只把正文的行尾空档分配到文字之间。分段绘制、
       // 选文和听书都保存并使用同一个字距，不能因新增彩色 span 取消两端对齐。
       if (pending.every((e) => e.textBox == null) &&
-          (justify || punctuationGap > 0) &&
-          !hardBreak &&
-          cursor < text.length) {
+          TextFlowRules.shouldSpace(
+            justify: fillLine,
+            hasMore: cursor < text.length,
+            hardBreak: hardBreak,
+            compensatePunctuation: punctuationGap > 0,
+          )) {
         final justified = _justifyInlineLine(
           segments,
           pending,
           runs,
           styles,
           prefixLength,
-          justify ? width - lineX : punctuationGap,
+          fillLine ? width - lineX : punctuationGap,
           options.textScaler,
           addLetterSpacing: !justify,
         );
@@ -444,7 +450,7 @@ extension _InlineTextMeasurement on BlockMeasurer {
       painter.dispose();
     }
 
-    void appendText(int from, int to) {
+    Iterable<MeasuredBlock?> appendText(int from, int to) sync* {
       final closing = spans
           .where((s) => s.end == to && s.last)
           .fold(0.0, (n, s) => n + boxes[s.id]!.insetRight);
@@ -456,6 +462,7 @@ extension _InlineTextMeasurement on BlockMeasurer {
           !_inlineContextualText.hasMatch(text.substring(from, to));
       var lastWidth = -1.0, previousLength = 0;
       while (from < to) {
+        if (due != null && due()) yield null;
         final availableRaw = width - lineX - closing;
         if (availableRaw <= 0 && hasContent) {
           finishLine();
@@ -592,6 +599,7 @@ extension _InlineTextMeasurement on BlockMeasurer {
     }.toList()..sort();
     for (final offset in columns == null ? events : const <int>[]) {
       if (offset < cursor) continue;
+      if (due != null && due()) yield null;
       if (offset > cursor) {
         if (hiddenRanges.any((r) => r.$1 <= cursor && offset <= r.$2) ||
             formulas.any(
@@ -600,7 +608,7 @@ extension _InlineTextMeasurement on BlockMeasurer {
           // 只跳过绘制范围，行的原文起止仍跨过注释，定位坐标不压缩。
           cursor = offset;
         } else {
-          appendText(cursor, offset);
+          yield* appendText(cursor, offset);
         }
       }
       // 备用编码内部可能也有换行和标签；这些事件同样不能改变公式的显示。
@@ -717,7 +725,7 @@ extension _InlineTextMeasurement on BlockMeasurer {
       lines.add(columns);
       total = columns.height;
     } else {
-      if (cursor < text.length) appendText(cursor, text.length);
+      if (cursor < text.length) yield* appendText(cursor, text.length);
       finishLine();
     }
 
@@ -738,7 +746,7 @@ extension _InlineTextMeasurement on BlockMeasurer {
       total += fallbackHeight;
     }
 
-    return MeasuredBlock(
+    yield MeasuredBlock(
       blockId: block.id,
       kind: block.kind,
       level: block.level,

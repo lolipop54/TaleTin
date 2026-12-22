@@ -6,7 +6,7 @@ extension _PageTurnInput on _PageTurnAreaState {
     if (commit != null && frames?.preparedTarget != null) {
       return commit(frames!.current, frames.target);
     }
-    return widget.onTurn(direction);
+    return widget.onTurn(_readingDirection(direction));
   }
 
   /// 按距离判定翻页时，需要拖开阅读视窗宽度的 1/4。
@@ -49,9 +49,44 @@ extension _PageTurnInput on _PageTurnAreaState {
     }
   }
 
+  bool _olderDragSample(Duration? time) {
+    final previous = _dragSampleTime;
+    // 首帧前后采样可能从系统日期切换到设备运行时间。只认短暂倒序，
+    // 跨时钟的大幅跳变按新时间继续，同一时刻也可能有多个有效移动。
+    return previous != null &&
+        time != null &&
+        time < previous &&
+        previous - time < const Duration(seconds: 1);
+  }
+
+  DragUpdateDetails? _orderedDragUpdate(DragUpdateDetails details) {
+    final time = details.sourceTimeStamp;
+    if (_olderDragSample(time)) {
+      // 旧位置不参与显示或松手方向判定。但下一笔增量从旧位置算起，
+      // 必须合并回去，才能从上次实际显示的位置跟到当前手指。
+      _skippedDragDelta += details.delta.dx;
+      return null;
+    }
+    _dragSampleTime = time;
+    if (_skippedDragDelta == 0) return details;
+    final dx = details.delta.dx + _skippedDragDelta;
+    _skippedDragDelta = 0;
+    return DragUpdateDetails(
+      sourceTimeStamp: time,
+      delta: Offset(dx, 0),
+      primaryDelta: dx,
+      globalPosition: details.globalPosition,
+      localPosition: details.localPosition,
+      kind: details.kind,
+    );
+  }
+
   Widget _buildInput(double width, double height) => Listener(
     onPointerDown: (event) {
       _tracePointer(event);
+      // 按下时的位置也是已收到的采样点。第一笔移动也可能是更早的位置。
+      _dragSampleTime = widget.orderDragSamples ? event.timeStamp : null;
+      _skippedDragDelta = 0;
       final blockReason = _inputBlockReason();
       final inkPress = widget.effect == PageTurnEffect.inkWash
           ? event.localPosition
@@ -68,7 +103,10 @@ extension _PageTurnInput on _PageTurnAreaState {
           _rapidEnabled &&
           _cadence != null &&
           (widget.inputAllowed?.call() ?? true)) {
-        _followingPointer = _TurnFollowUp(event.pointer, pressPosition: inkPress);
+        _followingPointer = _TurnFollowUp(
+          event.pointer,
+          pressPosition: inkPress,
+        );
         return;
       }
       _pointer = event.pointer;
@@ -98,8 +136,10 @@ extension _PageTurnInput on _PageTurnAreaState {
     },
     onPointerMove: (event) {
       // 横向识别器在越过阈值的第一帧会抹掉纵向位移，烧口仍按真实触点计算。
-      if (widget.effect == PageTurnEffect.inkWash) {
-        if (_followingPointer case final next? when next.pointer == event.pointer) {
+      if (widget.effect == PageTurnEffect.inkWash &&
+          !_olderDragSample(event.timeStamp)) {
+        if (_followingPointer case final next?
+            when next.pointer == event.pointer) {
           next.inkPosition = event.localPosition;
         } else if (_pointer == event.pointer) {
           _inkDragPosition = event.localPosition;
@@ -143,7 +183,13 @@ extension _PageTurnInput on _PageTurnAreaState {
         _stallEvent('gesture.tap');
         if (_followingPointer case final following?) {
           _followingPointer = null;
-          if (_tapDirection(details.localPosition.dx, width) != null) {
+          final direction = _tapDirection(details.localPosition.dx, width);
+          if (direction != null) {
+            // 快速回翻时，空闲预读的方向通常正好相反。利用当前动画剩下的
+            // 时间加载再上一页，避免交接以后才开始解压。仍按原顺序确认页面。
+            if (_controller.isAnimating && direction == _direction) {
+              widget.onRepeatTap?.call(_readingDirection(direction));
+            }
             following.tap = details;
             _rememberTurnInput();
             _offerFollowUp(following, released: true);
@@ -182,7 +228,11 @@ extension _PageTurnInput on _PageTurnAreaState {
             },
       onHorizontalDragUpdate: !widget.dragEnabled
           ? null
-          : (details) {
+          : (update) {
+              final details = widget.orderDragSamples
+                  ? _orderedDragUpdate(update)
+                  : update;
+              if (details == null) return;
               if (_followingPointer case final following?) {
                 following.move(details);
                 if (following.direction.forward != null) {
@@ -258,7 +308,7 @@ extension _PageTurnInput on _PageTurnAreaState {
 
   PageTurnDirection? _tapDirection(double x, double width) {
     if (x < width * GtReadingTapZones.previousEdge) {
-      return widget.leftTapNextPage
+      return !widget.reverseReading && widget.leftTapNextPage
           ? PageTurnDirection.forward
           : PageTurnDirection.backward;
     }
@@ -288,7 +338,7 @@ extension _PageTurnInput on _PageTurnAreaState {
     if (followUp && !_rapidEnabled) return;
     final direction = _tapDirection(details.localPosition.dx, width);
     if (direction != null) {
-      if (widget.canTurnToward?.call(direction) == false) return;
+      if (widget.canTurnToward?.call(_readingDirection(direction)) == false) return;
       if (!followUp && (widget.inputAllowed?.call() ?? true)) {
         _rememberTurnInput();
       }
@@ -314,7 +364,8 @@ extension _PageTurnInput on _PageTurnAreaState {
     _onDragStart(
       DragStartDetails(
         localPosition:
-            position ?? (widget.effect == PageTurnEffect.inkWash
+            position ??
+            (widget.effect == PageTurnEffect.inkWash
                 ? Offset(size.width * (backward ? .25 : .75), size.height / 2)
                 : Offset(backward ? 0 : size.width, size.height / 2)),
       ),
@@ -322,7 +373,7 @@ extension _PageTurnInput on _PageTurnAreaState {
     _dragAccepted = false;
     _committing = true;
     _direction = direction;
-    _neighbour = backward ? widget.previousPage : widget.nextPage;
+    _neighbour = _adjacentWidget(direction);
     if (widget.effect != PageTurnEffect.none) {
       _touchPosition = Offset(
         widget.spread
@@ -339,7 +390,7 @@ extension _PageTurnInput on _PageTurnAreaState {
       await _foldPending;
       if (!mounted || token != _foldToken) return;
       if (_neighbour != null) {
-        widget.onSettling?.call(direction);
+        widget.onSettling?.call(_readingDirection(direction));
         await _tracePageStep(
           'tap animation',
           () => _animateTo(
@@ -418,7 +469,7 @@ extension _PageTurnInput on _PageTurnAreaState {
       // 相邻页可能还没排好：这时不推移画面，手势照常走完，
       // 松手按累计位移与甩动判定是否翻页（章首往回拖不会再没反应）
       _neighbour =
-          neighbour ?? (forward ? widget.nextPage : widget.previousPage);
+          neighbour ?? _adjacentWidget(_direction!);
       if (!widget.spread && !forward && widget.effect == PageTurnEffect.curl) {
         // 单页回翻从纸边中部展开。双页由绘制层镜像左页，沿用起手时的书角或纸边。
         _edgeCurl = true;
@@ -446,7 +497,8 @@ extension _PageTurnInput on _PageTurnAreaState {
     _offset = shift.clamp(forward ? -width : 0, forward ? 0 : width);
     if (_inkCenter case final center?) {
       // 用与起点的直线距离，回拖会缩小半径，改动方向时圆心仍固定。
-      _inkRadius = ((_inkDragPosition ?? details.localPosition) - center).distance;
+      _inkRadius =
+          ((_inkDragPosition ?? details.localPosition) - center).distance;
     }
     // 双页书角可以拖过书沟直到对侧。中部卷边仍沿用固定起手高度的约束。
     if (widget.spread && !_followsSpreadCorner && _touchPosition != null) {
@@ -567,7 +619,7 @@ extension _PageTurnInput on _PageTurnAreaState {
     final token = _foldToken;
     await _foldPending;
     if (!mounted || token != _foldToken) return;
-    widget.onSettling?.call(direction);
+    widget.onSettling?.call(_readingDirection(direction));
     await _animateTo(forward ? -width : width, fast: fast);
     if (!mounted || token != _foldToken) return;
     final moved = await _tracePageStep(

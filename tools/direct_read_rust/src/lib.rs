@@ -261,10 +261,13 @@ pub unsafe extern "C" fn gt_html_bytes(
     length: usize,
     optimized: u32,
 ) -> *mut html::Html {
-    Box::into_raw(Box::new(html_from_bytes(
+    // 位 0 沿用原来的内存优化。位 1 只在进度跳转时请求首个公式。
+    let mut html = html_from_bytes(
         unsafe { slice::from_raw_parts(input, length) },
-        optimized != 0,
-    )))
+        optimized & 1 != 0,
+    );
+    html.preview_math = optimized & 2 != 0;
+    Box::into_raw(Box::new(html))
 }
 // Keep single-chapter and full-book statistics decoding exactly the same.
 fn html_from_bytes(source: &[u8], optimized: bool) -> html::Html {

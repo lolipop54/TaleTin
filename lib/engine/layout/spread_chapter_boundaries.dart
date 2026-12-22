@@ -3,7 +3,7 @@ part of 'chapter_layout.dart';
 final _spreadChapterBlocks = Expando<Set<String>>();
 
 // 章首范围使用原文块号。隐藏的章题顺延到本章第一个可见块，整章隐藏就跳过。
-Set<String> _spreadStarts(
+Set<String> spreadChapterStarts(
   ChapterContent content,
   LayoutOptions options,
   DisplayTree tree,
@@ -52,13 +52,13 @@ Set<String> _spreadStarts(
 extension SpreadChapterBoundaries on ChapterLayout {
   DisplayTree get _spreadTree =>
       task?._wholeDisplayTree ??
-      (identical(task?._source.content, content)
+      (identical(task?.content, content)
           ? task!._displayTree
           : (_locatorDisplayTree ??= DisplayTree.build(content)));
 
   /// 源文档明示的章节和正文核实过的目录章首可以开启一组双页。
   Set<String> get spreadStarts => options.spreadDocumentChapters
-      ? _spreadStarts(content, options, _spreadTree)
+      ? spreadChapterStarts(content, options, _spreadTree)
       : const {};
 
   String? get lastDeclaredSpreadStart => !options.spreadDocumentChapters

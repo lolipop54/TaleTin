@@ -207,12 +207,11 @@ extension _IndexedPublicationSections on IndexedChapterReader {
           (archive.find(path)?.size ?? 0) < publicationSectionMinHtml;
       final starts =
           body.displaySourceJson?['tocSpreadStarts'] as List? ?? const [];
-      final cuts = shortFile && starts.length < 2
+      // 竖排分页需要整章列序。横排继续走既有的按段准备路径。
+      final vertical = hasVerticalBody(body);
+      final cuts = vertical || shortFile && starts.length < 2
           ? const <int>[]
-          : publicationSectionBoundaries(
-              body,
-              target: shortFile ? 8 * 1024 : publicationSectionTarget,
-            );
+          : publicationSectionBoundaries(body);
       if (prioritizeLayout && cuts.isNotEmpty) {
         _sectionDrafts[chapter.id] = _PublicationDraft(
           chapter,

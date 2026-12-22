@@ -88,6 +88,8 @@ class MobiStorageMigration {
           workDir: temporary.path,
           contentVersion: book.contentVersion,
           indexedContent: true,
+          preserveLegacyChapterBoundaries:
+              manifest['expandedPageBreakSplits'] != 1,
         ),
         onProgress: (_) {},
         cancel: cancel,

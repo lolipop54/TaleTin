@@ -11,7 +11,9 @@ enum BookFormat {
   txt('txt', 'TXT'),
   mobi('mobi', 'MOBI'),
   azw3('azw3', 'AZW3'),
-  pdf('pdf', 'PDF');
+  pdf('pdf', 'PDF'),
+  cbz('cbz', 'CBZ'),
+  zip('zip', 'ZIP');
 
   const BookFormat(this.code, this.label);
 
@@ -21,7 +23,8 @@ enum BookFormat {
   /// 界面展示名
   final String label;
 
-  bool get supportsOriginalLayout => this != BookFormat.txt;
+  bool get isImageArchive => this == BookFormat.cbz || this == BookFormat.zip;
+  bool get supportsOriginalLayout => this != BookFormat.txt && !isImageArchive;
   bool get usesOriginalWebView =>
       supportsOriginalLayout && this != BookFormat.pdf;
   bool get isMobi => this == BookFormat.mobi || this == BookFormat.azw3;

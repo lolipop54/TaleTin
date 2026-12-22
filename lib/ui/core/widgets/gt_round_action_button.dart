@@ -24,6 +24,12 @@ class GtRoundActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
+    // 听书面板沿用纸张色，避免圆钮在深色或自定义纸张上突兀发白。
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final background =
+        colors.canvas == (dark ? GtColors.dark : GtColors.light).canvas
+        ? (dark ? GtPalette.roundActionDark : GtPalette.roundAction)
+        : colors.subtle;
     return GtButton.icon(
       tooltip: tooltip,
       showTooltipOnWindows: showTooltipOnWindows,
@@ -34,7 +40,7 @@ class GtRoundActionButton extends StatelessWidget {
         padding: const WidgetStatePropertyAll(EdgeInsets.zero),
         shape: const WidgetStatePropertyAll(CircleBorder()),
         backgroundColor: WidgetStatePropertyAll(
-          selected ? colors.actionPrimary : colors.subtle,
+          selected ? colors.actionPrimary : background,
         ),
       ),
       icon: GtIcon(

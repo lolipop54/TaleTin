@@ -87,7 +87,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
   }
 
   Future<void> _toggleDesktopListening() async {
-    if (_desktopListeningBusy || ref.read(pdfModeProvider(bookId))) return;
+    if (_desktopListeningBusy || !ref.read(textToolsProvider(bookId))) return;
     _desktopListeningBusy = true;
     // 直接按键时听书面板未打开，命令完成前仍需保留它的 Provider。
     final subscription = ref.listenManual(
@@ -452,7 +452,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
                 child: Stack(
                   children: [
                     CompletionPromptHost(bookId: bookId),
-                    if (!ref.watch(pdfModeProvider(bookId)))
+                    if (ref.watch(textToolsProvider(bookId)))
                       BookSearchPageHost(
                         key: ValueKey('search-host-$bookId'),
                         bookId: bookId,
@@ -529,26 +529,29 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
                         ),
                       ),
                     ),
-                    if (state.panel == ReaderPanel.none &&
+                    if (!scrolling &&
+                        state.panel == ReaderPanel.none &&
                         !state.controlsVisible)
                       SearchReturnBar(
                         bookId: bookId,
                         theme: theme,
                         statusBar: showStatusBar,
                         navigationBar: showNavigationBar,
-                        paintMenu: scrolling,
+                        paintMenu: false,
                       ),
                     // 控制层：顶部栏 + 底部工具栏
                     if (controlsState != null) ...[
-                      // 控制栏打开时，正文任意空白处只负责收起，不能把点击透传成翻页。
-                      Positioned.fill(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => ref
-                              .read(readerProvider.notifier)
-                              .toggleControls(),
+                      // 收起控制栏的点击由遮层自己处理。简化排版只保留退场画面，
+                      // 不能再用整屏遮层挡住下一次新手势。
+                      if (state.controlsVisible || session?.isOriginal != false)
+                        Positioned.fill(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => ref
+                                .read(readerProvider.notifier)
+                                .toggleControls(),
+                          ),
                         ),
-                      ),
                       if (desktop || controlsState.panel == ReaderPanel.none)
                         _TopBar(
                           visible: state.controlsVisible,

@@ -53,20 +53,15 @@ extension _CodeBlockMeasurement on BlockMeasurer {
         ? (box?.insetBottom ?? 0) + outerBottom
         : outer.insetBottom + codeBottom;
     final spaceWidth = _spaceWidth(styles.first);
-    final starts = <int>[0];
-    for (var i = 0; i < text.length; i++) {
-      if (text.codeUnitAt(i) == 0x0A) starts.add(i + 1);
-    }
     final blockIndex = displayTree?.blockIndexById[block.id];
-    final sourceLines = <int, int>{
-      for (final entry
-          in (displayTree?.source?.codeLines[blockIndex] ?? const <int, int>{})
-              .entries)
-        if (entry.key >= sourceOffset && entry.key < sourceOffset + text.length)
-          entry.key - sourceOffset: entry.value,
-    };
-    starts.addAll(sourceLines.keys.where((p) => !starts.contains(p)));
-    starts.sort();
+    final blanks = displayTree?.source?.codeBlanks[blockIndex];
+    final indents = codeLineIndents(
+      text,
+      block.indents,
+      displayTree?.source?.codeLines[blockIndex],
+      sourceOffset: sourceOffset,
+    );
+    final starts = indents.keys.toList();
     final lines = <MeasuredLine>[];
     var total = 0.0;
     for (var li = 0; li < starts.length; li++) {
@@ -77,18 +72,7 @@ extension _CodeBlockMeasurement on BlockMeasurer {
       final hasNewline = next > start && text.codeUnitAt(next - 1) == 0x0A;
       final end = hasNewline ? next - 1 : next;
       if (end < start) continue;
-      // indents[i] 是第 i 个换行之后那一行的缩进，即文本行 li 的缩进
-      final indentCount =
-          sourceLines[start] ??
-          (li == 0 || li - 1 >= block.indents.length
-              ? 0
-              : block.indents[li - 1]);
-      // 缩进再深也要给正文留出空间，否则这一行会画到页面外面
-      final minWidth = width * 0.25;
-      final left = math.min<double>(
-        indentCount * spaceWidth,
-        math.max(0, width - minWidth),
-      );
+      final left = codeIndentExtent(indents[start]! * spaceWidth, width);
       final available = width - left;
       final painter = TextPainter(
         text: TextSpan(
@@ -98,6 +82,19 @@ extension _CodeBlockMeasurement on BlockMeasurer {
         textScaler: options.textScaler,
       )..layout(maxWidth: available);
       final metrics = painter.computeLineMetrics();
+      // 空行只占行高。把它放在下一行的原文起点，避免改变复制、书签和搜索位置。
+      final emptyCount = blanks?[sourceOffset + start] ?? 0;
+      if (emptyCount > 0 && metrics.isNotEmpty) {
+        final blank = MeasuredLine(
+          start: start,
+          end: start,
+          width: 0,
+          height: metrics.first.height,
+          hardBreak: true,
+        );
+        lines.addAll(List.filled(emptyCount, blank));
+        total += blank.height * emptyCount;
+      }
       var previousEnd = 0;
       for (var i = 0; i < metrics.length; i++) {
         final lineStart = i == 0
@@ -155,3 +152,33 @@ extension _CodeBlockMeasurement on BlockMeasurer {
     );
   }
 }
+
+/// 横竖排共用源码行首和缩进。标签边界可能已经裁掉换行字符，
+/// 这时用原书的显示索引恢复断点，原文偏移不变。
+Map<int, int> codeLineIndents(
+  String text,
+  List<int> indents,
+  Map<int, int>? sourceLines, {
+  int sourceOffset = 0,
+}) {
+  final positions = <int>{0};
+  for (var i = 0; i < text.length; i++) {
+    if (text.codeUnitAt(i) == 10) positions.add(i + 1);
+  }
+  for (final p in sourceLines?.keys ?? const <int>[]) {
+    if (p >= sourceOffset && p < sourceOffset + text.length) {
+      positions.add(p - sourceOffset);
+    }
+  }
+  final ordered = positions.toList()..sort();
+  return {
+    for (final (i, start) in ordered.indexed)
+      start:
+          sourceLines?[start + sourceOffset] ??
+          (i == 0 || i > indents.length ? 0 : indents[i - 1]),
+  };
+}
+
+// 深缩进至多占一行（或一列）的四分之三。
+double codeIndentExtent(double requested, double extent) =>
+    math.min(requested, math.max(0.0, extent - extent * .25));

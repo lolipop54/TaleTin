@@ -100,8 +100,12 @@ extension _ReaderPageSelection on _PageAreaState {
       vm.startSelection(range.start, range.end);
       return true;
     }
-    // 拖出页面下沿/上沿：按拖出的距离整页整页地往后/往前选（原型口径）
-    final beyond = _pageOffsetFor(point, contentSize);
+    // 横排沿上下边缘扩选。竖排向左选后页，向右选前页，每越过一个版心多选一页。
+    final beyond = layout.page(session.pageIndex)?.vertical == null
+        ? _pageOffsetFor(point, contentSize)
+        : point.dx > contentSize.width
+            ? -(point.dx / contentSize.width).floor()
+            : point.dx < 0 ? 1 + (-point.dx / contentSize.width).floor() : 0;
     if (beyond != 0) {
       final target = (session.pageIndex + beyond)
           .clamp(0, math.max(0, layout.pageCount - 1))

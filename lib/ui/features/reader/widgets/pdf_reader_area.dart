@@ -475,6 +475,7 @@ class _PdfPagedState extends ConsumerState<_PdfPaged> {
       inset: base.inset,
       bottomInset: base.bottomInset,
       color: base.color,
+      darkRibbon: base.darkRibbon,
       scaler: base.scaler,
       visible: base.visible,
       fontFamily: base.fontFamily,

@@ -1,22 +1,59 @@
-import '../../../../app/di/book_group_providers.dart';
-
+import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:taletin/ui/core/widgets/gt_button.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart'
+    show GestureBinding, PointerDeviceKind, PointerScrollEvent;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/di/app_providers.dart';
+import '../../../../app/di/book_group_providers.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/book_cover.dart';
 import '../../../core/widgets/decorations.dart';
 import '../view_models/bookshelf_view_model.dart';
+import '../../../core/widgets/gt_button.dart';
 import '../../../core/widgets/gt_icon.dart';
 import '../../../../domain/models/book.dart';
 import '../../../../platform/channels/system_toast.dart';
 import 'invalid_book_dialog.dart';
 import 'book_group_sheet.dart';
+import 'private_pin.dart';
+
+// 手机上条目本身没有按钮底色和缩放动画。直接复用整格点击区，保留读屏、长按和多选。
+// 桌面端继续由原按钮处理鼠标、键盘和焦点。
+Widget shelfBookAction({
+  required VoidCallback onPressed,
+  required VoidCallback? onLongPress,
+  required Widget child,
+  BorderRadius? borderRadius,
+}) {
+  if (defaultTargetPlatform != TargetPlatform.android ||
+      WidgetsBinding
+          .instance
+          .platformDispatcher
+          .accessibilityFeatures
+          .accessibleNavigation) {
+    return GtButton.raw(
+      onPressed: onPressed,
+      onLongPress: onLongPress,
+      borderRadius: borderRadius,
+      child: child,
+    );
+  }
+  return Semantics(
+    button: true,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onPressed,
+      onLongPress: onLongPress,
+      child: child,
+    ),
+  );
+}
 
 /// 书架网格条目：封面 + 角标 + 书名 + 作者。
 ///
@@ -77,10 +114,10 @@ class BookTile extends ConsumerWidget {
       GtSpacing.s1 +
       _lineBox(authorFontSize, authorLineHeight, scaler);
 
-  /// 条目内容高度：封面（宽高比见 GtSize.coverAspectRatio）+ 间距 + 文字区。
+  /// 条目内容高度：封面（含侧边书页）+ 间距 + 文字区。
   /// 网格比例与条目自身用同一个公式，保证封面在同一行里完全等大。
   static double contentHeightFor(double width, TextScaler scaler) =>
-      width / GtSize.coverAspectRatio + GtSpacing.s2 + textBlockHeight(scaler);
+      width / GtSize.shelfBookRatio + GtSpacing.s2 + textBlockHeight(scaler);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -89,12 +126,12 @@ class BookTile extends ConsumerWidget {
     final shelf = ref.watch(bookshelfProvider);
     final selecting = shelf.selectionMode;
     final selected = shelf.selectedIds.contains(book.id);
-    // 角标配色：进度=蓝、已读=绿、未读=浅灰
-    final (flagBg, flagFg) = book.finished
-        ? (GtPalette.completed, GtColors.light.onPrimary)
-        : book.readProgress == null
-        ? (colors.subtle, colors.textSecondary)
-        : (colors.actionPrimary, colors.onPrimary);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final flag = GtPalette.shelfProgress(
+      dark: dark,
+      finished: book.finished,
+      unread: book.readProgress == null,
+    );
 
     Widget buildTile(BuildContext context, double w) {
       final scaler = MediaQuery.textScalerOf(context);
@@ -102,7 +139,7 @@ class BookTile extends ConsumerWidget {
         selected ? colors.actionPrimary : colors.textPrimary,
         family: Theme.of(context).textTheme.bodyMedium?.fontFamily,
       ).copyWith(fontSize: titleFontSize, height: titleLineHeight);
-      return GtButton.raw(
+      return shelfBookAction(
         borderRadius: BorderRadius.circular(GtRadius.control),
         onPressed:
             onTapOverride ??
@@ -130,22 +167,22 @@ class BookTile extends ConsumerWidget {
                         translation: const Offset(-0.5, 0),
                         child: CoverFlag(
                           label: book.flagLabel,
-                          background: flagBg,
-                          foreground: flagFg,
+                          background: flag.fill,
+                          foreground: flag.label,
                         ),
                       ),
                     ),
                   // 封面后画，标签底沿不覆盖书本（含分数像素边缘）。
                   Positioned.fill(
                     child: BookCover(
+                      bound: true,
                       bookId: book.id,
                       format: book.format,
                       pinned: book.isPinned,
                       title: book.title,
                       author: book.author,
                       imagePath: coverFile,
-                      preset: book.coverChoice?.preset,
-                      showImageText: book.coverChoice?.imagePath != null,
+                      choice: book.coverChoice,
                       imageBytes: coverBytes,
                       displayWidth: gridWidth,
                     ),
@@ -171,7 +208,7 @@ class BookTile extends ConsumerWidget {
                     Positioned(
                       top: 4,
                       right: 4,
-                      child: _SelectionDot(selected: selected),
+                      child: ShelfSelectionDot(selected: selected),
                     ),
                 ],
               ),
@@ -218,8 +255,8 @@ class BookTile extends ConsumerWidget {
 }
 
 /// 多选模式下的勾选圆点。
-class _SelectionDot extends StatelessWidget {
-  const _SelectionDot({required this.selected});
+class ShelfSelectionDot extends StatelessWidget {
+  const ShelfSelectionDot({super.key, required this.selected});
 
   final bool selected;
 
@@ -243,7 +280,11 @@ class _SelectionDot extends StatelessWidget {
       // Center 让图标保持自身尺寸，不被圆点的紧约束放大
       child: selected
           ? Center(
-              child: GtIcon(GtIcons.check, size: 13, color: colors.onPrimary),
+              child: GtIcon(
+                GtIcons.shelfCheck,
+                size: 16,
+                color: colors.onPrimary,
+              ),
             )
           : null,
     );
@@ -256,7 +297,6 @@ class ShelfFilterBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final colors = context.gtColors;
     final state = ref.watch(bookshelfProvider);
     final vm = ref.read(bookshelfProvider.notifier);
 
@@ -276,93 +316,157 @@ class ShelfFilterBar extends ConsumerWidget {
       showBookGroupSheet(context, ref);
     }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: GtSize.shelfPagePadding),
-      child: SingleChildScrollView(
-        key: const ValueKey('shelf-filter-scroll'),
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            for (final tab in tabs) ...[
-              _FilterTab(
-                key: ValueKey('shelf-tab-${tab.value}'),
-                label: tab.value,
-                selected: state.groupId == null && state.filter == tab.key,
-                onTap: () => vm.setFilter(tab.key),
-                onLongPress: editGroups,
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final behavior = ScrollConfiguration.of(context);
+    final font = MediaQuery.textScalerOf(context).scale(13);
+    final height = math.max(windows ? 30.0 : 28.0, (font * 1.25).ceil() + 10.0);
+    final radius = BorderRadius.circular(GtRadius.pill);
+    Widget tab(
+      Key key,
+      String label,
+      bool selected,
+      VoidCallback onTap, {
+      bool showLock = false,
+    }) {
+      final chip = GtPalette.shelfChip(dark: dark, selected: selected);
+      return GtButton.raw(
+        key: key,
+        borderRadius: radius,
+        onPressed: onTap,
+        selected: selected,
+        child: Container(
+          alignment: Alignment.center,
+          height: height,
+          padding: EdgeInsets.symmetric(horizontal: windows ? 13 : 9),
+          decoration: BoxDecoration(borderRadius: radius, color: chip.fill),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (showLock) ...[
+                GtIcon(
+                  GtIcons.shelfGroupLock,
+                  size: font * 1.25,
+                  color: chip.label,
+                ),
+                const SizedBox(width: 3),
+              ],
+              Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: GtText.body(
+                  chip.label,
+                  weight: selected ? FontWeight.w600 : FontWeight.w500,
+                ).copyWith(fontSize: 13, height: 1.25),
               ),
-              if (tab != tabs.last || groups.isNotEmpty) _tabDivider(colors),
             ],
-            for (final group in groups) ...[
-              _FilterTab(
-                key: ValueKey('shelf-group-${group.id}'),
-                label: group.name,
-                selected: state.groupId == group.id,
-                onTap: () => vm.setGroup(group.id),
-                onLongPress: editGroups,
-              ),
-              if (group != groups.last) _tabDivider(colors),
-            ],
-          ],
+          ),
         ),
-      ),
-    );
-  }
-}
+      );
+    }
 
-Widget _tabDivider(GtColors colors) => Container(
-  width: 1,
-  height: 12,
-  margin: const EdgeInsets.symmetric(horizontal: GtSpacing.s1),
-  color: colors.borderSubtle,
-);
-
-class _FilterTab extends StatelessWidget {
-  const _FilterTab({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    required this.onLongPress,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  final VoidCallback onLongPress;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.gtColors;
-    final color = selected ? colors.actionPrimary : colors.textSecondary;
-    return GtButton.raw(
-      onPressed: onTap,
-      onLongPress: onLongPress,
-      child: Column(
+    // 编辑按钮是最后一项，使用和标签相同的高度、间距及滚动位置。
+    final row = GestureDetector(
+      // 吞掉长按，避免松手被识别成一次筛选。读屏只提供点击操作。
+      excludeFromSemantics: true,
+      onLongPress: () {},
+      child: Row(
+        spacing: windows ? 8 : 6,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              vertical: GtSpacing.s1,
-              horizontal: 1,
+          for (final item in tabs)
+            tab(
+              ValueKey('shelf-tab-${item.value}'),
+              item.value,
+              state.groupId == null && state.filter == item.key,
+              () => vm.setFilter(item.key),
             ),
-            child: Text(
-              label,
-              style: GtText.body(
-                color,
-                weight: FontWeight.w500,
-              ).copyWith(fontSize: 13),
+          for (final group in groups.where((g) => !g.hidden))
+            tab(
+              ValueKey('shelf-group-${group.id}'),
+              group.name,
+              state.groupId == group.id,
+              () async {
+                if (!group.isPrivate) {
+                  vm.setGroup(group.id);
+                  return;
+                }
+                if (!state.isPrivate &&
+                    await verifyPrivate(context, ref, group.name) &&
+                    context.mounted) {
+                  vm.enterPrivate();
+                }
+              },
+              showLock: group.isPrivate && !group.hideTabIcon,
             ),
-          ),
-          Container(
-            width: 24,
-            height: 2.5,
-            decoration: BoxDecoration(
-              color: selected ? colors.actionPrimary : Colors.transparent,
-              borderRadius: BorderRadius.circular(GtRadius.pill),
+          Semantics(
+            label: '编辑分组',
+            child: GtButton.raw(
+              key: const ValueKey('shelf-edit-groups'),
+              customBorder: const CircleBorder(),
+              onPressed: editGroups,
+              child: Container(
+                width: height,
+                height: height,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: dark
+                      ? GtPalette.roundActionDark
+                      : GtPalette.roundAction,
+                ),
+                alignment: Alignment.center,
+                child: GtIcon(
+                  GtIcons.shelfPencil,
+                  size: 16,
+                  color: GtPalette.shelfChip(dark: dark, selected: false).label,
+                ),
+              ),
             ),
           ),
         ],
+      ),
+    );
+    return Padding(
+      padding: EdgeInsets.only(
+        left: GtSize.shelfPagePadding,
+        right: windows ? GtSize.shelfPagePadding : 10,
+      ),
+      child: ScrollConfiguration(
+        behavior: behavior.copyWith(
+          scrollbars: false,
+          dragDevices: {
+            ...behavior.dragDevices,
+            if (windows) PointerDeviceKind.mouse,
+          },
+        ),
+        child: SingleChildScrollView(
+          key: const ValueKey('shelf-filter-scroll'),
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.only(right: windows ? 0 : 14),
+          child: windows
+              ? Builder(
+                  builder: (context) => Listener(
+                    // 指针停在胶囊的间隙也能滚动，点击间隙仍不触发任何按钮。
+                    behavior: HitTestBehavior.opaque,
+                    // 触控板横滚由 Scrollable 自己处理，普通鼠标滚轮只在有溢出时接管。
+                    onPointerSignal: (event) {
+                      if (event is! PointerScrollEvent ||
+                          event.scrollDelta.dx != 0) {
+                        return;
+                      }
+                      final position = Scrollable.of(context).position;
+                      if (position.maxScrollExtent <= 0) return;
+                      GestureBinding.instance.pointerSignalResolver.register(
+                        event,
+                        (_) => position.pointerScroll(event.scrollDelta.dy),
+                      );
+                    },
+                    child: row,
+                  ),
+                )
+              : row,
+        ),
       ),
     );
   }

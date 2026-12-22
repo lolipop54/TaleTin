@@ -41,6 +41,7 @@ Future<void> openShelfBook(
   BookOpeningTrace.mark(book.id, 'shelf_lookup');
   if (!context.mounted ||
       current == null ||
+      !ref.read(bookshelfProvider).permits(current) ||
       current.status == BookStatus.removed) {
     BookOpeningTrace.finish(book.id, status: 'unavailable');
     return;
@@ -59,19 +60,9 @@ Future<void> openShelfBook(
     builder: (dialogContext) => StatefulBuilder(
       builder: (context, update) {
         final colors = context.gtColors;
-        return AlertDialog(
-          backgroundColor: colors.surface,
-          shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(2)),
-          ),
-          title: Text(
-            '无效图书，请删除',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: colors.textPrimary,
-            ),
-          ),
+        return GtDialog(
+          kind: GtDialogKind.delete,
+          title: const Text('无效图书，请删除'),
           content: CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
@@ -102,9 +93,12 @@ Future<void> openShelfBook(
   if (confirmed != true || !context.mounted) return;
   // 确认前源文件可能已恢复，只清理现在仍失效的条目。
   final latest = await repository.watchActiveBooks().first;
+  if (!context.mounted) return;
+  final shelf = ref.read(bookshelfProvider);
   final ids = latest
       .where(
         (b) =>
+            shelf.permits(b) &&
             b.status == BookStatus.contentMissing &&
             (b.id == book.id || cleanOthers),
       )

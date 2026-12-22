@@ -6,12 +6,20 @@ import 'windows_backup_documents.dart';
 
 /// 用户主动选择的 SAF 文档；输入复用已有 AndroidDocumentPlatform 分块读取。
 class BackupDocuments {
-  BackupDocuments();
+  BackupDocuments()
+    : _channel = const MethodChannel('gtreader/backup_documents');
+
+  BackupDocuments._updates()
+    : _channel = const MethodChannel('gtreader/update_documents');
 
   factory BackupDocuments.forCurrentPlatform() =>
       Platform.isWindows ? WindowsBackupDocuments() : BackupDocuments();
 
-  static const _channel = MethodChannel('gtreader/backup_documents');
+  factory BackupDocuments.forUpdate() => Platform.isWindows
+      ? WindowsBackupDocuments()
+      : BackupDocuments._updates();
+
+  final MethodChannel _channel;
 
   Future<String?> pick() => _channel.invokeMethod<String>('pick');
 

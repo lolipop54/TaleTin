@@ -35,13 +35,17 @@ class ReadingStatisticsScope extends ConsumerStatefulWidget {
     required this.child,
     this.onTurn,
     this.desktopScrolling,
+    this.desktopReverseReading = false,
     this.onDesktopScroll,
     this.onDesktopZoom,
+    this.canContinueZoom,
     this.onDesktopShortcut,
     this.wheelReadyDetails,
   });
   final Future<void> Function(bool forward, {required bool allowRapid})? onTurn;
   final bool? desktopScrolling;
+  final bool desktopReverseReading;
+  final bool Function()? canContinueZoom;
   final Future<void> Function(double delta)? onDesktopScroll;
   final void Function(double delta, Offset position)? onDesktopZoom;
   final ValueChanged<ReadingShortcutAction>? onDesktopShortcut;
@@ -407,10 +411,15 @@ class _StatisticsScopeState extends ConsumerState<ReadingStatisticsScope>
       child: switch (widget.desktopScrolling) {
         final scrolling? => DesktopReadingInput(
           scrolling: scrolling,
+          reverseReading: widget.desktopReverseReading,
           readWheelModifier: Platform.isWindows
               ? readWindowsWheelModifier
               : null,
           enabled: () => _desktopInputEnabled,
+          canContinueZoom: () =>
+              _readingSurfaceUncovered &&
+              !window.exiting.value &&
+              (widget.canContinueZoom?.call() ?? false),
           readShortcuts: () => ref.read(readingShortcutsProvider),
           onShortcut: widget.onDesktopShortcut,
           canStopAutomatic: () => _canStopAutomatic,

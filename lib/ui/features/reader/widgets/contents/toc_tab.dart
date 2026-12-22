@@ -15,6 +15,7 @@ import 'toc_rows.dart';
 import 'toc_scrollbar.dart';
 import '../../../../../domain/services/toc_entry_index.dart';
 import 'toc_tree.dart';
+import '../../../../../domain/models/book.dart';
 import '../../../../../domain/models/book_document.dart';
 import '../../../../../domain/services/txt_chapter_sections.dart';
 import '../../view_models/toc_presentation_provider.dart';
@@ -203,7 +204,7 @@ class _TocTabState extends ConsumerState<TocTab> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _orderBar(context, chapterCount),
+            _orderBar(context, chapterCount, session.book.format),
             Flexible(
               // 列表边界拉伸只在列表内部绘制，不覆盖上方统计和排序按钮。
               child: ClipRect(
@@ -228,12 +229,14 @@ class _TocTabState extends ConsumerState<TocTab> {
     );
   }
 
-  Widget _orderBar(BuildContext context, int chapterCount) {
+  Widget _orderBar(BuildContext context, int chapterCount, BookFormat format) {
+    final pdf = format == BookFormat.pdf;
     final colors = context.gtColors;
     return Padding(
       padding: EdgeInsets.fromLTRB(
         GtSpacing.s5,
-        widget.leadingAction == null ? 0 : GtSpacing.s2,
+        // 列表上方的搜索框已有下边距，只有 PDF 原页需要补间距。
+        pdf && widget.leadingAction != null ? GtSpacing.s2 : 0,
         GtSpacing.s3,
         GtSpacing.s1,
       ),
@@ -241,7 +244,9 @@ class _TocTabState extends ConsumerState<TocTab> {
         children: [
           Expanded(
             child: Text(
-              sessionIsPdf ? '共$chapterCount项' : '共$chapterCount章',
+              pdf || format.isImageArchive
+                  ? '共$chapterCount项'
+                  : '共$chapterCount章',
               style: GtText.caption(colors.textMuted).copyWith(fontSize: 12),
             ),
           ),
@@ -266,10 +271,6 @@ class _TocTabState extends ConsumerState<TocTab> {
       ),
     );
   }
-
-  bool get sessionIsPdf =>
-      ref.read(readerSessionProvider(widget.bookId)).value?.book.format.code ==
-      'pdf';
 
   /// 首帧直接把当前章放在第一行，不先显示顶部再跳到当前章。
   Widget _rowList(

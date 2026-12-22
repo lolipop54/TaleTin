@@ -12,6 +12,8 @@ import '../../domain/models/book_document.dart';
 import '../../domain/services/library_file_gate.dart';
 import '../../domain/services/chapter_sections.dart';
 import '../../engine/layout/book_page_options.dart';
+import '../../engine/layout/vertical/writing_direction.dart';
+import '../../engine/layout/vertical/vertical_font.dart';
 import '../../engine/layout/chapter_layout.dart';
 import '../../engine/layout/math_formula.dart';
 import '../../engine/layout/math_typesetting.dart';
@@ -227,6 +229,7 @@ Future<void> _countBook(
     ),
     sourceIdentity: (_, _) async => version,
   );
+  final countFont = VerticalCountFont();
   final releaseFonts = fonts.retainBook(
     Book(
       id: id,
@@ -325,6 +328,8 @@ Future<void> _countBook(
         next.ignore();
       }
       final counts = await countChapterPages(
+        countFont: countFont,
+        vertical: usesVerticalWriting(format, body, actual.settings),
         input: (
           bookId: id,
           version: version,
@@ -357,6 +362,7 @@ Future<void> _countBook(
     send(['done', total]);
   } finally {
     timer.cancel();
+    countFont.close();
     try {
       batch?.flush();
     } finally {

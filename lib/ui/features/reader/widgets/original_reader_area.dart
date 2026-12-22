@@ -65,7 +65,6 @@ import 'original_host_controller.dart';
 import 'reader_drag_detector.dart';
 import 'reader_turn_timing.dart';
 import 'turn_trace.dart';
-import 'page_canvas.dart' show kSelectionHighlight;
 import 'selection_actions.dart';
 import 'thought_popover.dart';
 import 'footnote_popover.dart';

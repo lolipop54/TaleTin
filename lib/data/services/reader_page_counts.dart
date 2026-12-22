@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../core/diagnostics/app_errors.dart';
 import '../../domain/models/book.dart';
 import '../../domain/models/exact_page_count.dart';
+import '../../domain/services/txt_chapter_sections.dart';
 import '../../engine/layout/book_page_options.dart';
 import '../../engine/layout/layout_options.dart';
 import '../../platform/channels/reading_fonts.dart';
@@ -220,6 +221,7 @@ String? _geometry(
               'fixedImagePage1',
             if (book.format == BookFormat.pdf) 'pdfScanPaper1',
             if (book.format.usesOriginalWebView) PublicationSectionStore.folder,
+            if (book.format == BookFormat.txt) TxtChapterSections.targetLength,
             Platform.localeName,
             Platform.operatingSystemVersion,
             layout,

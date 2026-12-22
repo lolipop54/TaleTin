@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../ui/core/theme/app_theme.dart';
 import '../../ui/core/theme/gt_tokens.dart';
 import '../../ui/core/widgets/gt_button.dart';
+import '../../ui/core/widgets/main_page_heading.dart';
 import 'main_navigation_bar.dart';
 
 class WindowsMainNavigation extends StatelessWidget {
@@ -34,38 +35,32 @@ class WindowsMainNavigation extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
-    final radius = BorderRadius.circular(9);
+    // 浅色侧栏的选中条比分组胶囊深一档，深色沿用主题选中色。
+    final selectedFill = Theme.of(context).brightness == Brightness.dark
+        ? colors.actionPrimary
+        : GtPalette.windowsNavSelectedLight;
+    const radius = BorderRadius.horizontal(
+      right: Radius.circular(GtRadius.pill),
+    );
     return SizedBox(
       width: compact ? 82 : 202,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: Color.lerp(colors.surface, colors.subtle, .30),
-          border: Border(right: BorderSide(color: colors.borderSubtle)),
-        ),
+      child: ColoredBox(
+        color: colors.canvas,
         child: ListView(
-          padding: EdgeInsets.fromLTRB(
-            compact ? 8 : 14,
-            20,
-            compact ? 8 : 14,
-            16,
-          ),
+          padding: const EdgeInsets.only(top: 20, bottom: 16),
           children: [
             Padding(
               padding: const EdgeInsets.only(bottom: 24),
               child: SizedBox(
                 height: 32,
                 child: Padding(
-                  padding: EdgeInsets.only(left: compact ? 0 : 12),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
+                  // 图片左侧自带 2dp 留白，宽栏的墨迹与导航图标对齐。
+                  padding: EdgeInsets.only(left: compact ? 0 : 22),
+                  child: Align(
                     alignment: compact
                         ? Alignment.center
                         : Alignment.centerLeft,
-                    child: Text(
-                      'TaleTin',
-                      style: GtText.pageTitle(colors.textPrimary)
-                          .copyWith(fontSize: compact ? 15 : 22),
-                    ),
+                    child: TaleTinWordmark(sidebarWidth: compact ? 68 : 100),
                   ),
                 ),
               ),
@@ -80,10 +75,10 @@ class WindowsMainNavigation extends StatelessWidget {
                   onPressed: selectingBooks ? null : () => onSelect(index),
                   child: Container(
                     height: compact ? 55 : 45,
-                    padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 12),
+                    padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 22),
                     decoration: BoxDecoration(
                       color: branchIndex == index
-                          ? colors.actionPrimary.withValues(alpha: .11)
+                          ? selectedFill
                           : Colors.transparent,
                       borderRadius: radius,
                     ),
@@ -95,13 +90,17 @@ class WindowsMainNavigation extends StatelessWidget {
                                 context,
                                 index,
                                 branchIndex == index
-                                    ? colors.actionPrimary
+                                    ? colors.onPrimary
                                     : colors.textSecondary,
                               ),
                               const SizedBox(height: 3),
                               Text(
                                 MainNavigationBar.labelForBranch(index),
-                                style: GtText.caption(colors.textPrimary),
+                                style: GtText.caption(
+                                  branchIndex == index
+                                      ? colors.onPrimary
+                                      : colors.textPrimary,
+                                ),
                               ),
                             ],
                           )
@@ -111,7 +110,7 @@ class WindowsMainNavigation extends StatelessWidget {
                                 context,
                                 index,
                                 branchIndex == index
-                                    ? colors.actionPrimary
+                                    ? colors.onPrimary
                                     : colors.textSecondary,
                               ),
                               const SizedBox(width: 12),
@@ -119,7 +118,7 @@ class WindowsMainNavigation extends StatelessWidget {
                                 MainNavigationBar.labelForBranch(index),
                                 style: GtText.body(
                                   branchIndex == index
-                                      ? colors.actionPrimary
+                                      ? colors.onPrimary
                                       : colors.textPrimary,
                                   weight: branchIndex == index
                                       ? FontWeight.w600

@@ -162,6 +162,11 @@ class _SelectionHandlesState extends ConsumerState<SelectionHandles> {
   /// 手指最近一次在正文盒里的位置：换页后判断手指是否还停在页边用它
   Offset? _fingerPoint;
 
+  // 竖排页首先读右上角、页末在左下角。只镜像角落判定，文字触点不变。
+  Offset _edgePoint(Offset point, Size size) =>
+      widget.layout.page(widget.pageIndex)?.vertical == null
+          ? point : Offset(size.width - point.dx, point.dy);
+
   Rect get _edgeBounds =>
       widget.selectionBounds ??
       (Offset.zero & (widget.selectionSize ?? widget.layout.contentSize));
@@ -294,14 +299,14 @@ class _SelectionHandlesState extends ConsumerState<SelectionHandles> {
           // 不动选区——早先版本在这里把选区「铺到本页页沿」，手指只推出去一点，
           // 高亮就一下跳出去好几个字（用户真机反馈）。
           final direction = pageTurnDirectionFor(
-            handle: point - bounds.topLeft,
-            finger: finger - bounds.topLeft,
+            handle: _edgePoint(point - bounds.topLeft, contentSize),
+            finger: _edgePoint(finger - bounds.topLeft, contentSize),
             contentSize: contentSize,
           );
           if (direction != 0) {
             _startEdgeTimer(direction);
           } else if (!fingerPushedOut(
-            finger - bounds.topLeft,
+            _edgePoint(finger - bounds.topLeft, contentSize),
             contentSize,
             _edgeDirection,
           )) {
@@ -323,6 +328,7 @@ class _SelectionHandlesState extends ConsumerState<SelectionHandles> {
               ? SelectionHandlePainter(
                   color: ref.context.gtColors.actionPrimary,
                   lineHeight: dragging ? _dragHalfLine * 2 : caret!.height,
+                  columnWidth: caret?.columnWidth,
                 )
               : null,
         ),
@@ -388,7 +394,7 @@ class _SelectionHandlesState extends ConsumerState<SelectionHandles> {
         _applySelection(edge);
         if (_fingerPoint != null &&
             fingerPushedOut(
-              _fingerPoint! - _edgeBounds.topLeft,
+              _edgePoint(_fingerPoint! - _edgeBounds.topLeft, _edgeBounds.size),
               _edgeBounds.size,
               direction,
             )) {
@@ -414,7 +420,7 @@ class _SelectionHandlesState extends ConsumerState<SelectionHandles> {
       // 手指还停在页沿：接着计时，再停 0.8 秒就再翻一页
       final finger = _fingerPoint;
       if (finger != null &&
-          fingerPushedOut(finger, page.layout.contentSize, direction)) {
+          fingerPushedOut(_edgePoint(finger, page.layout.contentSize), page.layout.contentSize, direction)) {
         _startEdgeTimer(direction);
       }
     } finally {
@@ -449,7 +455,7 @@ class _SelectionHandlesState extends ConsumerState<SelectionHandles> {
   /// 选区收起来之后（下一条高亮）才会再提示。提示条自己 1.4 秒后消失。
   void _updateEdgeHint(Offset? handle, Size contentSize) {
     if (_hintShown || handle == null) return;
-    final hint = pageEdgeHintFor(handle - _edgeBounds.topLeft, contentSize);
+    final hint = pageEdgeHintFor(_edgePoint(handle - _edgeBounds.topLeft, contentSize), contentSize);
     if (hint == null) return;
     _hintShown = true;
     ref.read(readerProvider.notifier).showNotice(hint);

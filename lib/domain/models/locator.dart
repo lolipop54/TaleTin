@@ -32,6 +32,9 @@ enum LocatorAffinity {
 const int kLocatorExactLimit = 32;
 const int kLocatorContextLimit = 16;
 
+/// 记录原图的物理位置。翻页方向改变时仍能找回同一半。
+enum ImageSide { left, right }
+
 class Locator {
   const Locator({
     required this.bookId,
@@ -47,6 +50,8 @@ class Locator {
     this.epubCfi,
     this.needsRelocation = false,
     this.imageResource,
+    this.imageY,
+    this.imageSide,
     this.pdfY,
     this.scrollViewport,
   });
@@ -80,6 +85,10 @@ class Locator {
   /// PDF原页中的纵向位置；章、块、文字偏移仍是两种模式共用的位置。
   final double? pdfY;
 
+  /// 图片书窗口顶部距原图顶部的比例，独立于屏幕宽度与本次解码尺寸。
+  final double? imageY;
+  final ImageSide? imageSide;
+
   /// 同一排版下的章内视口。原文位置仍独立有效，换字号或改排版时重新找原文。
   final ({String layout, double y})? scrollViewport;
 
@@ -93,6 +102,9 @@ class Locator {
     String? suffix,
     bool? needsRelocation,
     String? imageResource,
+    double? imageY,
+    ImageSide? imageSide,
+    bool clearImageSide = false,
     double? pdfY,
     ({String layout, double y})? scrollViewport,
   }) => Locator(
@@ -109,6 +121,13 @@ class Locator {
     epubCfi: epubCfi,
     needsRelocation: needsRelocation ?? this.needsRelocation,
     imageResource: imageResource ?? this.imageResource,
+    imageY: imageY ?? this.imageY,
+    imageSide: clearImageSide
+        ? null
+        : imageSide ??
+              (chapterId == null || chapterId == this.chapterId
+                  ? this.imageSide
+                  : null),
     pdfY: pdfY ?? this.pdfY,
     scrollViewport:
         scrollViewport ??
@@ -135,6 +154,8 @@ class Locator {
     if (epubCfi != null) 'epubCfi': epubCfi,
     if (needsRelocation) 'needsRelocation': true,
     if (imageResource != null) 'imageResource': imageResource,
+    if (imageY != null) 'imageY': imageY,
+    if (imageSide != null) 'imageSide': imageSide!.name,
     if (pdfY != null) 'pdfY': pdfY,
     if (scrollViewport case final viewport?)
       'scrollViewport': {'layout': viewport.layout, 'y': viewport.y},
@@ -156,6 +177,12 @@ class Locator {
     epubCfi: json['epubCfi'] as String?,
     needsRelocation: json['needsRelocation'] == true,
     imageResource: json['imageResource'] as String?,
+    imageSide: switch (json['imageSide']) {
+      'left' => ImageSide.left,
+      'right' => ImageSide.right,
+      _ => null,
+    },
+    imageY: (json['imageY'] as num?)?.toDouble().clamp(0.0, 1.0),
     pdfY: (json['pdfY'] as num?)?.toDouble(),
     scrollViewport: switch (json['scrollViewport']) {
       {'layout': final String layout, 'y': final num y} => (
@@ -175,6 +202,8 @@ class Locator {
       blockId == other.blockId &&
       utf16Offset == other.utf16Offset &&
       affinity == other.affinity &&
+      imageSide == other.imageSide &&
+      imageY == other.imageY &&
       pdfY == other.pdfY;
 
   @override
@@ -196,6 +225,7 @@ class Locator {
     blockId,
     utf16Offset,
     affinity,
+    imageSide,
     contentVersion,
   );
 

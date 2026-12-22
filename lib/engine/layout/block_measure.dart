@@ -6,6 +6,7 @@
 /// 否则会出现「页尾整行空白」这类 1px 级偏差（设计文档 6.4）。
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/painting.dart';
@@ -30,6 +31,7 @@ import 'resolve_block_box.dart';
 import 'table_layout.dart' show measureEmptyGrid;
 import 'block_style_resolver.dart';
 import 'display_tree.dart';
+import 'inline_image_source.dart';
 import 'display_block_slice.dart';
 import 'display_role.dart';
 import 'display_semantics.dart';
@@ -42,6 +44,7 @@ import 'gallery_layout.dart';
 import 'line_text_geometry.dart';
 import 'box_size_resolver.dart';
 import 'layout_options.dart';
+import 'text_flow_rules.dart';
 import 'measured_block.dart';
 import 'english_hyphenation.dart';
 import 'prose_line_breaks.dart';
@@ -65,6 +68,7 @@ part 'code_block_measure.dart';
 part 'readable_text_gap.dart';
 part 'display_empty_measure.dart';
 part 'text_block_measure.dart';
+part 'block_measure_content.dart';
 part 'text_run_style.dart';
 part 'display_text_measure.dart';
 part 'math_block_measure.dart';
@@ -75,6 +79,66 @@ part 'block_image_measure.dart';
 part 'float_text_measure.dart';
 
 class BlockMeasurer {
+  // 仅在本次章纸末页请求的异步调用中借用滚动测量。并行跳转、取消和
+  // 其他书的分页没有这个入口，不把两种布局的缓存永久合并。
+  static final _scrollTail = Object();
+
+  Future<T> prepareScrollTail<T>(
+    ChapterContent chapter,
+    Future<T> Function() prepare,
+  ) => runZoned(prepare, zoneValues: {_scrollTail: (this, chapter)});
+
+  /// 书里的并排行内块先按同一个行盒计算，竖排只转换各段坐标和字形方向。
+  MeasuredLine? inlineColumnsForLayout(ContentBlock block, double width) {
+    final index = displayTree?.blockIndexById[block.id];
+    if (index == null ||
+        (displayTree!.inlineLayoutCandidates[index]?.length ?? 0) < 2) {
+      return null;
+    }
+    final runs = [for (final run in block.runs) runForLayout(block, run)];
+    return _measureInlineColumns(
+      block,
+      [for (final r in runs) r.run],
+      [for (final r in runs) r.style],
+      block.runs.map((r) => r.text).join(),
+      width,
+      {
+        ...displayTree!.blockBoundaries(index),
+        ...displayTree!.textCuts(index, 0, block.runLength),
+      },
+      null,
+    );
+  }
+
+  // 只有无单元格的自适应文字表框需要额外测量。两种书写方向使用
+  // 相同的字族、字号和片段样式，内边距与边框由外层盒模型各加一次。
+  double? autoTableTextWidth(ContentBlock block, ComputedStyle style) {
+    final width = style.size.width;
+    if (style.block.display != DisplaySpec.table ||
+        (width != null && !width.isAuto) ||
+        block.runs.isEmpty ||
+        block.inlineImages.isNotEmpty ||
+        block.kind == BlockKind.image) {
+      return null;
+    }
+    final painter = TextPainter(
+      text: TextSpan(
+        children: [
+          for (final run in block.runs)
+            TextSpan(
+              text: run.text,
+              style: runForLayout(block, run, tableCell: true).style,
+            ),
+        ],
+      ),
+      textDirection: TextDirection.ltr,
+      textScaler: options.textScaler,
+    )..layout();
+    final measured = painter.maxIntrinsicWidth;
+    painter.dispose();
+    return measured;
+  }
+
   BlockMeasurer(
     this.options, {
     this.styleTable,
@@ -94,6 +158,7 @@ class BlockMeasurer {
   final BlockMeasurementCache _cache;
   final MeasuredParagraphs? paragraphs;
   Future<void>? _mathPreparation;
+  int? _firstPendingFormula;
   Map<int, Set<int>>? _displayFormulaStarts;
   // 一个测量器的排版参数固定；长章反复使用相同样式，不必逐段重新构造。
   final _styles = <Object, TextStyle>{};
@@ -142,16 +207,31 @@ class BlockMeasurer {
     bool withIndent = false,
     bool asChapterTitle = false,
     int sourceOffset = 0,
+  }) => measureSteps(
+    block,
+    withIndent: withIndent,
+    asChapterTitle: asChapterTitle,
+    sourceOffset: sourceOffset,
+  ) as MeasuredBlock;
+
+  /// 行内图文可能要逐行找注音和图片的位置。向后补章时可在原来的
+  /// 断行步骤之间让出时间，整块量完才保存结果。普通同步入口保持不变。
+  FutureOr<MeasuredBlock> measureSteps(
+    ContentBlock block, {
+    bool withIndent = false,
+    bool asChapterTitle = false,
+    int sourceOffset = 0,
+    ({bool Function() due, Future<void> Function() pause})? breaks,
   }) {
     final s = options.settings;
     // Use exact dimensions and the actual TextScaler, rather than rounded samples.
-    final key = (
+    Object keyFor(LayoutOptions geometry, bool page) => (
       block,
       styleTable,
       options.contentSize,
-      options.paperInset,
+      geometry.paperInset,
       options.paperRightInset,
-      options.paperBottomInset,
+      geometry.paperBottomInset,
       options.textScaler,
       s.fontFamily,
       s.useBookFontsInSimplified,
@@ -167,65 +247,106 @@ class BlockMeasurer {
       authorTableCell,
       tableBody,
       normalFlow,
-      paginated,
+      page,
       floatLineEdges,
       floatContentWidth,
       EnglishHyphenation.isPrepared,
       sourceOffset,
       displayTree?.formulas.length ?? 0,
     );
+    final key = keyFor(options, paginated);
     final cached = _cache.get(key);
     if (cached != null) {
       cacheHits++;
       return cached;
     }
-    var result = _measure(
+    // 普通整段文字的行宽只依赖正文尺寸和左右边距。滚动和单页的上下
+    // 纸边不同，整页图片、表格、公式、浮动布局及分段续排仍分别测量。
+    if (paginated &&
+        sourceOffset == 0 &&
+        block.kind == BlockKind.paragraph &&
+        normalFlow &&
+        !flatNest &&
+        !authorTableCell &&
+        !tableBody &&
+        floatLineEdges == null &&
+        floatContentWidth == null &&
+        block.inlineImages.isEmpty &&
+        block.inlineBoxes.isEmpty &&
+        displayTree?.formulaElementsByBlock.isEmpty != false) {
+      if (Zone.current[_scrollTail] case (
+        BlockMeasurer scroll,
+        ChapterContent chapter,
+      )) {
+        final index = displayTree?.blockIndexById[block.id];
+        final original = scroll.options;
+        if (index != null &&
+            index < chapter.blocks.length &&
+            identical(chapter.blocks[index], block) &&
+            original.paperInset.dx == options.paperInset.dx &&
+            original.cssDark == options.cssDark) {
+          final held = scroll._cache.get(keyFor(original, false));
+          if (held != null && held.isText) {
+            cacheHits++;
+            return held;
+          }
+        }
+      }
+    }
+    final pending = _measure(
       block,
+      breaks: breaks,
       withIndent: withIndent,
       asChapterTitle: asChapterTitle,
       sourceOffset: sourceOffset,
     );
-    final tree = displayTree;
-    final index = tree?.blockIndexById[block.id];
-    final legend = tree?.legends[index];
-    if (legend != null && result.lines.isNotEmpty) {
-      final style = styleTable?[legend.element.styleId ?? 0];
-      final available = result.layoutWidth ?? options.contentWidth;
-      final width = style?.size.width == null
-          ? result.lines
-                .fold<double>(0, (v, l) => math.max(v, l.left + l.width))
-                .clamp(1.0, available)
-          : available;
-      final margin = style?.block.margin;
-      final offset = margin?.left?.isAuto == true
-          ? (available - width) / (margin?.right?.isAuto == true ? 2 : 1)
-          : 0;
-      result = result.withBoxEdges(
-        first: result.boxFirst,
-        last: result.boxLast,
-        contentInset: result.inset + offset,
-        contentWidth: width,
-        legendFieldset: legend.parent!.element.id,
+    MeasuredBlock save(MeasuredBlock result) {
+      final tree = displayTree;
+      final index = tree?.blockIndexById[block.id];
+      final legend = tree?.legends[index];
+      if (legend != null && result.lines.isNotEmpty) {
+        final style = styleTable?[legend.element.styleId ?? 0];
+        final available = result.layoutWidth ?? options.contentWidth;
+        final width = style?.size.width == null
+            ? result.lines
+                  .fold<double>(0, (v, l) => math.max(v, l.left + l.width))
+                  .clamp(1.0, available)
+            : available;
+        final margin = style?.block.margin;
+        final offset = margin?.left?.isAuto == true
+            ? (available - width) / (margin?.right?.isAuto == true ? 2 : 1)
+            : 0;
+        result = result.withBoxEdges(
+          first: result.boxFirst,
+          last: result.boxLast,
+          contentInset: result.inset + offset,
+          contentWidth: width,
+          legendFieldset: legend.parent!.element.id,
+        );
+      }
+      final pageTop = DisplayPosition.topOf(
+        _styleOf(block).computed,
+        options,
+        result.height,
+        tree: displayTree,
+        index: displayTree?.blockIndexById[block.id],
+        styles: styleTable,
       );
+      if (pageTop != null && sourceOffset == 0) {
+        result = result.withBoxEdges(
+          first: result.boxFirst,
+          last: result.boxLast,
+          pageTop: pageTop,
+        );
+      }
+      measuredBlocks++;
+      _cache.put(key, result);
+      return result;
     }
-    final pageTop = DisplayPosition.topOf(
-      _styleOf(block).computed,
-      options,
-      result.height,
-      tree: displayTree,
-      index: displayTree?.blockIndexById[block.id],
-      styles: styleTable,
-    );
-    if (pageTop != null && sourceOffset == 0) {
-      result = result.withBoxEdges(
-        first: result.boxFirst,
-        last: result.boxLast,
-        pageTop: pageTop,
-      );
-    }
-    measuredBlocks++;
-    _cache.put(key, result);
-    return result;
+
+    return pending is Future<MeasuredBlock>
+        ? pending.then(save)
+        : save(pending);
   }
 
   /// 取这一块的排版样式：块上的 `styleId` 指向本章样式表，缺省就是默认样式。
@@ -236,12 +357,9 @@ class BlockMeasurer {
   }) {
     final base = styleTable?[block.styleId ?? 0] ?? ComputedStyle.empty;
     final index = displayTree?.blockIndexById[block.id];
-    final owner = index == null
-        ? null
-        : displayTree?.source?.ownerOfBlock(index);
-    final own = styleTable?[owner?.styleId ?? 0];
-    var computed =
-        displayTree?.authoritative != true || owner == null || own == null
+    final styleId = displayTree?.authorStyleIdFor(index);
+    final own = styleId == null ? null : styleTable?[styleId];
+    var computed = own == null
         ? base
         : ComputedStyle(
             text: own.text,
@@ -288,71 +406,25 @@ class BlockMeasurer {
     for (final run in runs) _runStyleOf(run).applyTo(run),
   ];
 
-  ResolvedRunStyle _runStyleOf(TextRun run) => ResolvedRunStyle.of(
-    run,
-    styleTable,
-    tableFontRoot: authorTableCell
-        ? options.settings.fontSize.toDouble()
-        : null,
-  );
+  ResolvedRunStyle _runStyleOf(TextRun run, {bool tableCell = false}) =>
+      ResolvedRunStyle.of(
+        run,
+        styleTable,
+        tableFontRoot: authorTableCell || tableCell
+            ? options.settings.fontSize.toDouble()
+            : null,
+      );
 
-  MeasuredBlock _measure(
-    ContentBlock block, {
-    required bool withIndent,
-    required bool asChapterTitle,
-    required int sourceOffset,
+  /// 两种方向共用片段样式和书内字族选择。局部字号还需结合当前容器换算。
+  ({TextRun run, TextStyle style}) runForLayout(
+    ContentBlock block,
+    TextRun input, {
+    bool tableCell = false,
   }) {
-    switch (block.kind) {
-      case BlockKind.image:
-        return _measureImage(block);
-      case BlockKind.divider:
-        return _measureDivider(block);
-      case BlockKind.heading:
-      case BlockKind.paragraph:
-      case BlockKind.listItem:
-      case BlockKind.quote:
-      case BlockKind.codeBlock:
-      case BlockKind.caption:
-      case BlockKind.footnote:
-        if (!asChapterTitle) {
-          return _measureText(
-            block,
-            withIndent: withIndent,
-            sourceOffset: sourceOffset,
-          );
-        }
-        final measured = _measureText(block, withIndent: false, styleLevel: 0);
-        return MeasuredBlock(
-          blockId: measured.blockId,
-          kind: measured.kind,
-          level: measured.level,
-          text: measured.text,
-          runs: measured.runs,
-          runStyles: measured.runStyles,
-          lines: measured.lines,
-          // 章题整体高度：文字 + 间隔 + 短分隔线
-          height: measured.height + kTitleRuleGap + kTitleRuleThickness,
-          inset: measured.inset,
-          layoutWidth: measured.layoutWidth,
-          isTitleDecoration: true,
-          // 书内的对齐、列表标记、上下标等显示属性同样要带过来
-          align: measured.align,
-          justify: measured.justify,
-          marker: measured.marker,
-          markerInset: measured.markerInset,
-          hasScript: measured.hasScript,
-          displayPrefixLength: measured.displayPrefixLength,
-          // 书内样式表给的盒子（彩色章题横幅）也要保留
-          box: measured.box,
-          boxId: measured.boxId,
-          boxIndent: measured.boxIndent,
-          bodyTop: measured.bodyTop,
-          bodyBottom: measured.bodyBottom,
-          textStyle: measured.textStyle,
-          inlineImages: measured.inlineImages,
-          inlineBoxes: measured.inlineBoxes,
-        );
-    }
+    final base = _styleOf(block);
+    // 只有表格按固定像素计算字级。其余内容沿用横排的阅读字号和相对倍率。
+    final run = _runStyleOf(input, tableCell: tableCell).applyTo(input);
+    return (run: run, style: _textRunStyle(block, base, run));
   }
 
   /// 章题装饰块：正文区顶部的章名 + 短分隔线（参考图 03 的章首样式）。
@@ -380,6 +452,55 @@ class BlockMeasurer {
       isTitleDecoration: true,
     );
   }
+
+  List<Shadow>? shadowsForLayout(ContentBlock block, TextRun run) {
+    final style = styleTable?[run.styleId ?? 0];
+    return _shadows(
+      style?.text.shadow == null ? _styleOf(block).computed : style!,
+    );
+  }
+
+  // 两种书写方向的缩进豁免条件一致，具体位移由各自的行列计算。
+  bool allowsIndent(
+    ContentBlock block,
+    int? sourceIndex,
+    int sourceOffset,
+    bool withIndent,
+    Length? cssIndent,
+    String? align, [
+    String? text,
+  ]) {
+    final startsWithBlock =
+        sourceOffset == 0 &&
+        sourceIndex != null &&
+        displayTree!.blockBoundaries(sourceIndex).contains(0);
+    final insideList =
+        sourceIndex != null &&
+        displayTree!.chains[sourceIndex].any((c) => c.role == 'listItem');
+    final sourceText = text ?? block.runs.map((r) => r.text).join();
+    final linksOnly =
+        DisplayLinkSemantics.onlyLinks(
+          displayTree?.source,
+          sourceIndex,
+          sourceOffset,
+          sourceText,
+        ) ||
+        block.runs
+            .where((r) => r.text.trim().isNotEmpty)
+            .every((r) => r.link != null);
+    return (withIndent || (sourceOffset == 0 && cssIndent != null)) &&
+        !_startsDisplayFormula(block, sourceOffset) &&
+        !startsWithBlock &&
+        (!insideList || cssIndent != null) &&
+        displayTree?.legends.containsKey(sourceIndex) != true &&
+        !linksOnly &&
+        (!block.isQuoteContainer || cssIndent != null) &&
+        align != 'center' &&
+        align != 'right';
+  }
+
+  String? markerForLayout(ContentBlock block) =>
+      _markerOf(block.kind, _styleOf(block));
 
   static String? _markerOf(BlockKind kind, ResolvedBlockStyle style) {
     if (kind != BlockKind.listItem) return null;
@@ -538,6 +659,8 @@ class BlockMeasurer {
     }
     return spans;
   }
+
+  double codeSpaceWidth(TextStyle style) => _spaceWidth(style);
 
   /// 等宽字体下一个空格的宽度（代码缩进按它换算成像素）。
   double _spaceWidth(TextStyle style) {

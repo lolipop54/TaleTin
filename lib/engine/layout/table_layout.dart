@@ -26,6 +26,7 @@ import 'resolve_block_box.dart';
 import 'collapsed_table_borders.dart';
 
 part 'styled_table_layout.dart';
+part 'table_break_rules.dart';
 part 'table_column_layout.dart';
 part 'table_character_alignment.dart';
 part 'table_row_layout.dart';
@@ -36,7 +37,7 @@ part 'table_content_piece.dart';
 /// 单元格仍由原有文字测量器测量；只改变宽度、字号和二维位置。
 /// 同一张表使用统一行带，跨页按行带切开，不裁断文字。
 /// 把原书列宽整理成「整张表宽为 1」的比例；没有可用宽度时返回 null。
-List<double>? _columnFractions(
+List<double>? tableColumnFractions(
   ContentTable table,
   double width,
   LayoutOptions options,
@@ -98,11 +99,35 @@ List<MeasuredBlock> measureTable(
   StyleTable? styleTable,
   DisplayTree? displayTree,
   List<ContentBlock>? order,
-}) {
+}) => measureTableSteps(
+  table,
+  source,
+  options,
+  cache: cache,
+  styleTable: styleTable,
+  displayTree: displayTree,
+  order: order,
+).whereType<List<MeasuredBlock>>().single;
+
+/// null 表示本批测量完成。读者同步调用和后台分批消费同一份计算，不重复量单元格。
+Iterable<List<MeasuredBlock>?> measureTableSteps(
+  ContentTable table,
+  Map<String, ContentBlock> source,
+  LayoutOptions options, {
+  BlockMeasurementCache? cache,
+  StyleTable? styleTable,
+  DisplayTree? displayTree,
+  List<ContentBlock>? order,
+  int batchSize = 32,
+}) sync* {
+  assert(batchSize > 0);
   final id = table.blockIds.first;
   final display = _headerFirst(_tableForDisplay(table, displayTree));
   table = display.table;
-  if (table.blockIds.isEmpty) return [];
+  if (table.blockIds.isEmpty) {
+    yield const <MeasuredBlock>[];
+    return;
+  }
   // 表格外面可能套着引用块：背景、左边框和内边距都属于这个盒子，
   // 表格内容要缩进到盒子内边距里，宽度也要相应减掉。
   final containers = TableContainerLayout.build(
@@ -121,8 +146,12 @@ List<MeasuredBlock> measureTable(
     displayTree,
     cache,
     display,
+    batchSize: batchSize,
   );
-  if (styled != null) return styled;
+  for (final part in styled) {
+    yield part;
+    if (part != null) return;
+  }
   final box = displayTree?.authoritative == true
       ? null
       : BlockBox.fromRaw(table.box, options.settings.fontSize.toDouble());
@@ -145,7 +174,12 @@ List<MeasuredBlock> measureTable(
   final columnWidth = innerWidth / table.columns;
   // 原书常用 `<col style="width:…%">` 让列不等宽（例如 14%／35%／49%）。
   // 没有列宽时才平均分；只给了部分列时，剩余列平分剩余宽度。
-  final fractions = _columnFractions(table, innerWidth, options, styleTable);
+  final fractions = tableColumnFractions(
+    table,
+    innerWidth,
+    options,
+    styleTable,
+  );
   double columnEdge(int column) {
     if (fractions == null) return boxLeft + column * columnWidth;
     var x = boxLeft;
@@ -164,7 +198,8 @@ List<MeasuredBlock> measureTable(
   );
   final measured = <ContentTableCell, List<MeasuredBlock>>{};
   var unit = options.textScaler.scale(fontSize.toDouble()) * 1.4 + 8;
-  for (final cell in table.cells) {
+  for (final (index, cell) in table.cells.indexed) {
+    if (index > 0 && index % batchSize == 0) yield null;
     final cellWidth =
         columnEdge(cell.column + cell.columnSpan) - columnEdge(cell.column);
     final width = math.max(1.0, cellWidth - 8);
@@ -222,7 +257,8 @@ List<MeasuredBlock> measureTable(
     starts.add(starts.last + row * unit);
   }
   final result = <MeasuredBlock>[];
-  for (final cell in table.cells) {
+  for (final (index, cell) in table.cells.indexed) {
+    if (index > 0 && index % (batchSize * 2) == 0) yield null;
     final bounds = Rect.fromLTRB(
       columnEdge(cell.column),
       starts[cell.row],
@@ -273,19 +309,30 @@ List<MeasuredBlock> measureTable(
       top += (units(block) + 1) * unit;
     }
   }
-  return result;
+  yield result;
 }
 
-typedef _DisplayTable = ({
+/// 视觉列号只影响几何，原始列号继续用于内容定位、列宽与合并格。
+int tableVisualColumn(ContentTableCell cell, int columns, bool rtl) =>
+    rtl ? columns - cell.column - cell.columnSpan : cell.column;
+
+typedef DisplayTableGrid = ({
   ContentTable table,
   DisplayNode? element,
   List<DisplayNode> rows,
   Map<ContentTableCell, DisplayNode> cells,
 });
 
+/// 横竖两套布局共用作者表格结构、隐藏行格及表头顺序。
+DisplayTableGrid publicationTableCells(
+  ContentTable table,
+  DisplayTree tree, [
+  DisplayNode? empty,
+]) => _headerFirst(_tableForDisplay(table, tree, empty));
+
 /// CSS 把首个 header-group 放到普通行之前。只换显示行号，保留单元格
 /// 和块的来源顺序，因此原文搜索、摘录和已保存的位置沿用原来的块号。
-_DisplayTable _headerFirst(_DisplayTable display) {
+DisplayTableGrid _headerFirst(DisplayTableGrid display) {
   final rows = display.rows;
   final start = rows.indexWhere(
     (r) => r.parent?.display == DisplaySpec.tableHeaderGroup,
@@ -338,7 +385,7 @@ _DisplayTable _headerFirst(_DisplayTable display) {
   );
 }
 
-_DisplayTable _tableForDisplay(
+DisplayTableGrid _tableForDisplay(
   ContentTable table,
   DisplayTree? tree, [
   DisplayNode? empty,
@@ -362,7 +409,12 @@ _DisplayTable _tableForDisplay(
   final rows = <DisplayNode>[];
   final cells = <DisplayNode>[];
   void visit(DisplayNode node) {
-    for (final child in node.children) {
+    // 隐藏的多格表头可能同时挂在多个匿名文字段上。按原书的子元素
+    // 顺序还原表格，每行、每格只访问一次，仍用显示树决定可见性。
+    final children = tree.hiddenElements.isNotEmpty
+        ? node.element.children.map((id) => tree.nodes[id])
+        : node.children;
+    for (final child in children) {
       switch (child.element.role) {
         case 'table':
           continue;
@@ -633,4 +685,36 @@ PageFragment? tableContainerFragment(
     height: height,
     frameOnly: true,
   );
+}
+
+/// 同一行组只解析一次背景。两种书写方向按自己的行坐标裁出本页的部分。
+Iterable<({int first, int end, BlockBox box})> tableBackgrounds(
+  DisplayTableGrid display,
+  StyleTable styles,
+  LayoutOptions options,
+  double width,
+) sync* {
+  BlockBox? backdrop(DisplayNode node) {
+    final style = styles[node.element.styleId ?? 0];
+    if (style.box.background == null) return null;
+    return resolveBlockBox(
+      style.box,
+      DisplayBoxLayout.context(style, options, width),
+    );
+  }
+
+  for (var i = 0; i < display.rows.length;) {
+    final first = i, parent = display.rows[i++].parent;
+    while (i < display.rows.length && display.rows[i].parent == parent) {
+      i++;
+    }
+    if (parent != null && parent != display.element) {
+      final box = backdrop(parent);
+      if (box != null) yield (first: first, end: i, box: box);
+    }
+    for (var r = first; r < i; r++) {
+      final box = backdrop(display.rows[r]);
+      if (box != null) yield (first: r, end: r + 1, box: box);
+    }
+  }
 }

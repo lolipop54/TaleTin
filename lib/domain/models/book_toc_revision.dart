@@ -9,6 +9,9 @@ const int kTocRevision = kKindleTocChildRevision;
 const int kKindleTocPositionsRevision = 9;
 const int kKindleTocRecoveryRevision = 10;
 
+/// 新导入时同时保留单条目录的位置。旧书不用重新生成，备份按写入时的规则核对。
+const int kKindleSingleAnchorRevision = 11;
+
 /// 第 10 版复查 KF7 书内分卷；原有目录和位置仍能按写入时的规则核验。
 bool needsTocRecovery(Map<String, dynamic> manifest, {String? legacyFormat}) {
   final revision = (manifest['tocRevision'] as num?)?.toInt() ?? 0;

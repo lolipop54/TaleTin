@@ -29,7 +29,7 @@
 
   // 与正文一起移动，不进入 body，因此不会改变 DOM 文本路径或分页。
   function thought(item, rect, offset) {
-    var color = item.thoughtColor || '#2468c9';
+    var color = item.thoughtColor || 'currentColor';
     var right = rect.right + offset;
     var pageLeft = Math.floor((right - 1) / state.width) * state.width;
     var left = Math.min(right + 2, pageLeft + state.width - 18);

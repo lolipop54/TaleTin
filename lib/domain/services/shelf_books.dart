@@ -1,6 +1,7 @@
 import 'package:lpinyin/lpinyin.dart';
 
 import '../models/book.dart';
+import '../models/book_group.dart';
 import '../models/shelf_sort.dart';
 
 /// 只包含决定列表内容的条件，多选和网格切换不触发排序。
@@ -29,6 +30,7 @@ String _fileNameSortKey(String name) {
 /// 书架筛选：全部 / 在读 / 已读 / 未分组
 
 List<Book> applyShelfQuery(List<Book> books, ShelfQuery query) {
+  books = books.where((b) => sameShelfScope(b.groupId, query.groupId)).toList();
   final ids = <String>{}, namesInUse = <String>{};
   for (final book in books) {
     ids.add(book.id);

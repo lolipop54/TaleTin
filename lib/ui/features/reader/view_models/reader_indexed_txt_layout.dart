@@ -14,7 +14,9 @@ Future<ChapterLayout?> _layoutIndexedChapter(
   LayoutToken? token,
 }) async {
   final chapter = session.chapters[index];
-  if (options.settings.layoutMode.isOriginal) return null;
+  if (options.settings.layoutMode.isOriginal) {
+    return null;
+  }
   final source = await ref
       .read(chapterContentRepositoryProvider)
       .chapterSectionsForLayout(bookId, chapter, session.book.format);

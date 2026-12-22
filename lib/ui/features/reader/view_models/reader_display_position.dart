@@ -57,7 +57,9 @@ mixin _ReaderDisplayPosition
     _displayPositions[previous] = anchor;
     // TXT 两种显示用同一个正文坐标。交接时以正在看的段落为准，
     // 已使用过的滚动窗口不能把后来翻到的小节拉回旧位置。
-    final target = session.book.format == BookFormat.txt
+    final target =
+        session.book.format == BookFormat.txt ||
+            session.book.format.isImageArchive
         ? anchor
         : _displayPositions[desired] ?? anchor;
     _token?.cancel();
@@ -104,6 +106,7 @@ mixin _ReaderDisplayPosition
     state = AsyncData(
       ReaderSession(
         book: session.book,
+        pictures: state.value?.pictures ?? session.pictures,
         chapters: session.chapters,
         chapterIndex: index,
         content: content,

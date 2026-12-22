@@ -1,4 +1,5 @@
 import 'package:taletin/core/diagnostics/app_errors.dart';
+import 'package:taletin/ui/core/theme/gt_tokens.dart';
 import 'package:taletin/ui/core/widgets/gt_button.dart';
 import 'package:taletin/ui/core/widgets/edge_to_edge_sheet.dart';
 import 'package:flutter/material.dart';
@@ -155,7 +156,7 @@ class _EncodingSheetState extends State<EncodingSheet> {
   Widget _panel(BuildContext context) {
     // 选项行需要在同一层 Material 上绘制选中底色，不能隔着不透明的装饰背景。
     return Material(
-      color: const Color(0xFFF7F3EA),
+      color: context.gtColors.surface,
       borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
@@ -166,15 +167,15 @@ class _EncodingSheetState extends State<EncodingSheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('编码与章节规则',
+                Text('编码与章节规则',
                     style: TextStyle(
                         fontSize: 21,
                         fontWeight: FontWeight.w600,
-                        color: Color(0xFF20242B))),
+                        color: context.gtColors.textPrimary)),
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   '自动识别的编码不确定，请对照下面的预览确认；确认后按此编码导入。',
-                  style: TextStyle(fontSize: 13, color: Color(0xFF596270)),
+                  style: TextStyle(fontSize: 13, color: context.gtColors.textSecondary),
                 ),
                 const SizedBox(height: 16),
                 if (widget.items.length > 1) _fileSelector(),
@@ -242,8 +243,8 @@ class _EncodingSheetState extends State<EncodingSheet> {
     }.toList();
     return Row(
       children: [
-        const Text('编码',
-            style: TextStyle(fontSize: 15, color: Color(0xFF20242B))),
+        Text('编码',
+            style: TextStyle(fontSize: 15, color: context.gtColors.textPrimary)),
         const SizedBox(width: 12),
         Expanded(
           child: DropdownButtonFormField<String>(
@@ -268,9 +269,9 @@ class _EncodingSheetState extends State<EncodingSheet> {
       constraints: const BoxConstraints(maxHeight: 180),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFFFFF),
+        color: context.gtColors.canvas,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE3E7ED)),
+        border: Border.all(color: context.gtColors.borderSubtle),
       ),
       child: _previewLoading
           ? const Center(
@@ -283,7 +284,7 @@ class _EncodingSheetState extends State<EncodingSheet> {
           : SingleChildScrollView(
               child: Text(
                 _preview.isEmpty ? '（文件开头没有可预览的文字）' : _preview,
-                style: const TextStyle(fontSize: 13, height: 1.6, color: Color(0xFF302C26)),
+                style: TextStyle(fontSize: 13, height: 1.6, color: context.gtColors.textPrimary),
               ),
             ),
     );
@@ -293,8 +294,8 @@ class _EncodingSheetState extends State<EncodingSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('章节规则',
-            style: TextStyle(fontSize: 15, color: Color(0xFF20242B))),
+        Text('章节规则',
+            style: TextStyle(fontSize: 15, color: context.gtColors.textPrimary)),
         const SizedBox(height: 4),
         RadioGroup<_ChapterMode>(
           groupValue: _chapterMode,
@@ -311,8 +312,8 @@ class _EncodingSheetState extends State<EncodingSheet> {
                   dense: true,
                   title: Text(mode.label, style: const TextStyle(fontSize: 14)),
                   subtitle: Text(mode.hint,
-                      style: const TextStyle(
-                          fontSize: 12, color: Color(0xFF596270))),
+                      style: TextStyle(
+                          fontSize: 12, color: context.gtColors.textSecondary)),
                 ),
             ],
           ),

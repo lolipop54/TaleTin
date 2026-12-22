@@ -7,6 +7,11 @@ abstract interface class FormulaRenderer {
   Future<RenderedFormula> render(String xml);
 }
 
+/// 部分转换器自己限制了实际执行的条数，可以多接收少量等待读写的请求。
+abstract interface class QueuedFormulaRenderer implements FormulaRenderer {
+  int get maxPending;
+}
+
 abstract final class MathTypesetting {
   static FormulaRenderer? renderer;
   static String? cacheRoot;

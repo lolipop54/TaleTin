@@ -195,9 +195,17 @@ class FoldFrames {
     double pixelRatio, {
     bool backward = false,
     bool curl = true,
+    bool pictureBook = false,
   }) {
     if (spread != null) return;
     if (_turningImage != null) {
+      // 单页漫画已备好两张完整页图，沿用简化排版一次绘制的卷页。
+      // 不支持着色器、透明纸面或双页时仍由原来的纸面绘制处理。
+      if (pictureBook && curl && paper.a == 1 && _underImage != null) {
+        _curlTexture ??= PageCurlTexture.create(
+          _turningImage!, _underImage!, size, pixelRatio, paper,
+        );
+      }
       if (curl && _curlTexture == null) _prepareLeaf(size);
       return;
     }

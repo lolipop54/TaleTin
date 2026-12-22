@@ -30,7 +30,13 @@ class AnnotationQuery {
 
 /// 书名来自保留的书籍行；删除书籍后仍能显示和筛选笔记。
 class AnnotatedBook {
-  const AnnotatedBook(this.id, this.title, this.status);
+  const AnnotatedBook(
+    this.id,
+    this.title,
+    this.status, {
+    this.isPrivate = false,
+  });
+  final bool isPrivate;
   final String id;
   final String title;
   final BookStatus status;

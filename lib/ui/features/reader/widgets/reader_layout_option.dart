@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/di/reading_controls_providers.dart';
+import '../../../../domain/models/book.dart';
 import '../../../../domain/models/reading_settings.dart';
 import '../../../../domain/repositories/reading_controls_repository.dart';
 import '../../../core/theme/app_theme.dart';
@@ -243,15 +244,36 @@ class _LayoutOptionState extends ConsumerState<ReaderLayoutOption> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!current.pdfMode)
+          if (!current.pdfMode && current.pictures == null)
             option('首行缩进', 'reader-indent-switch', saved.indent, vm.setIndent),
+          if (!current.layoutMode.isOriginal &&
+              (current.format?.usesOriginalWebView == true ||
+                  current.format == BookFormat.txt))
+            SettingsRow(
+              divider: false,
+              label: '文字方向',
+              trailing: ReadingChoiceSelect<ReaderWritingMode>(
+                key: const Key('reader-writing-direction'),
+                value: saved.writingMode,
+                options: ReaderWritingMode.values,
+                label: (mode) => mode.label,
+                onChanged: (mode) {
+                  vm.setWritingMode(mode);
+                  _pending = vm.pendingWrites.then((_) => true);
+                },
+              ),
+            ),
           if (!current.layoutMode.isOriginal)
             SettingsRow(
               divider: false,
               label: '图片查看',
               trailing: ReadingChoiceSelect(
                 key: const Key('reader-image-viewing-select'),
-                value: ref.watch(imageViewingGestureProvider),
+                value: ref.watch(
+                  current.pictures == null
+                      ? imageViewingGestureProvider
+                      : archiveImageViewingGestureProvider,
+                ),
                 options: ImageViewingGesture.values,
                 label: (gesture) => switch (gesture) {
                   ImageViewingGesture.tap => '轻点',
@@ -261,11 +283,14 @@ class _LayoutOptionState extends ConsumerState<ReaderLayoutOption> {
                   context,
                   () => ref
                       .read(readingControlsProvider.notifier)
-                      .change(imageViewingGesture: value),
+                      .change(
+                        imageViewingGesture: current.pictures == null ? value : null,
+                        archiveImageViewingGesture: current.pictures != null ? value : null,
+                      ),
                 ),
               ),
             ),
-          if (!current.pdfMode)
+          if (!current.pdfMode && current.pictures == null)
             option(
               '书边效果',
               'reader-book-edges-switch',
@@ -279,7 +304,7 @@ class _LayoutOptionState extends ConsumerState<ReaderLayoutOption> {
               saved.landscape,
               vm.setLandscape,
             ),
-          if (canRotate && !current.pdfMode)
+          if (canRotate && !current.pdfMode && current.pictures == null)
             option(
               '横屏双列排版',
               'reader-landscape-spread-switch',

@@ -24,6 +24,14 @@ import '../styles/tag_defaults.dart';
 /// `display:inline`，不会走到角色兜底。
 DisplaySpec displayOf(DisplayElement element, ComputedStyle style) {
   final computed = style.block.display;
+  // 浮动外框按块参与布局。保留这层，图的 100% 和图注才以外框为准。
+  // img 本身、段内图标和首字下沉仍走原来的行内测量。
+  if (computed == DisplaySpec.inlineBlock &&
+      element.role == 'block' &&
+      style.block.float != null &&
+      style.block.float != FloatSpec.none) {
+    return DisplaySpec.block;
+  }
   if (computed != null) return computed;
   final declared = TagDefaults.forTag(element.tag)?['display'];
   if (declared != null) {

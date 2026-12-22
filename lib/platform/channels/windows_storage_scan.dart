@@ -6,6 +6,20 @@ import 'package:path/path.dart' as p;
 import 'package:win32/win32.dart';
 
 import '../../domain/repositories/storage_repository.dart';
+import 'windows_file_path.dart';
+
+/// Windows 偶尔在目录枚举返回失败时没有给出错误码。无法确认是否已读到
+/// 末尾，丢弃这轮所有分类和小计后重读一次。明确的错误和再次失败照常上报。
+Future<StorageUsage> readWindowsStorageUsage(
+  Future<StorageUsage> Function() scan,
+) async {
+  try {
+    return await scan();
+  } on FileSystemException catch (error) {
+    if (error.osError?.errorCode != ERROR_SUCCESS) rethrow;
+    return scan();
+  }
+}
 
 WindowsProgramStorage readWindowsProgramStorage(String executablePath) {
   final executable = p.normalize(p.absolute(executablePath));
@@ -56,7 +70,7 @@ void scanWindowsStorage(
     final directory = directories.removeLast();
     using((arena) {
       final entry = arena<WIN32_FIND_DATA>();
-      final pattern = p.join(_longPath(directory), '*');
+      final pattern = p.join(windowsLongPath(directory), '*');
       final first = FindFirstFileEx(
         PCWSTR(pattern.toNativeUtf16(allocator: arena)),
         FindExInfoBasic,
@@ -99,12 +113,6 @@ void scanWindowsStorage(
       }
     });
   }
-}
-
-String _longPath(String path) {
-  if (path.startsWith(r'\\?\')) return path;
-  if (path.startsWith(r'\\')) return r'\\?\UNC\' + path.substring(2);
-  return r'\\?\' + path;
 }
 
 FileSystemException _scanError(String path, WIN32_ERROR error) =>

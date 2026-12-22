@@ -1,52 +1,43 @@
 import 'reading_segment_slicer.dart';
 import 'reading_statistics_summary.dart';
 
-enum ReadingTrendPeriod { week, month, year }
+enum ReadingTrendPeriod {
+  week(7),
+  month(30),
+  year(12);
+
+  const ReadingTrendPeriod(this.count);
+  final int count;
+}
 
 typedef ReadingTrendBucket = ({DateTime date, int durationMs});
 
-/// 分桶日期用 UTC 表示本地日历上的年月日，加一天不会受夏令时影响。
+/// 周、月以今天为最后一天，年以本月为最后一个月。
+/// summary.today 已用 UTC 表示本地日历日期，跨夏令时也能逐日回退。
 List<ReadingTrendBucket> readingTrend(
   ReadingStatisticsSummary summary,
   ReadingTrendPeriod period,
 ) {
   final today = summary.today;
-  int durationOn(DateTime day) => day.isAfter(today)
-      ? 0
-      : summary.daysByDate[readingDate(day)]?.totalMs ?? 0;
-  ReadingTrendBucket daily(DateTime day) =>
-      (date: day, durationMs: durationOn(day));
-  int monthDuration(int month) {
-    final last = month == today.month
-        ? today.day
-        : DateTime.utc(today.year, month + 1, 0).day;
-    var total = 0;
-    for (var day = 1; day <= last; day++) {
-      total += durationOn(DateTime.utc(today.year, month, day));
-    }
-    return total;
-  }
+  final days = summary.daysByDate;
+  int durationOn(DateTime day) => days[readingDate(day)]?.totalMs ?? 0;
 
-  switch (period) {
-    case ReadingTrendPeriod.week:
-      final monday = today.subtract(Duration(days: today.weekday - 1));
-      return [
-        for (var index = 0; index < 7; index++)
-          daily(monday.add(Duration(days: index))),
-      ];
-    case ReadingTrendPeriod.month:
-      final last = DateTime.utc(today.year, today.month + 1, 0).day;
-      return [
-        for (var day = 1; day <= last; day++)
-          daily(DateTime.utc(today.year, today.month, day)),
-      ];
-    case ReadingTrendPeriod.year:
-      return [
-        for (var month = 1; month <= 12; month++)
-          (
-            date: DateTime.utc(today.year, month),
-            durationMs: month > today.month ? 0 : monthDuration(month),
-          ),
-      ];
-  }
+  return List.generate(period.count, (index) {
+    final offset = index + 1 - period.count;
+    if (period != ReadingTrendPeriod.year) {
+      final date = DateTime.utc(today.year, today.month, today.day + offset);
+      return (date: date, durationMs: durationOn(date));
+    }
+
+    // 从每月 1 日定位，避免在 31 日往前推一个月时跳过短月。
+    final month = DateTime.utc(today.year, today.month + offset);
+    final lastDay = offset == 0
+        ? today.day
+        : DateTime.utc(month.year, month.month + 1, 0).day;
+    var total = 0;
+    for (var day = 1; day <= lastDay; day++) {
+      total += durationOn(DateTime.utc(month.year, month.month, day));
+    }
+    return (date: month, durationMs: total);
+  }, growable: false);
 }

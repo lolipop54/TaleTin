@@ -272,8 +272,11 @@ Map<String, List<(int, String?)>> _readHeadings(
   List<String> paths,
 ) {
   final headings = <String, List<(int, String?)>>{};
+  final headingTag = RegExp(r'<h[1-6]', caseSensitive: false);
   for (var at = 0; at < paths.length; at++) {
-    final document = html.parse(archive.readText(paths[at]));
+    final source = archive.readText(paths[at]);
+    if (!headingTag.hasMatch(source)) continue;
+    final document = html.parse(source);
     if (document.querySelector('.sgc-toc-title') != null ||
         document.querySelector('title')?.text.trim() == '目录') {
       continue;

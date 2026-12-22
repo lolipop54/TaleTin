@@ -388,6 +388,7 @@ class OriginalCurlAreaState extends State<OriginalCurlArea> {
         searchMenu: null,
         fontFamily: now.fontFamily,
         bookmarked: old.bookmarked,
+        darkRibbon: now.darkRibbon,
         bookEdges: now.bookEdges,
         spread: now.spread,
         spreadSide: now.spreadSide,

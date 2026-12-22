@@ -16,10 +16,22 @@ import 'formula_svg.dart';
 
 /// 复用 flutter_tex 随包提供的 MathJax；阅读器只接收矢量和尺寸。
 /// 转换发生在页面准备阶段，普通章节不会启动公式服务。
-class FlutterTexFormulaRenderer implements FormulaRenderer {
+class FlutterTexFormulaRenderer implements QueuedFormulaRenderer {
+  // Android 的 flutter_tex 最多同时转换三个公式，另外两组可同时读写缓存。
+  // Windows 直接调用 WebView2，没有这层队列。
+  @override
+  int get maxPending => Platform.isAndroid ? 9 : 3;
+
   Future<void>? _starting;
   Future<InAppWebViewController>? _windows;
   final _pending = <String, Future<RenderedFormula>>{};
+
+  /// 进度跳转还在整理样式时先处理首个公式。命中缓存不会启动转换器。
+  /// 正式排版仍按原顺序取结果，沿用同一在途请求，失败也不阻挡正文转换。
+  void prepareFirst(String xml) {
+    if (_starting != null || _windows != null) return;
+    render(xml).ignore();
+  }
 
   @override
   Future<RenderedFormula> render(String xml) {
@@ -40,25 +52,22 @@ class FlutterTexFormulaRenderer implements FormulaRenderer {
         '${(await getTemporaryDirectory()).path}/formula-${MathTypesetting.revision}';
     await Directory(root).create(recursive: true);
     final file = File('$root/$key.svg');
-    String svg;
+    final String? viewBox;
     if (await file.exists()) {
-      svg = await file.readAsString();
+      final svg = await file.readAsString();
+      viewBox = XmlDocument.parse(svg).rootElement.getAttribute('viewBox');
     } else {
-      svg = Platform.isWindows
+      final svg = Platform.isWindows
           ? await _renderWindows(xml)
           : await _renderMobile(xml);
       if (!svg.contains('<svg')) {
         throw StateError('flutter_tex 没有返回公式 SVG');
       }
-      svg = prepareFormulaSvg(svg);
-      await file.writeAsString(svg, flush: true);
+      final result = prepareFormulaSvgData(svg);
+      await file.writeAsString(result.svg, flush: true);
+      viewBox = result.viewBox;
     }
-    final element = XmlDocument.parse(svg).rootElement;
-    final view = element
-        .getAttribute('viewBox')!
-        .split(RegExp(r'[\s,]+'))
-        .map(double.parse)
-        .toList();
+    final view = viewBox!.split(RegExp(r'[\s,]+')).map(double.parse).toList();
     if (view.length != 4 || view[2] <= 0 || view[3] <= 0) {
       throw StateError('公式 SVG 尺寸为空');
     }

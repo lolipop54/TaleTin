@@ -21,6 +21,7 @@ import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_button.dart';
 import '../../../core/widgets/gt_dialog_action.dart';
 import '../view_models/import_view_model.dart';
+import '../view_models/local_files_modes.dart';
 import '../view_models/local_files_view_model.dart';
 import '../widgets/local_file_bar.dart';
 import '../widgets/local_file_header.dart';
@@ -41,6 +42,7 @@ class LocalFilesView extends ConsumerStatefulWidget {
 class _LocalFilesViewState extends ConsumerState<LocalFilesView>
     with WidgetsBindingObserver {
   bool _searching = false, _submitting = false;
+  bool _started = false;
   bool get _fonts => widget.purpose == LocalFilePurpose.fonts;
   NotifierProvider<LocalFilesViewModel, LocalFilesState> get _filesProvider =>
       switch (widget.purpose) {
@@ -54,11 +56,6 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        ref.read(_filesProvider.notifier).load(LocalFilesMode.smart);
-      }
-    });
   }
 
   @override
@@ -69,15 +66,26 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_submitting) {
+    if (state == AppLifecycleState.resumed && _started && !_submitting) {
       unawaited(ref.read(_filesProvider.notifier).checkForChanges(force: true));
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    // 独立打开文件选择页也要等偏好读完，不能先显示默认标题或启动错误的扫描。
+    if (!ref.watch(localFilesModesProvider.select((modes) => modes.hasValue))) {
+      return const SizedBox.shrink();
+    }
     final state = ref.watch(_filesProvider);
     final vm = ref.read(_filesProvider.notifier);
+    // 先订阅页面状态再启动加载，避免慢偏好查询返回时，尚未有监听的文件页被释放。
+    if (!_started) {
+      _started = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) vm.load(state.mode);
+      });
+    }
     if (widget.purpose == LocalFilePurpose.books) {
       ref.listen(libraryBooksProvider, (_, next) {
         if (next.hasValue) vm.refreshImported();
@@ -109,8 +117,7 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
                   },
                   onMode: (mode) {
                     setState(() => _searching = false);
-                    vm.filter(query: '');
-                    vm.load(mode);
+                    vm.selectMode(mode);
                   },
                   onSearch: () {
                     setState(() => _searching = !_searching);
@@ -255,7 +262,8 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
     final count = ref.read(localFilesProvider).selected.length;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => GtDialog(
+        kind: GtDialogKind.delete,
         title: const Text('删除手机源文件？'),
         content: Text('将永久删除选中的 $count 个图书文件，无法撤销。使用这些原文件的书架图书将会失效。'),
         actions: [

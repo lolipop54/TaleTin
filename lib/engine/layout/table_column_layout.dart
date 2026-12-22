@@ -208,7 +208,7 @@ double _minimumTextWidth(String text, TextPainter painter) {
   return widest;
 }
 
-List<double> _autoColumnWidths(
+Iterable<List<double>?> _autoColumnWidths(
   ContentTable table,
   Map<ContentTableCell, ComputedStyle> cells,
   StyleTable styles,
@@ -222,7 +222,8 @@ List<double> _autoColumnWidths(
   required Map<String, ContentBlock> blocks,
   required DisplayTree tree,
   required BlockMeasurer probe,
-}) {
+  required int batchSize,
+}) sync* {
   final columns = List.generate(table.columns, (_) => _ColumnMeasure());
   for (final (i, c) in columns.indexed) {
     final colStyles = table.columnStyles, old = table.columnWidths;
@@ -250,6 +251,7 @@ List<double> _autoColumnWidths(
   final spans =
       <({ContentTableCell cell, double min, double max, double percent})>[];
   for (final (i, cell) in table.cells.indexed) {
+    if (i > 0 && i % batchSize == 0) yield null;
     final style = cells[cell]!, box = boxes[i];
     final edges = cellInsets[i].horizontal;
     final size = BoxSizeResolver.widthOf(
@@ -338,7 +340,7 @@ List<double> _autoColumnWidths(
     minimum,
     shrink ? math.min(available, preferred) : available,
   );
-  return _distributeColumns(columns, target);
+  yield _distributeColumns(columns, target);
 }
 
 /// 只在实际列宽超出时启动。每列先留一个字的位置，其余按已测列宽分摊；

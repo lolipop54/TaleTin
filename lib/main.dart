@@ -53,6 +53,14 @@ void main() => runWithAppErrors(() {
         'tools/mobi_native/third_party/MINIZ-LICENSE',
       ),
     );
+    yield LicenseEntryWithLineBreaks(
+      ['HarfBuzz'],
+      await rootBundle.loadString('tools/vertical_native/third_party/HarfBuzz-COPYING'),
+    );
+    yield LicenseEntryWithLineBreaks(
+      ['Unicode Character Database / Vertical_Orientation'],
+      await rootBundle.loadString('assets/licenses/Unicode-Data-LICENSE.txt'),
+    );
     yield LicenseEntryWithLineBreaks([
       'Long Cang',
     ], await rootBundle.loadString('assets/fonts/reading_quote/OFL.txt'));

@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.2.9+64
+version: 1.3.0+65
 
 environment:
   sdk: ^3.13.2
@@ -32,6 +32,8 @@ dependencies:
     path: tools/mobi_native
   direct_read_rust:
     path: tools/direct_read_rust
+  vertical_native:
+    path: tools/vertical_native
   flutter:
     sdk: flutter
 
@@ -43,6 +45,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   flutter_svg: ^2.3.0
+  cryptography: ^2.9.0
   drift: 2.34.4
   sqlite3: 3.5.2
   archive: 4.2.0
@@ -129,7 +132,7 @@ flutter:
     - assets/shaders/ink_wash_scorch.frag
  
   assets:
-    - assets/更新日志.md
+    - assets/releases/
     # 运行时图片逐个登记，目录里的备用素材不会随应用发布。
     - assets/changelog_images/v1.2.1-font-settings.png
     - assets/changelog_images/v1.2.2-reading-background.png
@@ -155,7 +158,16 @@ flutter:
     - tools/mobi_native/third_party/libmobi/COPYING
     - tools/mobi_native/third_party/COPYING-GPL-3.0
     - tools/mobi_native/third_party/MINIZ-LICENSE
+    - tools/vertical_native/third_party/HarfBuzz-COPYING
     - assets/icons/alert-circle.svg
+    - assets/icons/group-lock.svg
+    - assets/icons/group-folder.svg
+    - assets/icons/group-inbox.svg
+    - assets/icons/group-backspace.svg
+    - assets/icons/group-eye.svg
+    - assets/icons/group-hide.svg
+    - assets/icons/group-plus.svg
+    - assets/icons/group-bio.svg
     - assets/icons/arrow-back.svg
     - assets/icons/arrow-up.svg
     - assets/icons/auto-read.svg
@@ -205,6 +217,9 @@ flutter:
     - assets/icons/search.svg
     - assets/icons/select-all.svg
     - assets/icons/settings.svg
+    - assets/icons/shelf-check.svg
+    - assets/icons/shelf-group-lock.svg
+    - assets/icons/shelf-pencil.svg
     - assets/icons/skip-next.svg
     - assets/icons/skip-previous.svg
     - assets/icons/thought.svg
@@ -215,6 +230,13 @@ flutter:
     - assets/icons_used/亮度-.webp
     - assets/icons_used/统计tab.webp
     - assets/icons_used/设置tab.webp
+    - assets/pics/header_pages.png
+    - assets/pics/header_pages_dark.png
+    - assets/pics/taletin_wordmark.png
+    - assets/pics/section_brush.png
+    - assets/appreciation/light.webp
+    - assets/appreciation/dark.webp
+    - assets/appreciation/wechat.jpg
     - assets/pics/无动画.webp
     - assets/pics/平移翻页.webp
     - assets/pics/覆盖翻页.webp

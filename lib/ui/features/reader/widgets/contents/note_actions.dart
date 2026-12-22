@@ -2,13 +2,84 @@ import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../../app/di/app_providers.dart';
 import '../../../../../domain/models/annotation.dart';
 import '../../../../../data/services/annotation_locator_service.dart';
+import '../../../../core/widgets/gt_dialog_action.dart';
 import '../../views/reader_view.dart' show NoteEditorPanel;
 import '../../view_models/reader_session_view_model.dart';
 import '../../view_models/reader_progress_return.dart';
 import '../../view_models/original_layout_controller.dart';
 import '../../view_models/reader_view_model.dart';
+
+/// 同一列表删除条目后，其余卡片会移位。等确认框退出再写库，
+/// 避免弹窗释放读屏焦点和列表重建语义信息撞在同一帧。
+Future<bool> confirmEntryRemoval(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String action = '删除',
+  Key? cancelKey,
+  Key? confirmKey,
+}) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final dialog = DialogRoute<bool>(
+    context: context,
+    themes: InheritedTheme.capture(from: context, to: navigator.context),
+    builder: (context) => GtDialog(
+      kind: GtDialogKind.delete,
+      title: Text(title),
+      content: Text(message),
+      actions: [
+        GtDialogAction(
+          key: cancelKey,
+          onPressed: () => Navigator.pop(context, false),
+          label: '取消',
+        ),
+        GtDialogAction(
+          key: confirmKey,
+          role: GtDialogActionRole.danger,
+          onPressed: () => Navigator.pop(context, true),
+          label: action,
+        ),
+      ],
+    ),
+  );
+  if (await navigator.push(dialog) != true) return false;
+  await dialog.completed;
+  return true;
+}
+
+/// 清空针对整本书，即使当前列表正在搜索，也不按可见卡片逐条删除。
+Future<void> clearBookEntries(
+  BuildContext context,
+  WidgetRef ref,
+  String bookId, {
+  required bool bookmarks,
+}) async {
+  final repository = ref.read(annotationRepositoryProvider);
+  final vm = ref.read(readerProvider.notifier);
+  final label = bookmarks ? '书签' : '想法';
+  final confirmed = await confirmEntryRemoval(
+    context,
+    title: '清空$label？',
+    message: bookmarks
+        ? '将删除本书的全部书签，包括搜索未显示的书签。此操作无法撤销。'
+        : '将删除本书的全部想法和高亮，包括搜索未显示的条目。此操作无法撤销。',
+    action: '清空',
+  );
+  if (!confirmed) return;
+  try {
+    if (bookmarks) {
+      await repository.clearBookmarks(bookId);
+    } else {
+      await repository.clearBookNotes(bookId);
+    }
+  } catch (error, stack) {
+    AppErrors.report(error, stack, operation: '清空$label失败', notify: false);
+    if (context.mounted) vm.showNotice('$label没有清空成功，请重试');
+  }
+}
 
 /// 先保留旧正文，等定位、选段和平台画面准备好后，再淡化交接。
 Future<void> jumpToBookNote(

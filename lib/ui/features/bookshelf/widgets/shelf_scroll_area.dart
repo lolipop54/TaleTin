@@ -85,10 +85,16 @@ class _ShelfScrollToTopState extends State<ShelfScrollToTop> {
     if (MediaQuery.disableAnimationsOf(context)) {
       _scroll.jumpTo(top);
     } else {
+      final position = _scroll.position;
+      final screens = (position.pixels - top) / position.viewportDimension;
+      // 1.5 屏内沿用普通动画，之后按距离延长，远距离也在半秒内回顶。
+      final normal = context.gtMotion.normal;
+      const limit = Duration(milliseconds: 500);
+      final duration = screens <= 1.5 ? normal : normal * (screens / 1.5);
       _scroll.animateTo(
         top,
-        duration: context.gtMotion.normal,
-        curve: Curves.easeOut,
+        duration: duration > limit ? limit : duration,
+        curve: screens <= 2 ? Curves.easeOut : const Cubic(.32, .32, .72, .95),
       );
     }
   }

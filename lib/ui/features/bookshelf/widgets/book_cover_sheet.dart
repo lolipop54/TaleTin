@@ -14,6 +14,7 @@ import '../../../core/widgets/book_cover_resources.dart';
 import '../../../core/widgets/edge_to_edge_sheet.dart';
 import '../../../core/widgets/gt_button.dart';
 import '../../../core/widgets/gt_dialog_action.dart';
+import '../../../core/widgets/gt_icon.dart';
 import '../view_models/book_cover_controller.dart';
 
 int _columns(double width, TextScaler scale) =>
@@ -65,7 +66,14 @@ Future<BookCoverSheet?> prepareBookCoverSheet(
     final choices = await repository.loadBooks(books.map((book) => book.id));
     for (final book in books) {
       updated.add(
-        book.copyWith(coverChoice: choices[book.id] ?? defaults[book.format]),
+        book.copyWith(
+          coverChoice:
+              BookCoverChoice.resolve(
+                choices[book.id],
+                defaults[book.format],
+              ) ??
+              const BookCoverChoice(),
+        ),
       );
     }
   }
@@ -78,8 +86,10 @@ Future<BookCoverSheet?> prepareBookCoverSheet(
       : p.join(root, book.id, book.coverPath!);
   final current = ref.read(bookCoverFileProvider)(book);
   final window = Navigator.of(context, rootNavigator: true).context;
-  final available = width ??
-      (MediaQuery.sizeOf(window).width - MediaQuery.paddingOf(window).horizontal);
+  final available =
+      width ??
+      (MediaQuery.sizeOf(window).width -
+          MediaQuery.paddingOf(window).horizontal);
   final columns = _columns(available, MediaQuery.textScalerOf(context));
   final coverWidth = (available - 40 - (columns - 1) * 20) / columns;
   final decodeWidth = (coverWidth * MediaQuery.devicePixelRatioOf(context))
@@ -127,40 +137,63 @@ class BookCoverSheet extends ConsumerStatefulWidget {
 
 class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
   bool busy = false;
+  bool _showProgress = false;
   BookFormat format = BookFormat.txt;
   late final defaults = {...?widget.globalChoices};
   late final _imported = [...widget.images];
   late List<Book> _books = widget.books;
   bool get global => widget.globalChoices != null;
   Book get book => global ? _preview(format, defaults[format]) : _books.first;
+  bool get _hideText => global
+      ? defaults[format]?.hideText ?? false
+      : _books.every((b) => b.coverChoice?.hideText == true);
 
-  Future<void> choose(BookCoverPreset? preset, {String? image}) =>
-      _run(() async {
-        final repo = ref.read(bookCoverRepositoryProvider);
-        if (global) {
-          final selectedFormat = format;
-          await repo.saveGlobal(
-            selectedFormat,
-            preset: preset,
-            existingImage: image,
-          );
-          if (mounted) {
-            setState(
-              () => defaults[selectedFormat] = BookCoverChoice(
-                preset: preset,
-                imagePath: image,
-              ),
-            );
-          }
-        } else {
-          await repo.save(
-            widget.books.map((book) => book.id),
-            preset: preset,
-            existingImage: image,
-          );
-          if (mounted) Navigator.pop(context);
-        }
-      });
+  Future<void> _saveGlobal(BookCoverChoice choice) async {
+    final selectedFormat = format;
+    await ref
+        .read(bookCoverRepositoryProvider)
+        .saveGlobal(
+          selectedFormat,
+          preset: choice.preset,
+          existingImage: choice.imagePath,
+          hideText: choice.hideText,
+        );
+    if (mounted) setState(() => defaults[selectedFormat] = choice);
+  }
+
+  Future<void> _choose(BookCoverChoice choice) => _run(() async {
+    if (global) return _saveGlobal(choice);
+    await ref
+        .read(bookCoverRepositoryProvider)
+        .save(
+          _books.map((book) => book.id),
+          preset: choice.preset,
+          existingImage: choice.imagePath,
+          hideText: choice.hideText,
+        );
+    if (mounted) Navigator.pop(context);
+  });
+
+  Future<void> _toggleText() => _run(() async {
+    final hidden = !_hideText;
+    if (global) {
+      final current = defaults[format] ?? const BookCoverChoice();
+      return _saveGlobal(current.withHiddenText(hidden));
+    }
+    await ref
+        .read(bookCoverRepositoryProvider)
+        .setTextHidden(_books.map((book) => book.id), hidden);
+    if (!mounted) return;
+    setState(() {
+      _books = [
+        for (final book in _books)
+          book.copyWith(
+            coverChoice: (book.coverChoice ?? const BookCoverChoice())
+                .withHiddenText(hidden),
+          ),
+      ];
+    });
+  }, showProgress: false);
 
   Future<void> _import() => _run(() async {
     try {
@@ -171,12 +204,14 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (context) => AlertDialog(
-          backgroundColor: context.gtColors.surface,
-          title: Text(error.message),
+        builder: (context) => GtDialog(
+          kind: GtDialogKind.warning,
+          title: const Text('导入封面失败'),
+          content: Text(error.message),
           actions: [
             GtDialogAction(
               label: '确定',
+              role: GtDialogActionRole.primary,
               onPressed: () => Navigator.pop(context),
             ),
           ],
@@ -188,8 +223,8 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
   Future<void> _delete(String image, String label) async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.gtColors.surface,
+      builder: (context) => GtDialog(
+        kind: GtDialogKind.delete,
         title: Text('删除$label？'),
         content: const Text('图片将从共享图库移除。使用这张图的书籍和格式将恢复默认封面。'),
         actions: [
@@ -224,8 +259,10 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
             for (final book in _books)
               book.copyWith(
                 coverChoice:
-                    choices[book.id] ??
-                    updatedDefaults[book.format] ??
+                    BookCoverChoice.resolve(
+                      choices[book.id],
+                      updatedDefaults[book.format],
+                    ) ??
                     const BookCoverChoice(),
               ),
           ];
@@ -237,9 +274,13 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
   Future<void> _run(
     Future<void> Function() action, {
     String operation = '更换封面失败',
+    bool showProgress = true,
   }) async {
     if (busy) return;
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      _showProgress = showProgress;
+    });
     try {
       await action();
     } catch (error, stack) {
@@ -253,6 +294,7 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
   Widget build(BuildContext context) {
     final colors = context.gtColors;
     final book = this.book;
+    final hideText = _hideText;
     final choices = _books
         .map((b) => (b.coverChoice?.preset, b.coverChoice?.imagePath))
         .toSet();
@@ -260,6 +302,10 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
     final selectedImage = book.coverChoice?.imagePath;
     final root = ref.watch(libraryRootPathProvider);
     final firstImage = BookCoverPreset.values.length + 1;
+    final scrollFormats =
+        global &&
+        (MediaQuery.sizeOf(context).width < 420 ||
+            MediaQuery.textScalerOf(context).scale(14) > 16);
     return PopScope(
       canPop: !busy,
       child: SizedBox(
@@ -271,7 +317,7 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 20, 8),
+                padding: const EdgeInsets.all(8),
                 child: Row(
                   children: [
                     GtButton.icon(
@@ -281,14 +327,30 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
                       icon: Icon(Icons.arrow_back, color: colors.textPrimary),
                     ),
                     const SizedBox(width: 8),
-                    Text('书籍封面', style: GtText.pageTitle(colors.textPrimary)),
-                    const Spacer(),
-                    if (busy)
+                    Expanded(
+                      child: Text(
+                        '书籍封面',
+                        style: GtText.pageTitle(colors.textPrimary),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (busy && _showProgress)
                       const SizedBox(
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
+                    GtButton.icon(
+                      key: const ValueKey('cover-toggle-text'),
+                      onPressed: busy ? null : _toggleText,
+                      tooltip: hideText ? '显示书名和作者' : '隐藏书名和作者',
+                      showTooltipOnWindows: false,
+                      icon: GtIcon(
+                        hideText ? GtIcons.eyeOff : GtIcons.eye,
+                        color: colors.textPrimary,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -298,7 +360,17 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
                   child: DefaultTabController(
                     length: _formats.length,
                     child: TabBar(
-                      labelPadding: EdgeInsets.zero,
+                      isScrollable: scrollFormats,
+                      // 去掉可滚动页签的默认起始偏移。两层各留 10，和第一列封面齐平。
+                      tabAlignment: scrollFormats
+                          ? TabAlignment.start
+                          : TabAlignment.fill,
+                      padding: scrollFormats
+                          ? const EdgeInsets.symmetric(horizontal: 10)
+                          : EdgeInsets.zero,
+                      labelPadding: scrollFormats
+                          ? const EdgeInsets.symmetric(horizontal: 10)
+                          : EdgeInsets.zero,
                       labelColor: colors.actionPrimary,
                       unselectedLabelColor: colors.textMuted,
                       indicatorColor: colors.actionPrimary,
@@ -336,6 +408,12 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
                         final preset = index > 0 && index < firstImage
                             ? BookCoverPreset.values[index - 1]
                             : null;
+                        // 同一份选择用于下方预览和点选保存。
+                        final choice = BookCoverChoice(
+                          preset: preset,
+                          imagePath: image,
+                          hideText: hideText,
+                        );
                         final label = add
                             ? '导入封面'
                             : image != null
@@ -355,7 +433,7 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
                               ? null
                               : add
                               ? _import
-                              : () => choose(preset, image: image),
+                              : () => _choose(choice),
                           onLongPress: busy || image == null
                               ? null
                               : () => _delete(image, label),
@@ -384,8 +462,7 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
                                         bookId: book.id,
                                         title: book.title,
                                         author: book.author,
-                                        preset: preset,
-                                        showImageText: image != null,
+                                        choice: choice,
                                         radius: 0,
                                         imagePath: image != null
                                             ? p.join(root, image)
@@ -454,6 +531,8 @@ const _formats = [
   BookFormat.mobi,
   BookFormat.azw3,
   BookFormat.pdf,
+  BookFormat.cbz,
+  BookFormat.zip,
 ];
 Book _preview(BookFormat format, BookCoverChoice? choice) => Book(
   id: 'default-cover',

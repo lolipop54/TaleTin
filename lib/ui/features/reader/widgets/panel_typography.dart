@@ -12,6 +12,7 @@ import '../../../../domain/models/reading_settings.dart';
 import '../view_models/reader_settings_view_model.dart';
 import '../view_models/reader_view_model.dart';
 import 'reader_sheet.dart';
+import 'picture_options_panel.dart';
 import 'reader_font_sheet.dart';
 import 'reader_font_controls.dart';
 import 'reader_margin_controls.dart';
@@ -31,11 +32,7 @@ import '../../../core/widgets/gt_icon.dart';
 /// 段落间距；首行缩进可保留或关闭，图片段落始终不缩进。
 /// 字号、页边距与阅读主题仍然生效（设计文档 2.4）。
 class PanelTypography extends ConsumerWidget {
-  const PanelTypography({
-    super.key,
-    required this.bookId,
-    this.bookFormat,
-  });
+  const PanelTypography({super.key, required this.bookId, this.bookFormat});
 
   final String bookId;
 
@@ -56,6 +53,29 @@ class PanelTypography extends ConsumerWidget {
     final supportsOriginalFont = bookFormat?.usesOriginalWebView == true;
     final showLayoutMode =
         pdf || (ReadingLayoutMode.originalIncluded && supportsOriginalFont);
+    if (settings.pictures case final pictures?) {
+      return ReaderSheet(
+        title: '设置',
+        onClose: () => ref.read(readerProvider.notifier).closePanel(),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(
+            horizontal: GtSpacing.s5,
+            vertical: GtSpacing.s3,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              PictureOptionsPanel(
+                options: pictures.options,
+                onChange: vm.changePictures,
+              ),
+              const SizedBox(height: GtSpacing.s3),
+              _optionRow(context, ref, settings),
+            ],
+          ),
+        ),
+      );
+    }
     if (pdf && settings.layoutMode.isOriginal) {
       return ReaderSheet(
         title: '设置',
@@ -129,11 +149,15 @@ class PanelTypography extends ConsumerWidget {
               ref,
               label: '行高',
               value: settings.settings.lineHeight,
-              min: 1.2,
-              max: 2.2,
-              divisions: 10,
+              min: ReadingLimits.minLineHeight,
+              max: ReadingLimits.maxLineHeight,
+              divisions:
+                  ((ReadingLimits.maxLineHeight - ReadingLimits.minLineHeight) *
+                          10)
+                      .round(),
               format: (v) => v.toStringAsFixed(1),
-              onChanged: vm.setLineHeight,
+              continuous: true,
+              onChanged: (value) => vm.setLineHeight(value, continuous: true),
             ),
             const SizedBox(height: GtSpacing.s2),
             _sliderRow(
@@ -142,10 +166,11 @@ class PanelTypography extends ConsumerWidget {
               label: '段落间距',
               value: settings.paragraphGapPx,
               min: 0,
-              max: 30,
-              divisions: 30,
+              max: ReadingLimits.maxParagraphGapPx.toDouble(),
+              divisions: ReadingLimits.maxParagraphGapPx,
               format: (v) => v.round().toString(),
-              onChanged: vm.setParagraphGap,
+              continuous: true,
+              onChanged: (value) => vm.setParagraphGap(value, continuous: true),
             ),
             const SizedBox(height: GtSpacing.s2),
             if (settings.layoutMode.isOriginal)
@@ -333,11 +358,13 @@ class PanelTypography extends ConsumerWidget {
     required int divisions,
     required String Function(double) format,
     required ValueChanged<double> onChanged,
+    bool continuous = false,
     bool enabled = true,
   }) {
     return Opacity(
       opacity: enabled ? 1 : 0.45,
       child: SettingsSlider(
+        disableWhileSaving: !continuous,
         labelStyle: GtText.body(context.gtColors.textPrimary)
             .copyWith(fontSize: 14),
         numberStyle: TextStyle(

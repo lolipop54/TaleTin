@@ -37,6 +37,8 @@ class SourceContentIndex {
     this.images = const {},
     this.remotePictures,
     this.coverEntries,
+    this.archiveRtl = false,
+    this.verticalOpeningCount,
     this.sourceStamp,
     this.publication = const {},
     this.mobiIndex = const {},
@@ -46,11 +48,14 @@ class SourceContentIndex {
   });
 
   final String format, sourceDigest, charset;
+  final bool archiveRtl;
+  bool get isImageArchive => format == 'cbz' || format == 'zip';
   final int sourceBytes;
 
   /// 建立索引并核对期间的源文件状态，不替代内容摘要。
   final String? sourceStamp;
 
+  /// 图片集为 [包内原路径, 宽, 高, 跨页标志]。路径只用于在 ZIP 目录查找，缓存另用稳定 ID。
   /// TXT 为原文件中的 [起始字节, 结束字节]；EPUB 为 [ZIP 条目路径]，
   /// MOBI／AZW3 为 [重建目录中的章节路径]，PDF为 [从0开始的原页码]。
   final Map<String, List<Object>> chapters;
@@ -59,10 +64,15 @@ class SourceContentIndex {
   /// SVG 的第三项为 1 时，前两项只表示比例，为 0 时表示已探测过绝对尺寸。
   /// 只读搜索/定位保留图片块和路径，不提取资源。
   final Map<String, List<int>> images;
+
   /// null 表示旧 EPUB 索引尚未检查外链图片，空列表表示已经检查。
   final List<String>? remotePictures;
+
   /// EPUB 的封面文档及图片路径。旧索引首次需要时从包文档读取。
   final List<String>? coverEntries;
+
+  /// EPUB 开头随正文竖排的封面、扉页数量。旧索引读取时按需补查。
+  final int? verticalOpeningCount;
 
   /// MOBI/AZW3 重建文件的摘要；备份和读章均核对，不能混用损坏或旧产物。
   final Map<String, String> publication;
@@ -92,6 +102,9 @@ class SourceContentIndex {
     if (charset.isNotEmpty) 'charset': charset,
     'chapters': chapters,
     if (coverEntries != null) 'coverEntries': coverEntries,
+    if (archiveRtl) 'archiveRtl': true,
+    if (verticalOpeningCount != null)
+      'verticalOpeningCount': verticalOpeningCount,
     if (images.isNotEmpty) 'images': images,
     if (remotePictures != null) 'remotePictures': remotePictures,
     if (publication.isNotEmpty) 'publication': publication,
@@ -130,6 +143,8 @@ class SourceContentIndex {
       sourceStamp: json['sourceStamp'] as String?,
       charset: json['charset'] as String? ?? '',
       coverEntries: (json['coverEntries'] as List?)?.cast<String>(),
+      archiveRtl: json['archiveRtl'] == true,
+      verticalOpeningCount: json['verticalOpeningCount'] as int?,
       chapters: (json['chapters'] as Map).map(
         (key, value) => MapEntry(key as String, (value as List).cast<Object>()),
       ),

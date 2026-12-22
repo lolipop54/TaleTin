@@ -73,6 +73,9 @@ static int anchor_tag(gt_mobi_book *b, GTEntry *e, const unsigned char *data,
 int gt_entry_anchors(gt_mobi_book *b, GTEntry *e) {
     if (e->kind != 0) return 0;
     if (e->anchor_count) return 1;
+    /* KF7 stores links by byte position. Its patch pass still scans the
+     * original tags, validates lengths and inserts the numeric targets. */
+    if (!mobi_is_rawml_kf8(b->raw)) return 0;
     return gt_walk_tags(b, e, anchor_tag, NULL);
 }
 

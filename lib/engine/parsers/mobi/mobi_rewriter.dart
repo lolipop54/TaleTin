@@ -66,7 +66,30 @@ class MobiRewriter {
   }
 
   /// 只改变同批章节的调度；链接、媒体条件和序列化仍共用单章规则。
-  List<Uint8List> rewriteBatch(List<String> texts, List<String> names) {
+  List<Uint8List> rewriteBatch(List<String> texts, List<String> names) =>
+      _rewriteBatch(texts, names, null);
+
+  List<Uint8List> rewriteBytes(List<Uint8List> sources, List<String> names) {
+    // 仍由原有解码器拒绝损坏的 UTF-8 并判定模板。解码会去掉开头的一个
+    // BOM，传给原生层的字节也要做同样处理，第二个 BOM 属于正文。
+    final texts = [for (final bytes in sources) utf8.decode(bytes)];
+    return _rewriteBatch(texts, names, [
+      for (final bytes in sources)
+        if (bytes.length >= 3 &&
+            bytes[0] == 0xef &&
+            bytes[1] == 0xbb &&
+            bytes[2] == 0xbf)
+          Uint8List.sublistView(bytes, 3)
+        else
+          bytes,
+    ]);
+  }
+
+  List<Uint8List> _rewriteBatch(
+    List<String> texts,
+    List<String> names,
+    List<Uint8List>? original,
+  ) {
     final result = List<Uint8List?>.filled(texts.length, null);
     final parallel = <int>[];
     for (var i = 0; i < texts.length; i++) {
@@ -82,7 +105,9 @@ class MobiRewriter {
       }
     }
     if (parallel.isNotEmpty) {
-      final batch = NativeMobiHtmlBatch([for (final i in parallel) texts[i]]);
+      final batch = original == null
+          ? NativeMobiHtmlBatch([for (final i in parallel) texts[i]])
+          : NativeMobiHtmlBatch.bytes([for (final i in parallel) original[i]]);
       try {
         final refs = batch.refs;
         final bytes = batch.finish([

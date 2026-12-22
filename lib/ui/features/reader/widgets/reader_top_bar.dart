@@ -201,10 +201,12 @@ class _TopBar extends ConsumerWidget {
                     icon: GtIcon(
                       hasBookmark ? GtIcons.bookmarkFilled : GtIcons.bookmark,
                       size: 24,
-                      color: hasBookmark ? bookmarkRibbonColor : theme.primary,
+                      color: hasBookmark
+                          ? bookmarkColor(theme.isNight)
+                          : theme.primary,
                     ),
                   ),
-                  if (!ref.watch(pdfModeProvider(bookId)))
+                  if (ref.watch(textToolsProvider(bookId)))
                     _actionButton(
                       '全文搜索',
                       onPressed: () async {
@@ -222,14 +224,16 @@ class _TopBar extends ConsumerWidget {
                     '标记或撤销已读',
                     onPressed: () =>
                         confirmBookCompletion(context, ref, bookId),
-                    // SVG 的主题色只替换纸张和勾的绿色，保留勾周围的白边。
+                    // SVG 的主题色只替换纸张和勾的已读色，保留勾周围的白边。
                     icon: bookFinished
                         ? SvgPicture.asset(
                             'assets/icons/document-check-filled.svg',
                             width: 24,
                             height: 24,
-                            theme: const SvgTheme(
-                              currentColor: GtPalette.completed,
+                            theme: SvgTheme(
+                              currentColor: theme.isNight
+                                  ? GtPalette.completedDark
+                                  : GtPalette.completed,
                             ),
                           )
                         : GtIcon(
@@ -242,7 +246,7 @@ class _TopBar extends ConsumerWidget {
                     const SizedBox(width: 8),
                     ReaderToolbar(
                       theme: theme,
-                      showListening: !ref.watch(pdfModeProvider(bookId)),
+                      showListening: ref.watch(textToolsProvider(bookId)),
                       selected: state.panel,
                       onSelect: onTool,
                     ),

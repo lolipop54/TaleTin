@@ -115,6 +115,7 @@ class MobiPublicationSource
     void Function(double)? onProgress,
     void Function(String)? onStage,
     bool legacyNavigationTitles = false,
+    bool preferPageBreaks = true,
   }) async {
     final native = DirectMobi(source, sequentialRead: true);
     try {
@@ -144,6 +145,7 @@ class MobiPublicationSource
             href,
             Stream<List<int>>.fromIterable(native.entryChunks(entry)),
             recipes,
+            preferPageBreaks: preferPageBreaks,
           );
           if (split != null) {
             splits[href] = split;
@@ -168,8 +170,11 @@ class MobiPublicationSource
             parent.children.insertAll(index, replacements);
           }
         }
-        onProgress?.call(.55 + .45 * (at + 1) / items.length);
-        await Future<void>.delayed(Duration.zero);
+        // 大合集可能有上万个条目，定期上报即可，取消仍然逐项检查。
+        if ((at + 1) % 32 == 0 || at + 1 == items.length) {
+          onProgress?.call(.55 + .45 * (at + 1) / items.length);
+          await Future<void>.delayed(Duration.zero);
+        }
         if (isCancelled()) throw const MobiReadFailure(7);
       }
       for (final ref in opf.findAllElements('itemref').toList()) {
@@ -289,8 +294,8 @@ class MobiPublicationSource
           i,
     ];
     // 图片／字体等原始字节不经过文本解码，保留BOM与所有二进制内容。
-    final rewritten = rewriter.rewriteBatch(
-      [for (final i in text) utf8.decode(result[i])],
+    final rewritten = rewriter.rewriteBytes(
+      [for (final i in text) result[i]],
       [for (final i in text) paths[i]],
     );
     for (var i = 0; i < text.length; i++) {

@@ -22,7 +22,7 @@ object ExternalBookOpen {
     private var channel: MethodChannel? = null
     private var serial = 0L
     private var pending: Map<String, Any?>? = null
-    private val extensions = setOf("txt", "epub", "mobi", "azw3", "pdf")
+    private val extensions = setOf("txt", "epub", "mobi", "azw3", "pdf", "cbz", "zip")
     val hasPending: Boolean get() = pending != null
 
     fun register(engine: FlutterEngine) {
@@ -99,7 +99,7 @@ object ExternalBookOpen {
             }
         }
         require(name.substringAfterLast('.', "").lowercase() in extensions) {
-            "仅支持 TXT、EPUB、MOBI、AZW3、PDF 文件"
+            "仅支持 TXT、EPUB、MOBI、AZW3、PDF、CBZ、ZIP 文件"
         }
         val local = if (uri.scheme == "file") File(requireNotNull(uri.path)).canonicalFile
             else localFile(context, uri, dataPath)

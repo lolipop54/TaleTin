@@ -71,15 +71,26 @@ enum PageTurnEffect {
       values.firstWhere((value) => value.name == code, orElse: () => fallback);
 }
 
+enum ReaderWritingMode {
+  book('按书籍'),
+  horizontal('横排'),
+  vertical('竖排');
+
+  const ReaderWritingMode(this.label);
+  final String label;
+
+  static ReaderWritingMode fromCode(Object? code) =>
+      values.firstWhere((mode) => mode.name == code, orElse: () => book);
+}
+
 /// 参数取值范围与默认值（设计文档 9.3 Token 表）。
 abstract final class ReadingLimits {
   static const int minFontSize = 14;
   static const int maxFontSize = 44;
-  static const double minLineHeight = 1.2;
-  static const double maxLineHeight = 2.2;
-  static const double minParagraphGapEm = 0;
-  // 面板允许 30px 段距，在最小字号下也必须能完整保存。
-  static const double maxParagraphGapEm = 30 / minFontSize;
+  static const double minLineHeight = 1.1;
+  static const double maxLineHeight = 3.5;
+  static const int maxParagraphGapPx = 75;
+
   static const double minHorizontalPadding = 0;
   static const double maxHorizontalPadding = 40;
 
@@ -90,6 +101,12 @@ abstract final class ReadingLimits {
 
   /// 正文上下留白（不含安全区与底部信息行）
   static const double verticalPadding = 24;
+
+  // 段距按像素调节、按 em 存储。按实际字号换算上限，读回和修改时用同一规则。
+  static double clampParagraphGapEm(double em, int fontSize) {
+    final size = fontSize.clamp(minFontSize, maxFontSize);
+    return em.clamp(0.0, maxParagraphGapPx / size);
+  }
 }
 
 /// 内置默认阅读设置（设计文档 9.3 Token 表）。
@@ -126,6 +143,7 @@ class ReadingSettings {
     this.useOriginalFont = true,
     this.useBookFontsInSimplified = false,
     this.layoutMode = ReadingLayoutMode.simplified,
+    this.writingMode = ReaderWritingMode.book,
     this.pdfLayoutMode = ReadingLayoutMode.original,
     this.pageTurnEffect = PageTurnEffect.curl,
     this.pdfPageTurnEffect = PageTurnEffect.curl,
@@ -140,7 +158,7 @@ class ReadingSettings {
   /// 正文字号 14–44
   final int fontSize;
 
-  /// 行高倍数 1.2–2.2
+  /// 行高倍数 1.1–3.5
   final double lineHeight;
 
   /// 段后间距，相对字号（em）
@@ -186,13 +204,16 @@ class ReadingSettings {
 
   /// EPUB／MOBI／AZW3 的排版模式。
   final ReadingLayoutMode layoutMode;
+  final ReaderWritingMode writingMode;
 
   /// PDF 独立保存模式。旧设置没有这一项时默认显示原页。
   final ReadingLayoutMode pdfLayoutMode;
 
   /// TXT 始终按简化排版显示，兼容版为 EPUB 保存的原书模式也不影响它。
   ReadingLayoutMode layoutModeForBook(BookFormat? format) => switch (format) {
-    BookFormat.txt => ReadingLayoutMode.simplified,
+    BookFormat.txt ||
+    BookFormat.cbz ||
+    BookFormat.zip => ReadingLayoutMode.simplified,
     BookFormat.pdf => pdfLayoutMode,
     _ => layoutMode.forBuild(pdf: false),
   };
@@ -239,6 +260,7 @@ class ReadingSettings {
     bool? useBookFontsInSimplified,
     bool clearFontFamily = false,
     ReadingLayoutMode? layoutMode,
+    ReaderWritingMode? writingMode,
     ReadingLayoutMode? pdfLayoutMode,
     PageTurnEffect? pageTurnEffect,
     PageTurnEffect? pdfPageTurnEffect,
@@ -257,9 +279,9 @@ class ReadingSettings {
       ReadingLimits.minLineHeight,
       ReadingLimits.maxLineHeight,
     ),
-    paragraphGapEm: (paragraphGapEm ?? this.paragraphGapEm).clamp(
-      ReadingLimits.minParagraphGapEm,
-      ReadingLimits.maxParagraphGapEm,
+    paragraphGapEm: ReadingLimits.clampParagraphGapEm(
+      paragraphGapEm ?? this.paragraphGapEm,
+      fontSize ?? this.fontSize,
     ),
     pageMargins: pageMargins ?? _pageMargins,
     horizontalPadding: (horizontalPadding ?? this.horizontalPadding).clamp(
@@ -274,6 +296,7 @@ class ReadingSettings {
     fontOnlyInReader: fontOnlyInReader ?? this.fontOnlyInReader,
     fontFamily: clearFontFamily ? null : (fontFamily ?? this.fontFamily),
     layoutMode: layoutMode ?? this.layoutMode,
+    writingMode: writingMode ?? this.writingMode,
     pdfLayoutMode: pdfLayoutMode ?? this.pdfLayoutMode,
     pageTurnEffect: pageTurnEffect ?? this.pageTurnEffect,
     pdfPageTurnEffect: pdfPageTurnEffect ?? this.pdfPageTurnEffect,
@@ -306,6 +329,7 @@ class ReadingSettings {
         fontFamily: overrides.fontFamily ?? fontFamily,
         fontOnlyInReader: fontOnlyInReader,
         layoutMode: overrides.layoutMode ?? layoutMode,
+        writingMode: overrides.writingMode ?? writingMode,
         pdfLayoutMode: pdfLayoutMode,
         pageTurnEffect: overrides.pageTurnEffect ?? pageTurnEffect,
         pdfPageTurnEffect: pdfPageTurnEffect,
@@ -331,6 +355,7 @@ class ReadingSettings {
     if (fontFamily != null) 'fontFamily': fontFamily,
     // 老数据没有这一项：读出来就是默认的简化排版（加键不迁移 schema）
     'layoutMode': layoutMode.code,
+    if (writingMode != ReaderWritingMode.book) 'writingMode': writingMode.name,
     'pdfLayoutMode': pdfLayoutMode.code,
     'pageTurnEffect': pageTurnEffect.name,
     'pdfPageTurnEffect': pdfPageTurnEffect.name,
@@ -365,10 +390,7 @@ class ReadingSettings {
             ),
       paragraphGapEm: gap == null
           ? base.paragraphGapEm
-          : gap.clamp(
-              ReadingLimits.minParagraphGapEm,
-              ReadingLimits.maxParagraphGapEm,
-            ),
+          : ReadingLimits.clampParagraphGapEm(gap, size ?? base.fontSize),
       pageMargins: json['pageMargins'] == null
           ? null
           : readReaderMargins(
@@ -390,6 +412,7 @@ class ReadingSettings {
       fontOnlyInReader: json['fontOnlyInReader'] as bool? ?? true,
       fontFamily: family is String && family.isNotEmpty ? family : null,
       layoutMode: ReadingLayoutMode.fromCode(json['layoutMode']),
+      writingMode: ReaderWritingMode.fromCode(json['writingMode']),
       pdfLayoutMode: ReadingLayoutMode.fromCode(
         json['pdfLayoutMode'],
         fallback: base.pdfLayoutMode,
@@ -426,6 +449,7 @@ class ReadingSettings {
       other.fontFamily == fontFamily &&
       other.fontOnlyInReader == fontOnlyInReader &&
       other.layoutMode == layoutMode &&
+      other.writingMode == writingMode &&
       other.pdfLayoutMode == pdfLayoutMode &&
       other.pageTurnEffect == pageTurnEffect &&
       other.pdfPageTurnEffect == pdfPageTurnEffect &&
@@ -448,7 +472,7 @@ class ReadingSettings {
     useBookFontsInSimplified,
     fontFamily,
     fontOnlyInReader,
-    layoutMode,
+    (layoutMode, writingMode),
     pdfLayoutMode,
     pageTurnEffect,
     pdfPageTurnEffect,
@@ -474,6 +498,7 @@ class ReadingSettingsOverrides {
     this.fontWeight,
     this.useOriginalFont,
     this.layoutMode,
+    this.writingMode,
     this.pageTurnEffect,
     this.autoScrollSpeed,
     this.autoScanSeconds,
@@ -495,6 +520,7 @@ class ReadingSettingsOverrides {
 
   /// 排版模式覆盖；null 表示跟随全局默认
   final ReadingLayoutMode? layoutMode;
+  final ReaderWritingMode? writingMode;
   final PageTurnEffect? pageTurnEffect;
   final double? autoScrollSpeed;
   final int? autoScanSeconds;
@@ -516,6 +542,7 @@ class ReadingSettingsOverrides {
     bool? useOriginalFont,
     bool clearFontFamily = false,
     ReadingLayoutMode? layoutMode,
+    ReaderWritingMode? writingMode,
     PageTurnEffect? pageTurnEffect,
     double? autoScrollSpeed,
     int? autoScanSeconds,
@@ -534,6 +561,7 @@ class ReadingSettingsOverrides {
     useOriginalFont: useOriginalFont ?? this.useOriginalFont,
     fontFamily: clearFontFamily ? null : (fontFamily ?? this.fontFamily),
     layoutMode: layoutMode ?? this.layoutMode,
+    writingMode: writingMode ?? this.writingMode,
     pageTurnEffect: pageTurnEffect ?? this.pageTurnEffect,
     autoScrollSpeed: autoScrollSpeed ?? this.autoScrollSpeed,
     autoScanSeconds: autoScanSeconds ?? this.autoScanSeconds,
@@ -554,6 +582,7 @@ class ReadingSettingsOverrides {
     if (useOriginalFont != null) 'useOriginalFont': useOriginalFont,
     if (fontFamily != null) 'fontFamily': fontFamily,
     if (layoutMode != null) 'layoutMode': layoutMode!.code,
+    if (writingMode != null) 'writingMode': writingMode!.name,
     if (pageTurnEffect != null) 'pageTurnEffect': pageTurnEffect!.name,
     if (autoScrollSpeed != null) 'autoScrollSpeed': autoScrollSpeed,
     if (autoScanSeconds != null) 'autoScanSeconds': autoScanSeconds,
@@ -602,6 +631,9 @@ class ReadingSettingsOverrides {
         layoutMode: json.containsKey('layoutMode')
             ? ReadingLayoutMode.fromCode(json['layoutMode'])
             : null,
+        writingMode: json.containsKey('writingMode')
+            ? ReaderWritingMode.fromCode(json['writingMode'])
+            : null,
       );
 
   bool get isEmpty =>
@@ -615,6 +647,7 @@ class ReadingSettingsOverrides {
       useOriginalFont == null &&
       fontFamily == null &&
       layoutMode == null &&
+      writingMode == null &&
       pageTurnEffect == null &&
       autoScrollSpeed == null &&
       autoScanSeconds == null &&
@@ -636,6 +669,7 @@ class ReadingSettingsOverrides {
         useOriginalFont: settings.useOriginalFont,
         fontFamily: settings.fontFamily,
         layoutMode: settings.layoutMode,
+        writingMode: settings.writingMode,
         pageTurnEffect: settings.pageTurnEffect,
         autoScrollSpeed: settings.autoScrollSpeed,
         autoScanSeconds: settings.autoScanSeconds,

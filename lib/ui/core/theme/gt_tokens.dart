@@ -8,10 +8,66 @@ import 'package:flutter/material.dart';
 /// 共用配色按用途命名，调整色值时不必随具体色相更改名称。
 /// 深色主题单独提供主色和已读标签色；其它界面颜色见下方 GtColors。
 abstract final class GtPalette {
-  /// 浅色／深色主题的主操作、选中和焦点色。
-  static const primary = Color(0xff3a5ca1);
-  // 新主色与白色各占一半，深色背景上的文字、勾号和焦点使用这套浅色。
-  static const primaryDark = Color(0xff9daed0);
+  // 两端共用「轻提亮」蓝色色阶，组件只引用下方按用途命名的颜色。
+  static const _blue100 = Color(0xffe4edf7);
+  static const _blue200 = Color(0xffcbddef);
+  static const _blue300 = Color(0xffa9c5e5);
+  static const _blue400 = Color(0xff83aad8);
+  static const _blue500 = Color(0xff5f90c7);
+  static const _blue600 = Color(0xff4871a5);
+  static const _blue700 = Color(0xff395d88);
+  static const _blue800 = Color(0xff2c4666);
+  static const _blue900 = Color(0xff1e334c);
+
+  static const primary = _blue600;
+  static const primaryDark = _blue300;
+  static const windowsNavSelectedLight = _blue700;
+  // Material 的旧控件仍会读取浅、深主色和次级标题底色。
+  static const primaryLightTone = _blue200;
+  static const primaryDeepTone = _blue700;
+  static const primarySoftTone = _blue100;
+  static const primarySoftToneDark = _blue900;
+
+  // 赞赏短笺的纸色与日景、夜景插画底部的渐变终点一致。
+  static const letterLight = (
+    paper: Color(0xfffffcf6),
+    outline: Color(0xffeadfce),
+    seam: Color(0xffd5c7b4),
+    ink: Color(0xff44372f),
+    title: Color(0xff333337),
+    brush: Color(0xffecc47a),
+    signature: Color(0xff3a5a7b),
+    heart: Color(0xffc36b4c),
+    button: _blue100,
+    label: Color(0xff315781),
+  );
+  static const letterDark = (
+    paper: Color(0xff222b36),
+    outline: Color(0xff384651),
+    seam: Color(0xff4b5b6c),
+    ink: Color(0xffe4e2df),
+    title: Color(0xfffff1d5),
+    brush: Color(0xffedb760),
+    signature: Color(0xffc4dafe),
+    heart: Color(0xffed997a),
+    button: _blue800,
+    label: Color(0xffd2e6ff),
+  );
+
+  // 选文和已保存的蓝色标注沿用原色，避免随应用主色变化。
+  static const annotationBlue = Color(0xffacc1da);
+  static const annotationYellow = Color(0xfff1d9a0);
+  static const annotationGreen = Color(0xffbfdaca);
+  static const annotationGray = Color(0xffebeced);
+  static const speechDark = Color(0xff534129);
+
+  // 书籍的纸边、折角与投影由两端的书架共用，封面图片本身保留原色。
+  static const bookShadow = Color(0x70212a32);
+  static const bookPaper = Color(0xfffcfbf9);
+  static const bookPaperDark = Color(0xffb9b8b2);
+  static const bookEdge = Color(0xffd7d6d3);
+  static const bookEdgeDark = Color(0xff757576);
+  static const foldShadow = Color(0x360d131b);
 
   /// 浅色页面底色，以及底部导航与系统底部安全区的底色。
   static const background = Color(0xfff6f6f6);
@@ -21,19 +77,91 @@ abstract final class GtPalette {
   static const inverseText = Color(0xffded6cb);
   static const inverseBackground = Color(0xff3b3d3f);
 
-  /// 备用辅色，当前界面未引用。
-  static const secondary = Color(0xff04453d);
+  /// 列表等处的已读文字，网格封面上方另用成对的底色和文字色。
+  static const completed = Color(0xff8a5945);
+  static const completedDark = Color(0xffd8aa91);
 
-  /// 已读角标和列表标签；Dark 对应深色主题。
-  static const completed = Color(0xff52736b);
-  // 同样由已读基色调亮，保留其偏蓝绿色相。
-  static const completedDark = Color(0xffa9b9b5);
+  static ({Color fill, Color label}) shelfProgress({
+    required bool dark,
+    required bool finished,
+    required bool unread,
+  }) => switch ((dark, finished, unread)) {
+    (false, true, _) => const (fill: Color(0xff976d59), label: Colors.white),
+    (false, false, true) => const (
+      fill: Color(0xff69747f),
+      label: Colors.white,
+    ),
+    (false, false, false) => const (
+      fill: Color(0xff4a72a0),
+      label: Colors.white,
+    ),
+    (true, true, _) => const (
+      fill: Color(0xffc9a18a),
+      label: Color(0xff291d19),
+    ),
+    (true, false, true) => const (
+      fill: Color(0xff9ea4ab),
+      label: Color(0xff151d26),
+    ),
+    (true, false, false) => const (
+      fill: Color(0xff98bade),
+      label: Color(0xff172a40),
+    ),
+  };
 
-  /// 备用第三配色，当前界面未引用。
-  static const tertiary = Color(0xff4d522e);
+  // 第一档表示当天未阅读，沿用中性灰。日期方格和图例读取同一组颜色。
+  static const calendarHeat = [
+    Color(0xfff1f2f3),
+    _blue100,
+    _blue200,
+    _blue300,
+    _blue500,
+  ];
+  static const calendarHeatDark = [
+    Color(0xff292a2c),
+    _blue900,
+    _blue800,
+    _blue600,
+    _blue400,
+  ];
+  static const roundAction = Color(0xffe3e5e8);
+  static const roundActionDark = Color(0xff2d3034);
+  static const coverBadge = Color(0xff747571);
+  static const coverBadgeDark = Color(0xff626360);
 
-  /// 危险操作、错误强调与书签条带共用。
-  static const danger = Color(0xff9f342a);
+  /// 胶囊底色与文字成对使用，选中项在深、浅背景上都保持足够对比度。
+  static ({Color fill, Color label}) shelfChip({
+    required bool dark,
+    required bool selected,
+  }) => switch ((dark, selected)) {
+    (_, true) => const (fill: _blue600, label: Colors.white),
+    (false, false) => const (fill: Color(0xffe9ebee), label: Color(0xff515861)),
+    (true, false) => const (fill: Color(0xff24272b), label: Color(0xffc1c4c9)),
+  };
+
+  // 对话框与纸色无关，在阅读页也沿用相同的明暗底色。
+  static const dialog = Color(0xfffffefd);
+  static const dialogDark = Color(0xff24272b);
+  static const dialogPaperDark = Color(0xff292b31);
+  static const dialogNeutral = Color(0xffebeef1);
+  static const dialogNeutralDark = Color(0xff383c42);
+  static const dialogSun = Color(0xffd9a371);
+
+  // 松绿、陶红和琥珀色在图标、弹窗、状态标签与表单之间共用。
+  static const success = Color(0xff467261);
+  static const successDark = Color(0xff97c6b2);
+  static const warning = Color(0xff89602f);
+  static const warningDark = Color(0xffddb77e);
+  static const danger = Color(0xffa05249);
+  static const dangerDark = Color(0xffe5a198);
+  static final dialogDangerSoft = Color.alphaBlend(
+    danger.withValues(alpha: .11),
+    dialog,
+  );
+  static final dialogDangerSoftDark = Color.alphaBlend(
+    dangerDark.withValues(alpha: .17),
+    dialogDark,
+  );
 }
 
 /// 语义颜色 Token。
@@ -112,8 +240,8 @@ class GtColors extends ThemeExtension<GtColors> {
     borderControl: Color(0xFF74787C),
     actionPrimary: GtPalette.primary,
     onPrimary: Color(0xFFFCFBFA),
-    success: Color(0xFF297A70),
-    warning: Color(0xFF723731),
+    success: GtPalette.success,
+    warning: GtPalette.warning,
     danger: GtPalette.danger,
     focus: GtPalette.primary,
     scrim: Color(0x66141415),
@@ -130,9 +258,9 @@ class GtColors extends ThemeExtension<GtColors> {
     borderControl: Color(0xFF8B8F92),
     actionPrimary: GtPalette.primaryDark,
     onPrimary: Color(0xFF121314),
-    success: Color(0xFFA4D6D0),
-    warning: Color(0xFFDA9B95),
-    danger: Color(0xFFEAA19A),
+    success: GtPalette.successDark,
+    warning: GtPalette.warningDark,
+    danger: GtPalette.dangerDark,
     focus: GtPalette.primaryDark,
     scrim: Color(0x990A0A0B),
   );
@@ -199,6 +327,12 @@ class GtColors extends ThemeExtension<GtColors> {
 
 /// 动效 Token（motion.fast/normal/panel 与曲线）。
 class GtMotion extends ThemeExtension<GtMotion> {
+  // 首屏书籍均分起步时间，书库再大也不延长动画。
+  static const shelfBookRise = Duration(milliseconds: 360);
+  static const shelfBookFade = Duration(milliseconds: 200);
+  static const shelfStartSpread = Duration(milliseconds: 256);
+  static const windowsShelfStartSpread = Duration(milliseconds: 296);
+
   const GtMotion({
     this.fast = const Duration(milliseconds: 120),
     this.normal = const Duration(milliseconds: 220),
@@ -294,6 +428,7 @@ abstract final class GtSliderSize {
 /// 组件尺寸 Token。
 abstract final class GtSize {
   static const double mainPageTitle = 25;
+  static const double mainTitleLineHeight = 1.25;
 
   /// 扣除主导航和页边距后，桌面设置与统计可以并排展示两列的最小宽度。
   static const double desktopTwoColumnMinWidth = 760;
@@ -314,6 +449,13 @@ abstract final class GtSize {
 
   /// 封面宽高比：按 UI 参考图实测校准为 0.71（接近 1:√2），比 2:3 略矮
   static const double coverAspectRatio = 0.71;
+
+  // 每层露出整本宽度的 2%，封面正面仍按 0.71 计算高度。
+  static const int bookPageLayers = 2;
+  static const double bookFaceFraction = 1 - bookPageLayers * .02;
+  static const double shelfBookRatio = coverAspectRatio / bookFaceFraction;
+  static const double listBookWidth = 82;
+  static const double shelfEntryOffset = 32;
 
   /// 书架网格
   static const double shelfMinItemWidth = 86;

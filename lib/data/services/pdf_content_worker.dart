@@ -198,7 +198,10 @@ class _PdfContentCache {
     await _trimReaders(reader);
     await reader.verifySource();
     final store = reader.cache!;
-    final file = store.file('pdf_thumbnails/${page.ordinal}-$width.png');
+    final folder = reader.index.isImageArchive
+        ? 'picture_thumbnails'
+        : 'pdf_thumbnails';
+    final file = store.file('$folder/${page.ordinal}-$width.png');
     try {
       if (bytes == null) {
         return file.existsSync() ? file.readAsBytesSync() : null;

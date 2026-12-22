@@ -5,18 +5,43 @@ import 'package:flutter/painting.dart';
 import '../../../../domain/models/footnote_markers.dart';
 import '../../../../domain/models/locator.dart';
 import '../../../../engine/layout/chapter_layout.dart';
+import '../../../../engine/layout/vertical/vertical_hit.dart';
 import '../../../../engine/layout/measured_block.dart';
 import '../../../../engine/layout/line_text_geometry.dart';
 import '../../../../engine/selection/scroll_selection.dart';
+
+typedef MeasuredLink = ({String link, bool footnote, String? numberedNote});
+
+/// 横排、滚动和竖排都按整个链接识别上标。旧缓存保留了链接和样式，
+/// 能据此识别被粗体或颜色拆开的注号，普通回链仍按正常链接跳转。
+MeasuredLink? _groupLink(MeasuredBlock block, int start, int end) {
+  final first = block.runs[start];
+  final link = first.link;
+  if (link == null) return null;
+  String? number;
+  final hash = link.indexOf('#');
+  if (hash >= 0 && hash < link.length - 1 && first.superscript) {
+    if (end == start + 1) {
+      number = numberedChineseNoteKey(first.text);
+    } else {
+      final group = block.runs.getRange(start, end);
+      if (group.every((run) => run.superscript)) {
+        number = numberedChineseNoteKey(group.map((run) => run.text).join());
+      }
+    }
+  }
+  return (
+    link: link,
+    footnote: first.footnote || number != null,
+    numberedNote: number,
+  );
+}
 
 /// 在排版结果里找到某个文字位置对应的链接。
 ///
 /// [locator] 的偏移是标准化正文坐标（不含首行缩进前缀），这里换算成显示坐标
 /// 后找所在的 run。返回 null 表示这个位置不是链接。
-({String link, bool footnote})? linkAtLocator(
-  ChapterLayout layout,
-  Locator locator,
-) {
+MeasuredLink? linkAtLocator(ChapterLayout layout, Locator locator) {
   final block = layout.blocks
       .where((b) => b.blockId == locator.blockId)
       .firstOrNull;
@@ -24,28 +49,31 @@ import '../../../../engine/selection/scroll_selection.dart';
 }
 
 /// 同上，直接给测量块（连续滚动模式没有 ChapterLayout）。
-({String link, bool footnote})? linkAtMeasured(
-  MeasuredBlock block,
-  int normalizedOffset,
-) {
-  if (block.runs.isEmpty) return null;
+MeasuredLink? linkAtMeasured(MeasuredBlock block, int normalizedOffset) {
+  final runs = block.runs;
   final display = normalizedOffset + block.displayPrefixLength;
+  if (display < 0) return null;
   var cursor = 0;
-  for (final run in block.runs) {
-    final end = cursor + run.text.length;
-    if (display >= cursor && display < end) {
-      // 命中普通正文就直接结束，不能继续回退到段末的脚注链接。
-      return run.link == null
-          ? null
-          : (link: run.link!, footnote: run.footnote);
+  for (var index = 0; index < runs.length; index++) {
+    final run = runs[index];
+    cursor += run.text.length;
+    // 光标恰好在块末时仍可查询最后一段，普通正文不回退到段末链接。
+    if (display > cursor || display == cursor && index + 1 < runs.length) {
+      continue;
     }
-    cursor = end;
+    if (run.link == null) return null;
+    bool same(int i) =>
+        runs[i].link == run.link && runs[i].footnote == run.footnote;
+    var start = index, end = index + 1;
+    while (start > 0 && same(start - 1)) {
+      start--;
+    }
+    while (end < runs.length && same(end)) {
+      end++;
+    }
+    return _groupLink(block, start, end);
   }
-  // 光标恰好在块末时仍可查询最后一个片段；屏幕点击另按标记矩形判断。
-  final last = block.runs.last;
-  return display == cursor && last.link != null
-      ? (link: last.link!, footnote: last.footnote)
-      : null;
+  return null;
 }
 
 const _smallMarkerSize = 24.0;
@@ -125,11 +153,10 @@ class _LinkProbe {
       final first = block.runs[index];
       final groupStart = cursor;
       final boxes = <Rect>[];
-      var superscript = true;
+      final firstIndex = index;
       // 同一链接可因粗体、颜色或上下标拆成多段，以整个标记判断大小。
       do {
         final run = block.runs[index++];
-        superscript = superscript && run.superscript;
         final start = cursor;
         cursor += run.text.length;
         final from = math.max(start, line.start),
@@ -161,13 +188,8 @@ class _LinkProbe {
           block.runs[index].link == first.link &&
           block.runs[index].footnote == first.footnote);
       if (boxes.isEmpty) continue;
-      final link = first.link;
-      final hash = link?.indexOf('#') ?? -1;
-      // 旧缓存保留了链接与上标。整组文字核对编号，兼容一条链接被样式切成几段。
-      final numberedNote = superscript && hash >= 0 && hash < link!.length - 1
-          ? numberedChineseNoteKey(block.text.substring(groupStart, cursor))
-          : null;
-      final footnote = first.footnote || numberedNote != null;
+      final target = links ? _groupLink(block, firstIndex, index) : null;
+      final footnote = target?.footnote ?? false;
       final small =
           footnote &&
           groupStart >= line.start &&
@@ -180,7 +202,7 @@ class _LinkProbe {
           link: first.link,
           footnote: footnote,
           small: small,
-          numberedNote: numberedNote,
+          numberedNote: target?.numberedNote,
         );
       }
     }
@@ -221,6 +243,8 @@ class _LinkProbe {
 final _linkText = RegExp(r'[^\uFFFC]+');
 final _bodyText = RegExp(r'[^\s\uFFFC]+');
 
+final _verticalBlocks = Expando<Map<String, MeasuredBlock>>();
+
 ReaderLinkHit? readerPageHit(
   ChapterLayout layout,
   int index,
@@ -231,6 +255,24 @@ ReaderLinkHit? readerPageHit(
   final page = layout.page(index);
   if (page == null) return null;
   final probe = _LinkProbe(point, layout.options.textScaler, padding);
+  if (page.vertical case final vertical?) {
+    final blockMap = _verticalBlocks[layout] ??= {
+      for (final block in layout.blocks) block.blockId: block,
+    };
+    for (final piece in vertical.charactersOnPage) {
+      if (!piece.rect.inflate(padding).contains(point)) continue;
+      final block = blockMap[piece.blockId];
+      final link = block == null ? null : linkAtMeasured(block, piece.start);
+      if (link == null && piece.rect.contains(point)) return null;
+      probe.consider(
+        piece.rect,
+        link?.link,
+        footnote: link?.footnote ?? false,
+        image: false,
+        numberedNote: link?.numberedNote,
+      );
+    }
+  }
   final width = layout.contentSize.width;
   final lines = <_Line>[];
   for (final f in page.fragments) {

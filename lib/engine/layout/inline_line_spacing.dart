@@ -17,7 +17,11 @@ Rect _inlineBorderRect(
       : Rect.fromLTRB(rect.left, top, rect.right, bottom);
 }
 
-extension _ExplicitBlankLines on BlockMeasurer {
+extension ExplicitBlankLines on BlockMeasurer {
+  /// 只换显示位置，连续 br 在原文中依然共用一个换行符。
+  Map<int, List<double>> blankLineExtents(ContentBlock block, int index) =>
+      _blankLineHeights(block, index, 0, 0, (_) => true);
+
   /// 只给当前片段实际拥有的换行留白。嵌套行内盒的空行由盒子自己测量。
   Map<int, List<double>> _blankLineHeights(
     ContentBlock block,
@@ -103,7 +107,7 @@ extension _ExplicitBlankLines on BlockMeasurer {
   final gain =
       gains.fold<double>(0, (n, v) => n + v) +
       gaps.fold<double>(0, (n, v) => n + v);
-  final spacing = gain > 0 ? math.max(0.0, remaining) / gain : 0.0;
+  final spacing = TextFlowRules.spacing(remaining, gain);
   pending = [
     for (final image in pending)
       image.at(

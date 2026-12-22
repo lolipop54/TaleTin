@@ -13,9 +13,10 @@ import '../../../../app/di/local_book_files_provider.dart';
 import '../../../../app/di/app_providers.dart';
 import '../../../../app/di/imported_font_providers.dart';
 import 'import_view_model.dart';
+import 'local_files_modes.dart';
 import '../../../../domain/services/local_book_files.dart';
 
-enum LocalFilesMode { smart, folders }
+export '../../../../domain/services/local_book_files.dart' show LocalFilesMode;
 
 class LocalFilesState {
   const LocalFilesState({
@@ -130,7 +131,22 @@ class LocalFilesViewModel extends Notifier<LocalFilesState> {
       _request++;
       _presentation++;
     });
-    return const LocalFilesState(busy: true);
+    // 只在本次打开时取一次。切换时由 load 负责在目录准备好后替换列表。
+    final modes = ref.exists(localFilesModesProvider)
+        ? ref.read(localFilesModesProvider).value
+        : null;
+    return LocalFilesState(
+      busy: true,
+      mode: modes?[purpose] ?? LocalFilesMode.smart,
+    );
+  }
+
+  Future<void> selectMode(LocalFilesMode mode) async {
+    final saved = ref
+        .read(localFilesModesProvider.notifier)
+        .remember(purpose, mode);
+    filter(query: '');
+    await Future.wait([saved, load(mode)]);
   }
 
   void filter({String? query}) {

@@ -168,7 +168,7 @@ extension CompactFloatLayout on ParallelFlowLayout {
               ? 1.0
               : (rowWidth - horizontalSpace) / width,
         );
-        while (scale + 1e-9 >= minimumCompactImageScale &&
+        while (compactImageScale(1, scale) != null &&
             (best == null ||
                 pageAt(row) < pageAt(best.bounds.top) ||
                 (pageAt(row) == pageAt(best.bounds.top) &&

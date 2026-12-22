@@ -164,19 +164,38 @@ impl Builder {
         let mut out = String::with_capacity(raw.len());
         let mut out_units = 0usize;
         let mut pending: Vec<(usize, u32)> = vec![];
+        let mut gaps = vec![];
         let mut i = 0;
         while i < chars.len() {
             if html_space(chars[i]) {
                 let start = i;
                 let mut last_newline = None;
+                let mut newlines = 0;
                 while i < chars.len() && html_space(chars[i]) {
                     if chars[i] == '\n' || chars[i] == '\r' {
+                        if chars[i] != '\n' || i == start || chars[i - 1] != '\r' {
+                            newlines += 1;
+                        }
                         last_newline = Some(i);
                     }
                     i += 1;
                 }
                 out.push(' ');
                 out_units += 1;
+                if self.source.enabled {
+                    if newlines > 1 {
+                        gaps.push((out_units, 0, newlines - 1));
+                    } else if newlines == 0
+                        && !self.code_line_start
+                        && (i > start + 1 || chars[start] == '\t')
+                    {
+                        let count = chars[start..i]
+                            .iter()
+                            .map(|c| if *c == '\t' { 4 } else { 1 })
+                            .sum();
+                        gaps.push((out_units - 1, count, 0));
+                    }
+                }
                 if let Some(newline) = last_newline {
                     let mut indent = 0u32;
                     for c in &chars[newline + 1..i] {
@@ -210,6 +229,14 @@ impl Builder {
             return;
         }
         let (run, start, absorbed) = self.append(&out, style, raw, node, &[]);
+        for (index, spaces, blanks) in gaps {
+            self.code_gaps.push((
+                run,
+                (start + index).saturating_sub(absorbed),
+                spaces,
+                blanks,
+            ));
+        }
         for (index, indent) in pending {
             let offset = if index < absorbed {
                 match start.checked_sub(1) {
@@ -241,12 +268,26 @@ impl Builder {
         let text_shadow = self.text_shadow.take();
         let box_props = self.box_props.clone();
         let marks = std::mem::take(&mut self.marks);
+        let code_gaps = std::mem::take(&mut self.code_gaps);
         let hard_breaks = std::mem::take(&mut self.hard_breaks);
         let scripts = std::mem::take(&mut self.scripts);
         let spaces = std::mem::take(&mut self.pending_spaces);
         let pending_images = std::mem::take(&mut self.pending_images);
         let pending_inline_boxes = std::mem::take(&mut self.pending_inline_boxes);
         self.kind = "paragraph";
+        // 只查目录时，只需保留段落号、文字和原文片段。单一文字片段没有
+        // 行内图片、强制换行或盒子时，样式切分不改变文字和进度权重。
+        if self.positions_only
+            && kind == "paragraph"
+            && self.runs.len() == 1
+            && pending_images.is_empty()
+            && pending_inline_boxes.is_empty()
+            && hard_breaks.is_empty()
+            && marks.is_empty()
+        {
+            self.finish_position_text(kind);
+            return;
+        }
         // Statistics need the same style-boundary trimming and UTF-16 count,
         // but no second vector or owned copy of every trimmed run.
         if self.stats && self.optimized && pending_images.is_empty() {
@@ -349,6 +390,21 @@ impl Builder {
         }
         let runs = kept;
         let final_length = runs.iter().map(|r| units(&r.text)).sum::<usize>();
+        // 和 code_lines 一样，跨标签时必须换算成裁剪后的 UTF-16 位置。
+        for (run, offset, count, blanks) in code_gaps {
+            let raw = raw_lengths.iter().take(run).sum::<usize>() + offset;
+            let at = block_offset(raw, &raw_lengths, &kept_index, &kept_leading, &runs);
+            if at >= final_length {
+                continue;
+            }
+            if blanks > 0 {
+                self.source
+                    .code_blanks
+                    .push([self.blocks.len(), at, blanks]);
+            } else if block_offset(raw + 1, &raw_lengths, &kept_index, &kept_leading, &runs) > at {
+                self.source.code_spaces.push([self.blocks.len(), at, count]);
+            }
+        }
         for (raw, count, wide, non_breaking) in spaces {
             let at = block_offset(raw, &raw_lengths, &kept_index, &kept_leading, &runs);
             let end = block_offset(raw + 1, &raw_lengths, &kept_index, &kept_leading, &runs);

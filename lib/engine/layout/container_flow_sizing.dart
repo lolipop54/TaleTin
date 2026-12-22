@@ -32,6 +32,8 @@ class ContainerFlowSizing {
           first == null ||
           last == null ||
           element.table != null ||
+          // 行组已由表格按实际行高扩展，不能给每个格子重复补空白。
+          const {'thead', 'tbody', 'tfoot'}.contains(element.tag) ||
           tree.hiddenElements.contains(element.id) ||
           (first == last &&
               tree.source?.ownerOfBlock(first)?.id == element.id)) {

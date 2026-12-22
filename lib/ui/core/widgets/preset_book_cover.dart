@@ -14,21 +14,26 @@ class PresetBookCover extends StatelessWidget {
     required this.preset,
     required this.title,
     required this.author,
+    this.hideText = false,
   });
   final BookCoverPreset preset;
   final String title, author;
+  final bool hideText;
 
   @override
   Widget build(BuildContext context) => Semantics(
-    label: '$title，${preset.label}封面',
-    child: CustomPaint(
-      painter: _PresetPainter(
-        preset,
-        title,
-        author,
-        DefaultTextStyle.of(context).style.fontFamily ?? 'sans-serif',
-      ),
-    ),
+    label: hideText ? '${preset.label}封面' : '$title，${preset.label}封面',
+    // 隐藏时直接复用已准备好的底图，不测量文字，也不读写带字的绘制缓存。
+    child: hideText
+        ? RawImage(image: BookCoverResources.images[preset], fit: BoxFit.fill)
+        : CustomPaint(
+            painter: _PresetPainter(
+              preset,
+              title,
+              author,
+              DefaultTextStyle.of(context).style.fontFamily ?? 'sans-serif',
+            ),
+          ),
   );
 }
 

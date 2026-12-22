@@ -1,4 +1,24 @@
+import '../../core/concurrency/background_compute.dart';
 import '../../domain/services/local_book_files.dart';
+import '../../engine/parsers/image_archive/image_archive_entries.dart';
+import '../../engine/parsers/image_archive/image_archive_parser.dart';
+
+// 智能导入只检查新出现或属性已变化的 ZIP。用户手动进入目录仍能选择所有 ZIP。
+List<bool> _pictureZips(List<String> paths) => paths.map((path) {
+  try {
+    final zip = ImageArchiveEntries(path);
+    try {
+      return zip.suggestImport &&
+          zip.images
+              .take(8)
+              .any((name) => pictureDimensions(zip, name) != null);
+    } finally {
+      zip.close();
+    }
+  } catch (_) {
+    return false;
+  }
+}).toList();
 
 /// 仅保留本次进程的文件清单；页面的选择、搜索和已导入状态不放进缓存。
 class LocalFileScanCache {
@@ -22,6 +42,7 @@ class LocalFileScanCache {
     snapshot = LocalFileScanSnapshot(
       entries: old.entries.where((e) => !paths.contains(e.path)).toList(),
       directories: old.directories,
+      zipChecks: old.zipChecks,
       roots: old.roots,
       indexStamp: old.indexStamp,
       unreadable: old.unreadable,
@@ -41,6 +62,7 @@ class LocalFileScanSnapshot {
     required this.indexStamp,
     this.unreadable = const {},
     this.changedDuringScan = false,
+    this.zipChecks = const {},
   });
   final List<LocalBookEntry> entries;
   final Map<String, LocalBookEntry> directories;
@@ -48,6 +70,7 @@ class LocalFileScanSnapshot {
   final String? indexStamp;
   final Set<String> unreadable;
   final bool changedDuringScan;
+  final Map<String, (int, DateTime, String, bool)> zipChecks;
 }
 
 bool _under(String path, String directory) =>
@@ -133,8 +156,36 @@ Future<LocalFileScanSnapshot?> scanLocalFiles(
     changed = true;
   }
   if (cancelled()) return null;
+  final checks = <String, (int, DateTime, String, bool)>{};
+  final pendingZips = <LocalBookEntry>[];
+  for (final file in found.values) {
+    if (file.extension != 'zip') continue;
+    final prior = previous?.zipChecks[file.path];
+    if (prior != null &&
+        prior.$1 == file.size &&
+        prior.$2 == file.modified &&
+        prior.$3 == file.stamp) {
+      checks[file.path] = prior;
+    } else {
+      pendingZips.add(file);
+    }
+  }
+  for (var i = 0; i < pendingZips.length; i += 8) {
+    if (cancelled()) return null;
+    final batch = pendingZips.skip(i).take(8).toList();
+    final allowed = await backgroundCompute(
+      _pictureZips,
+      batch.map((e) => e.path).toList(),
+    );
+    for (var j = 0; j < batch.length; j++) {
+      final file = batch[j];
+      checks[file.path] = (file.size, file.modified, file.stamp, allowed[j]);
+    }
+  }
+  if (cancelled()) return null;
   return LocalFileScanSnapshot(
-    entries: found.values.toList(),
+    zipChecks: checks,
+    entries: found.values.where((e) => checks[e.path]?.$4 != false).toList(),
     directories: directories,
     roots: rootPaths,
     indexStamp: indexBefore ?? indexAfter,
@@ -203,6 +254,13 @@ Future<({bool changed, bool uncertain})> checkLocalFileChanges(
           }
         } else if (extensions.contains(child.extension)) {
           present.add(child.path);
+          final zip = snapshot.zipChecks[child.path];
+          if (zip != null &&
+              zip.$1 == child.size &&
+              zip.$2 == child.modified &&
+              zip.$3 == child.stamp) {
+            continue;
+          }
           final old = oldFiles[child.path];
           if (old == null ||
               old.size != child.size ||

@@ -108,6 +108,7 @@ extension _BlockInsetMeasurement on BlockMeasurer {
       options,
       tree: displayTree,
       ownStyle: ownStyle,
+      intrinsicTextWidth: autoTableTextWidth(block, style.computed),
       ownHeading: block.kind == BlockKind.heading,
       floatContentWidth: floatContentWidth,
       // 直接产出正文的容器已有段落外边距，只把更外层的留白算进容器。

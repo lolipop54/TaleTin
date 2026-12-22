@@ -16,6 +16,7 @@ import '../../../../core/diagnostics/reader_turn_diagnostics.dart';
 import '../../../../core/diagnostics/reader_turn_state_diagnostics.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/gestures.dart' show kPrimaryButton, kTouchSlop;
 
 import '../../../../domain/models/reading_settings.dart';
@@ -36,6 +37,7 @@ import 'reader_turn_timing.dart';
 import 'original_scroll_frames.dart';
 
 part 'page_turn_input.dart';
+part 'page_turn_animation.dart';
 part 'page_turn_follow_up.dart';
 part 'page_turn_paper.dart';
 part 'page_turn_logging.dart';
@@ -122,7 +124,8 @@ class PageTurnArea extends StatefulWidget {
     bool allowRapid = false,
   }) async {
     final state = key.currentState;
-    final direction = forward
+    final direction =
+        forward != (state is _PageTurnAreaState && state.widget.reverseReading)
         ? PageTurnDirection.forward
         : PageTurnDirection.backward;
     if (allowRapid && state is _PageTurnAreaState) {
@@ -153,6 +156,7 @@ class PageTurnArea extends StatefulWidget {
     required this.turnId,
     required this.onTurn,
     this.onPreparedTurn,
+    this.onNextDrag,
     required this.onCenterTap,
     this.prepareFold,
     this.effect = PageTurnEffect.curl,
@@ -162,16 +166,20 @@ class PageTurnArea extends StatefulWidget {
     this.resolvePage,
     this.onInteractionStart,
     this.onSettling,
+    this.onRepeatTap,
     this.traceLabel = 'simplified',
     this.inputRevision,
     this.inputAllowed,
     this.dragEnabled = true,
+    this.orderDragSamples = false,
     this.requireDragDistance = false,
     this.spread = false,
     this.deferBookFontRefresh = false,
     this.slideImages = false,
+    this.pictureBook = false,
     this.animationDurationMs,
     this.leftTapNextPage = false,
+    this.reverseReading = false,
     this.fastTurnAllowed,
     this.canTurnToward,
   });
@@ -183,12 +191,14 @@ class PageTurnArea extends StatefulWidget {
 
   /// 原书平移使用整页截图；简化排版和PDF继续各自原有的页面交接。
   final bool slideImages;
+  final bool pictureBook;
 
   /// 兼容版原书调用不传这个值，继续采用自己的 250ms 手势规则。
   final int? animationDurationMs;
 
   /// 可将左侧轻点改为前翻。拖动仍按手势方向翻页。
   final bool leftTapNextPage;
+  final bool reverseReading;
   final bool Function()? fastTurnAllowed;
 
   /// PDF 自由缩放时，点按和连续翻页都要检查目标方向的页边。
@@ -206,11 +216,16 @@ class PageTurnArea extends StatefulWidget {
   final bool Function()? inputAllowed;
   final bool dragEnabled;
 
+  /// 简化排版在快拖时校正同一次手势里晚到的旧位置。
+  final bool orderDragSamples;
+
   /// 松手时按当前拖开的距离判定，短划和快速甩动都不能跳过门槛。
   final bool requireDragDistance;
   final Future<Widget?> Function(PageTurnDirection)? resolvePage;
   final VoidCallback? onInteractionStart;
   final void Function(PageTurnDirection)? onSettling;
+  // 连点已确认与当前动画同向。此时只允许准备后一组，不改变页码或确认落页。
+  final void Function(PageTurnDirection)? onRepeatTap;
 
   /// 相邻页（为空时不允许朝那个方向拖动，只能点击后等待排版）
   final Widget? previousPage;
@@ -223,6 +238,14 @@ class PageTurnArea extends StatefulWidget {
   final Future<bool> Function(PageTurnDirection direction) onTurn;
   final Future<bool> Function(PreparedPage from, PreparedPage to)?
   onPreparedTurn;
+
+  /// 第三个参数让异步准备确认同一拖动仍在等候，没有取消或反向。
+  final void Function(
+    PreparedPage,
+    PageTurnDirection,
+    bool Function() isPending,
+  )?
+  onNextDrag;
   final VoidCallback onCenterTap;
   final FutureOr<FoldFrames?> Function(PageTurnDirection)? prepareFold;
 
@@ -246,7 +269,9 @@ class _PageTurnAreaState extends State<PageTurnArea>
   // 只调度帧；位移仍完全来自原有触点，绘制与动画规则不变。
   late final _dragFrames = OriginalScrollFrames(this);
   late final AppLifecycleListener _dragLifecycle;
+  // 漫画尚未发生位移时不主动重复提交静止页，真正的拖动由每次位置更新驱动。
   bool get _needsDragFrames =>
+      !widget.pictureBook &&
       widget.slideImages &&
       (widget.effect == PageTurnEffect.curl ||
           widget.effect == PageTurnEffect.slide ||
@@ -267,6 +292,8 @@ class _PageTurnAreaState extends State<PageTurnArea>
   /// 提交中的翻页结果（用于避免重复提交）
   bool _committing = false;
   bool _dragAccepted = false;
+  Duration? _dragSampleTime;
+  double _skippedDragDelta = 0;
   bool _pointerCancelled = false;
   FoldFrames? _fold;
   PreparedPage? _landing;
@@ -449,6 +476,20 @@ class _PageTurnAreaState extends State<PageTurnArea>
 
   void _updateTurn(VoidCallback update) => setState(update);
 
+  // 手指、书角和动画一直用屏幕方向。只有取页与提交时才换成阅读顺序，
+  // 连续拖动和键盘接续也经过相同的换算，切章后使用新页的方向。
+  PageTurnDirection _readingDirection(PageTurnDirection physical) =>
+      !widget.reverseReading
+      ? physical
+      : physical == PageTurnDirection.forward
+      ? PageTurnDirection.backward
+      : PageTurnDirection.forward;
+
+  Widget? _adjacentWidget(PageTurnDirection physical) =>
+      _readingDirection(physical) == PageTurnDirection.forward
+      ? widget.nextPage
+      : widget.previousPage;
+
   void _prepareFold(PageTurnDirection direction) {
     if (widget.effect == PageTurnEffect.none) return;
     final watch = Stopwatch()..start();
@@ -487,7 +528,8 @@ class _PageTurnAreaState extends State<PageTurnArea>
             _neighbour ??
             await _tracePageStep<Widget?>(
               'fold.resolve-neighbour',
-              () async => await widget.resolvePage?.call(direction),
+              () async =>
+                  await widget.resolvePage?.call(_readingDirection(direction)),
             );
         stage('resolve');
         if (!mounted || token != _foldToken) {
@@ -503,7 +545,7 @@ class _PageTurnAreaState extends State<PageTurnArea>
         }
         // 已就绪的两页在本次移动里直接接手。仍需解码时才异步等待，
         // 随后的令牌检查同样防止旧手势的结果覆盖新页。
-        final result = widget.prepareFold?.call(direction);
+        final result = widget.prepareFold?.call(_readingDirection(direction));
         final frames = result is Future<FoldFrames?>
             ? await _tracePageStep<FoldFrames?>(
                 'fold.prepare-images',
@@ -526,6 +568,7 @@ class _PageTurnAreaState extends State<PageTurnArea>
             backward: direction == PageTurnDirection.backward,
             // 覆盖只平移整页图，不使用卷曲网格的裁剪图。
             curl: widget.effect == PageTurnEffect.curl,
+            pictureBook: widget.pictureBook,
           );
         } else if (widget.effect == PageTurnEffect.slide) {
           frames?.prepareSlide(
@@ -581,7 +624,8 @@ class _PageTurnAreaState extends State<PageTurnArea>
       _dragFrames.stop();
       _clearFold();
     }
-    if (oldWidget.animationDurationMs != widget.animationDurationMs) {
+    if (oldWidget.reverseReading != widget.reverseReading ||
+        oldWidget.animationDurationMs != widget.animationDurationMs) {
       _clearFollowUps();
     }
     if (oldWidget.turnId != widget.turnId ||
@@ -641,140 +685,4 @@ class _PageTurnAreaState extends State<PageTurnArea>
 
   bool get _followsSpreadCorner =>
       widget.spread && widget.effect == PageTurnEffect.curl && !_edgeCurl;
-
-  Future<void> _animateTo(
-    double target, {
-    bool cornerTap = false,
-    bool tap = false,
-    bool fast = false,
-  }) async {
-    _stallEvent('animation.begin');
-    final turnLog = _turnLog;
-    turnLog?.event('animation.begin', [_offset, target, tap, cornerTap]);
-    final watch = readerPerformanceEnabled ? (Stopwatch()..start()) : null;
-    final from = _offset;
-    final progressFrom = _foldProgress;
-    final spread = _followsSpreadCorner ? _fold?.spread : null;
-    final size = spread?.leafSize ?? _foldSize;
-    final fromLeft = !widget.spread && _direction == PageTurnDirection.backward;
-    final corner = Offset(
-      size.width,
-      _edgeCurl ? _edgeOriginY! : (_fromTop ? 0 : size.height),
-    );
-    // 从上一帧画出的纸角或纸边开始收尾。
-    final touch = _touchPosition;
-    final touchFrom = touch == null
-        ? corner
-        : _followsSpreadCorner || _settledTouch
-        ? spread?.boundCornerTouch(touch, fromTop: _fromTop) ?? touch
-        : PageFold.dragTouch(
-            size,
-            corner,
-            touch,
-            backward: fromLeft,
-            edgeCurl: _edgeCurl,
-          );
-    final unfolded = fromLeft ? target != 0 : target == 0;
-    final touchTo = Offset(unfolded ? size.width : -size.width, corner.dy);
-    _settledTouch = true;
-    final inkCenter = _inkCenter;
-    final rapid = fast || _pendingFollowUp != null;
-    final pageCurve = cornerTap ? Curves.easeInOutCubic : Curves.easeOutCubic;
-    // 普通燃烬先慢后快；快翻和取消仍从当前半径按原有节奏收尾。
-    final curve = CurvedAnimation(
-      parent: _controller,
-      curve: inkCenter != null && target != 0 && !rapid
-          ? Curves.easeIn
-          : pageCurve,
-    );
-    final animation = Tween<double>(begin: from, end: target).animate(curve);
-    final inkFrom = _inkRadius;
-    final inkBounds = _fold?.paperBounds(size) ?? (Offset.zero & size);
-    final inkTo = inkCenter == null || target == 0
-        ? 0.0
-        : InkWashReveal.fullRadius(inkBounds.size, inkCenter - inkBounds.topLeft);
-    void listener() {
-      if (!mounted) return;
-      _offset = animation.value;
-      if (inkCenter != null) {
-        _inkRadius = inkFrom + (inkTo - inkFrom) * curve.value;
-        _motion.value++;
-        turnLog?.event('animation.tick', [_controller.value, _offset]);
-        return;
-      }
-      _touchPosition = cornerTap
-          ? PageFold.tapCornerTouch(
-              size,
-              curve.value,
-              backward: fromLeft,
-              fromTop: _fromTop,
-            )
-          : PageFold.settleTouch(
-              touchFrom,
-              touchTo,
-              curve.value,
-              unfolded: unfolded,
-            );
-      _foldProgress =
-          progressFrom + ((target == 0 ? 0 : 1) - progressFrom) * curve.value;
-      _motion.value++;
-      turnLog?.event('animation.tick', [_controller.value, _offset]);
-    }
-
-    final duration = inkCenter != null && MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : target == 0
-        ? readerTurnDuration
-        : rapid
-        ? _rapidTurnDuration
-        : Duration(
-            milliseconds: widget.animationDurationMs ?? readerTurnDurationMs,
-          );
-    _controller
-      ..stop()
-      ..duration = duration
-      ..reset()
-      ..addListener(listener);
-    traceTurn(
-      'animation begin $_traceInput from=$from target=$target '
-      'durationMs=${_controller.duration?.inMilliseconds} tap=$tap',
-    );
-    var playback = _controller.forward();
-    if (target != 0 && duration > _rapidTurnDuration) {
-      _shortenTurn = () {
-        if (!_controller.isAnimating ||
-            duration * (1 - _controller.value) <= _rapidTurnDuration) {
-          return;
-        }
-        _shortenTurn = null;
-        // 继续推进同一个进度和曲线，当前纸角不跳回，落页只提交一次。
-        playback = _controller.animateTo(1, duration: _rapidTurnDuration);
-      };
-    }
-    try {
-      while (true) {
-        final playing = playback;
-        try {
-          await playing.orCancel;
-          break;
-        } on TickerCanceled {
-          if (identical(playing, playback)) break;
-        }
-      }
-    } finally {
-      _shortenTurn = null;
-      _stallEvent('animation.end');
-      turnLog?.event('animation.end', [_controller.value]);
-      if (watch != null) {
-        readerPerf(
-          '${widget.traceLabel}.${widget.effect.name}.animation',
-          watch.elapsedMicroseconds,
-          {'cancelled': _controller.value < 1},
-        );
-      }
-      traceTurn('animation end $_traceInput value=${_controller.value}');
-      _controller.removeListener(listener);
-      curve.dispose();
-    }
-  }
 }

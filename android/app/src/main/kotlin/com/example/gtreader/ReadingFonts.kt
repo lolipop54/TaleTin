@@ -54,6 +54,25 @@ object ReadingFonts {
                 try { result.success(environmentDigest()) }
                 catch (error: Exception) { result.error("FONTS", error.message, null) }
             }
+            else if (call.method == "presetRegion") {
+                try {
+                    val asset = call.argument<String>("asset")!!
+                    require(asset.startsWith("assets/fonts/preset/") && !asset.contains(".."))
+                    val name = "flutter_assets/" + android.net.Uri.encode(asset, "/")
+                    // 拆分安装时资源不一定在主包。只在设备号和文件编号都一致时返回偏移。
+                    val region = context.assets.openFd(name).use { fd ->
+                        val file = android.system.Os.fstat(fd.fileDescriptor)
+                        val path = context.applicationInfo.sourceDir
+                        val base = android.system.Os.stat(path)
+                        if (base.st_dev == file.st_dev && base.st_ino == file.st_ino &&
+                            fd.startOffset > 0 && fd.length > 0 &&
+                            fd.startOffset + fd.length <= file.st_size && file.st_size <= 0xffffffffL)
+                            listOf(path, fd.startOffset, fd.length)
+                        else null
+                    }
+                    result.success(region)
+                } catch (_: Exception) { result.success(null) }
+            }
             else if (call.method == "assetDigest") {
                 try {
                     val asset = call.argument<String>("asset")!!

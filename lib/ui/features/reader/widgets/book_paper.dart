@@ -12,6 +12,15 @@ import 'package:flutter/material.dart';
 const double bookEdgeWidth = 12;
 const double bookSpineWidth = 14;
 
+double spreadTextWidth(double width, ReaderPageMargins margins, bool edges) =>
+    math.max(
+      1,
+      width / 2 -
+          margins.left -
+          margins.right -
+          (edges ? 2 * bookSpineWidth : 0),
+    );
+
 /// 书边页叠：6 层，每层 2dp；越靠外越向里缩，形成一眼能看出的阶梯。
 const int bookEdgeLayers = 6;
 const double bookEdgeLayerWidth = bookEdgeWidth / bookEdgeLayers;
@@ -20,13 +29,16 @@ const double bookEdgeSeamWidth = .8;
 const double bookEdgeHighlightWidth = .35;
 
 /// 顶层纸面和覆盖翻页使用同一条边线。左右外侧的页叠独立绘制。
-Rect readingPaperBounds(Size size, {required bool edges, bool spread = false}) =>
-    Rect.fromLTRB(
-      edges && spread ? bookEdgeWidth : 0,
-      0,
-      size.width - (edges ? bookEdgeWidth : 0),
-      size.height,
-    );
+Rect readingPaperBounds(
+  Size size, {
+  required bool edges,
+  bool spread = false,
+}) => Rect.fromLTRB(
+  edges && spread ? bookEdgeWidth : 0,
+  0,
+  size.width - (edges ? bookEdgeWidth : 0),
+  size.height,
+);
 
 Rect spreadLeafBounds(Size half, int side, {required bool edges}) =>
     side == 0 && edges
@@ -57,7 +69,8 @@ Path _edgeCut(Size size, bool left, double boundary) {
   if (old?.size == size) return old!.path;
   final path = Path();
   for (var i = 0; i < bookEdgeLayers; i++) {
-    final x = left ? boundary - (i + 1) * bookEdgeLayerWidth
+    final x = left
+        ? boundary - (i + 1) * bookEdgeLayerWidth
         : boundary + i * bookEdgeLayerWidth;
     final y = i * bookEdgeLayerInset;
     path.addRect(Rect.fromLTRB(x, y, x + bookEdgeLayerWidth, size.height - y));
@@ -67,15 +80,34 @@ Path _edgeCut(Size size, bool left, double boundary) {
 }
 
 /// 同纸面坐标，只提交所需的 12dp 源图；滚动时也无需再提交整张底图。
-void paintReadingEdge(Canvas canvas, Rect paper, bool left, Color base, ui.Image? image) {
+void paintReadingEdge(
+  Canvas canvas,
+  Rect paper,
+  bool left,
+  Color base,
+  ui.Image? image,
+) {
   final width = math.min(bookEdgeWidth, paper.width);
-  final strip = Rect.fromLTWH(left ? paper.left : paper.right - width, paper.top,
-      width, paper.height);
+  final strip = Rect.fromLTWH(
+    left ? paper.left : paper.right - width,
+    paper.top,
+    width,
+    paper.height,
+  );
   canvas.drawRect(strip, Paint()..color = base);
   if (image == null || strip.isEmpty) return;
   final pixels = width * image.width / paper.width;
-  canvas.drawImageRect(image, Rect.fromLTWH(left ? 0 : image.width - pixels, 0,
-      pixels, image.height.toDouble()), strip, Paint()..filterQuality = FilterQuality.low);
+  canvas.drawImageRect(
+    image,
+    Rect.fromLTWH(
+      left ? 0 : image.width - pixels,
+      0,
+      pixels,
+      image.height.toDouble(),
+    ),
+    strip,
+    Paint()..filterQuality = FilterQuality.low,
+  );
 }
 
 /// WebView平移页的装饰随该页移动；颜色来自当前主题，没有固定浅色贴图。

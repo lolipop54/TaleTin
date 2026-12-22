@@ -25,6 +25,7 @@ import 'vertical_margins.dart';
 import 'measured_block.dart';
 import 'table_layout.dart';
 import 'parallel_flow_slices.dart';
+import 'vertical/vertical_page.dart';
 import 'styled_table_pages.dart';
 
 part 'page_slice.dart';
@@ -157,7 +158,11 @@ class ChapterPaginator {
     this.chapterStarts = const {},
     this.compactIllustrations = true,
     this.parallelFlow,
+    this.onLastPage,
   });
+
+  /// 所有正文及容器尾部都已排完，最后一页即将交付。没有剩余内容的空页不报告。
+  final void Function(int index)? onLastPage;
 
   final Set<String> chapterStarts;
   final bool compactIllustrations;
@@ -190,6 +195,7 @@ class ChapterPaginator {
     void Function(int page, int block, int line)? onBoundary,
     void Function()? onPageSealed,
     void Function(int)? releaseBefore,
+    bool Function(int)? canStartBlock,
   }) {
     final pages = _steps(
       blocks,
@@ -199,6 +205,7 @@ class ChapterPaginator {
       onBoundary,
       onPageSealed,
       releaseBefore,
+      canStartBlock,
     );
     return onPageSealed == null
         ? _positionBoxBackgrounds(pages, pageHeight)
@@ -213,10 +220,13 @@ class ChapterPaginator {
     void Function(int page, int block, int line)? onBoundary,
     void Function()? onPageSealed,
     void Function(int)? releaseBefore,
+    bool Function(int)? canStartBlock,
   ) sync* {
     var pageCount = firstPage;
     var page = _PageBuilder(onPageSealed == null);
     var keepHeadingsThrough = -1;
+    final gallerySizing = GalleryImageSizing();
+    final galleryFirst = measurer?.displayTree?.galleryFirst;
     (int, int)? openingArtwork;
     final sizing = containerSizing?.call();
     var tails = const <ContainerFlowTail>[];
@@ -263,7 +273,10 @@ class ChapterPaginator {
           onBoundary != null &&
           !_continuesBackground(result, pageHeight) &&
           (sizing?.canRestartAt(blocks[block].blockId, line) ?? true)) {
-        onBoundary(pageCount, block, line);
+        // 图集续页依赖首图落纸尺寸，恢复时从首图或更早的断点重新排。
+        final id = blocks[block].blockId;
+        final leader = galleryFirst?[id];
+        if (leader == null || leader == id) onBoundary(pageCount, block, line);
       }
       return result;
     }
@@ -281,7 +294,12 @@ class ChapterPaginator {
         ? (pageCount == 0 ? chapterTopMargin! : 0.0)
         : page.flowBottom + gap;
 
-    for (var i = firstBlock; blocks.has(i); i++) {
+    for (var i = firstBlock; ; i++) {
+      // 后文公式尚未就绪时保留半页、标题组和容器，不能把暂时读不到当成章末。
+      while (canStartBlock != null && !canStartBlock(i)) {
+        yield null;
+      }
+      if (!blocks.has(i)) break;
       releaseBefore?.call(i);
       placeTails();
       var block = blocks[i];
@@ -342,11 +360,14 @@ class ChapterPaginator {
                   : natural;
             }
           }
+          final top = offsetIn(gap);
+          final flowPages =
+              parallelFlow?.pagesBesideFloats(group, measurer!, top) ??
+              parallelFlowPages(group, top, pageHeight);
           if (sizing != null) {
             tails = sizing.add(group, gap: gap, height: tableHeight(group));
             tailAnchor = group.last;
           }
-          final flowPages = parallelFlowPages(group, offsetIn(gap), pageHeight);
           for (var p = 0; p < flowPages.length; p++) {
             if (p > 0) yield flush();
             final fragments = flowPages[p];
@@ -426,10 +447,23 @@ class ChapterPaginator {
       if (block.imageSize != null && block.pageTop == null) {
         imageTail = _imageTail(blocks, i, after);
         final available = pageHeight - contentOffset(0) - imageTail;
-        if (page.isNotEmpty &&
+        final id = block.blockId;
+        final normal = block.imageSize!;
+        final leader = galleryFirst?[id];
+        final grouped = leader != null && _canCompactImage(blocks, i);
+        final shared = grouped && leader != id
+            ? gallerySizing.target(leader, normal)
+            : null;
+        if (shared != null) {
+          // 只改分页副本。若同尺寸放不下，后面的 ensure 会正常换页。
+          block = _withImageSize(block, shared);
+        } else if (page.isNotEmpty &&
             block.height > available &&
-            _canCompactImage(blocks, i)) {
+            (grouped || _canCompactImage(blocks, i))) {
           block = _fitImageOnPage(block, available);
+        }
+        if (grouped && leader == id) {
+          gallerySizing.start(id, normal, block.imageSize!);
         }
       }
       if (sizing != null) {
@@ -535,6 +569,14 @@ class ChapterPaginator {
             }
           }
         }
+        // 极短的页面不能只包含无原文的空行，否则翻页定位会反复落在同一点。
+        if (page.isEmpty &&
+            block.lines[lineIndex].isDisplayBlank &&
+            (picked == 0 ||
+                block.lines[lineIndex + picked - 1].isDisplayBlank)) {
+          lineIndex++;
+          continue;
+        }
         if (picked == 0) {
           if (page.isEmpty) {
             // 单行都比一页高（超小窗口）：强制放一行，保证一定推进
@@ -577,6 +619,7 @@ class ChapterPaginator {
 
     placeTails();
     if (page.isNotEmpty || (pageCount == 0 && pageImages.isNotEmpty)) {
+      onLastPage?.call(pageCount);
       yield flush();
     } else if (pageCount == 0) {
       // 普通正文、空盒或定位图片已能生成页面时，背景直接画在已有页面上。
@@ -587,6 +630,7 @@ class ChapterPaginator {
           return;
         }
         final anchor = PageAnchor(blockId: id, utf16Offset: 0);
+        onLastPage?.call(0);
         yield PageSlice(
           index: 0,
           fragments: const [],

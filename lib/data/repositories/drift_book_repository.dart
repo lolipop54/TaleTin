@@ -12,6 +12,7 @@ import 'package:drift/drift.dart';
 import 'package:path/path.dart' as p;
 
 import '../../domain/models/book.dart';
+import '../../domain/models/book_cover_choice.dart';
 import '../../domain/models/book_document.dart';
 import '../../domain/repositories/book_repository.dart';
 import '../../engine/parsers/epub/epub_parser.dart';
@@ -269,8 +270,10 @@ class DriftBookRepository implements BookRepository {
               (properties[(row.id, _editedBookInfo)] as Map?)?['originalTitle']
                   as String?,
           shelfPinRank: properties[(row.id, _shelfPin)] as int?,
-          coverChoice:
-              covers[row.id] ?? defaults[BookFormat.fromCode(row.format)],
+          coverChoice: BookCoverChoice.resolve(
+            covers[row.id],
+            defaults[BookFormat.fromCode(row.format)],
+          ),
         ),
     ];
   }
@@ -285,7 +288,10 @@ class DriftBookRepository implements BookRepository {
     final defaults = await DriftBookCoverRepository.loadDefaults(_db);
     return _sourceIntegrity.check(
       bookFromRow(row).copyWith(
-        coverChoice: covers[id] ?? defaults[BookFormat.fromCode(row.format)],
+        coverChoice: BookCoverChoice.resolve(
+          covers[id],
+          defaults[BookFormat.fromCode(row.format)],
+        ),
       ),
     );
   }

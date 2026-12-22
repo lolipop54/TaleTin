@@ -37,8 +37,21 @@ class ReadingChoiceSelect<T extends Object> extends StatelessWidget {
       border: FVariants.all(field.border.resolve({})),
     );
     final scaler = MediaQuery.textScalerOf(context);
-    // 按最长的三个中文字预留宽度，系统放大字号时按钮随之变宽。
-    final width = 42 + 3 * scaler.scale(12);
+    // 保留短选项的原宽度。当前值和菜单按同一组最长文字留位，切换后不会跳宽。
+    var textWidth = 3 * scaler.scale(12);
+    final measure = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: scaler,
+      maxLines: 1,
+    );
+    for (final option in options) {
+      measure.text = TextSpan(text: label(option), style: labelStyle);
+      measure.layout();
+      if (measure.width > textWidth) textWidth = measure.width;
+    }
+    measure.dispose();
+    // 42dp 包含左右内边距、箭头和编辑框的光标余量。
+    final width = 42 + textWidth.ceilToDouble();
     // 面板的 MediaQuery 只有面板大小；菜单画在根浮层，避让边缘时也要用整窗尺寸。
     return MediaQuery.fromView(
       view: View.of(context),

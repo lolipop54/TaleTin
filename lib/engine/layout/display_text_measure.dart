@@ -11,21 +11,7 @@ extension _DisplayTextMeasurement on BlockMeasurer {
   }) {
     final index = displayTree!.blockIndexById[block.id]!;
     final end = sourceOffset + block.runLength;
-    final cuts = <int>{
-      sourceOffset,
-      end,
-      for (final node
-          in displayTree!.inlineEmpty[index] ?? const <DisplayNode>[])
-        if (node.element.anchorOffset > sourceOffset &&
-            node.element.anchorOffset < end)
-          node.element.anchorOffset,
-      for (final node in displayTree!.flows[index] ?? const <DisplayNode>[])
-        for (final r in node.element.ranges)
-          if (r.block == index) ...[
-            r.start.clamp(sourceOffset, end),
-            r.end.clamp(sourceOffset, end),
-          ],
-    }.toList()..sort();
+    final cuts = displayTree!.textCuts(index, sourceOffset, end);
     final parts = <MeasuredBlock>[];
     for (var i = 0; i + 1 < cuts.length; i++) {
       final from = cuts[i] - sourceOffset, to = cuts[i + 1] - sourceOffset;
@@ -91,7 +77,7 @@ extension _DisplayTextMeasurement on BlockMeasurer {
                   start: line.start,
                   end: line.end,
                   left: 0,
-                  width: line.punctuationTargetWidth ?? line.width,
+                  width: line.wrapTargetWidth ?? line.width,
                   letterSpacing: part.justifySpacingFor(
                     i,
                     maxWidth: part.layoutWidth!,
@@ -99,7 +85,7 @@ extension _DisplayTextMeasurement on BlockMeasurer {
                     textScaler: options.textScaler,
                   ),
                   addLetterSpacing:
-                      !part.justify && line.punctuationTargetWidth != null,
+                      !part.justify && line.wrapTargetWidth != null,
                 ),
               ];
         final top = i == 0 ? part.bodyTop : 0.0;
@@ -109,7 +95,7 @@ extension _DisplayTextMeasurement on BlockMeasurer {
             start: cursor + line.start,
             end: cursor + line.end,
             height: line.height + top + bottom,
-            width: line.punctuationTargetWidth ?? line.width,
+            width: line.wrapTargetWidth ?? line.width,
             hardBreak: line.hardBreak || i == part.lines.length - 1,
             hyphenated: line.hyphenated,
             textTop: line.textTop + top,

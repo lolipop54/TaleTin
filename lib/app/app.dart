@@ -27,6 +27,9 @@ import '../ui/core/theme/app_theme.dart';
 import '../ui/core/theme/forui_theme.dart';
 import '../ui/core/widgets/gt_scroll_input_scope.dart';
 import 'router/app_router.dart';
+import 'private_curtain.dart';
+import '../domain/models/book_group.dart';
+import '../ui/features/bookshelf/view_models/bookshelf_view_model.dart';
 import 'router/reader_navigation.dart';
 import '../platform/channels/external_book_open.dart';
 import '../ui/features/import/view_models/import_view_model.dart';
@@ -92,13 +95,33 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
         (_) => _externalBookChanged(),
       );
     }
-    if (widget.listening != null && defaultTargetPlatform == TargetPlatform.android) {
+    if (widget.listening != null &&
+        defaultTargetPlatform == TargetPlatform.android) {
       _notificationClicks = AudioService.notificationClicked.listen((clicked) {
         final state = widget.listening!.snapshot;
         if (!clicked || !state.hasSession || state.bookId.isEmpty) return;
         // 路由只传 bookId；阅读页准备时再取最新位置，避免把通知旧快照带回来。
-        _openReaderFromNotification(AppRoutes.reader(state.bookId));
+        unawaited(_openNotificationBook(state.bookId));
       });
+    }
+  }
+
+  Future<bool> _canOpen(String id) async {
+    final book = await ref.read(bookRepositoryProvider).findById(id);
+    if (!mounted) return false;
+    final shelf = ref.read(bookshelfProvider);
+    return book != null &&
+        !shelf.locked &&
+        (book.groupId != privateGroupId || shelf.privateOpen);
+  }
+
+  Future<void> _openNotificationBook(String id) async {
+    try {
+      if (await _canOpen(id) && mounted) {
+        _openReaderFromNotification(AppRoutes.reader(id));
+      }
+    } catch (error, stack) {
+      AppErrors.report(error, stack, operation: '打开听书通知失败');
     }
   }
 
@@ -184,11 +207,12 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
             id = await imports.importExternal(request.document);
           }
           if (!mounted) return;
+          if (id != null && !await _canOpen(id)) id = null;
           if (id != null) await _leaveExternalReader(id);
           if (!mounted) return;
           final current = await _externalBooks.complete(request.id);
           if (!mounted) return;
-          if (current && id != null) {
+          if (current && id != null && !ref.read(bookshelfProvider).locked) {
             // 保留书架作为返回页；换书只替换当前阅读页，不叠放两个阅读器。
             openReaderPage(_router, AppRoutes.reader(id));
           }
@@ -269,8 +293,11 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
       },
       themeAnimationDuration: const Duration(milliseconds: 220),
       // 应用不再用自己的开关覆盖系统的动画设置。
-      builder: (context, child) =>
-          GtForuiTheme(child: GtScrollInputScope(child: child!)),
+      builder: (context, child) => GtForuiTheme(
+        child: GtScrollInputScope(
+          child: PrivateCurtain(router: _router, child: child!),
+        ),
+      ),
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,

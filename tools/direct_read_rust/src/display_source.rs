@@ -88,6 +88,8 @@ pub struct DisplaySource {
     pub compact_lists: Vec<usize>,
     /// 代码源码换行的最终正文边界；不向旧正文插入字符。
     pub code_lines: Vec<[usize; 3]>,
+    pub code_spaces: Vec<[usize; 3]>,
+    pub code_blanks: Vec<[usize; 3]>,
     pub spaces: Vec<[usize; 3]>,
     pub wide_spaces: Vec<[usize; 3]>,
     pub non_breaking_spaces: Vec<[usize; 3]>,
@@ -121,6 +123,8 @@ impl DisplaySource {
             block_elements: vec![],
             compact_lists: vec![],
             code_lines: vec![],
+            code_spaces: vec![],
+            code_blanks: vec![],
             spaces: vec![],
             wide_spaces: vec![],
             non_breaking_spaces: vec![],
@@ -305,9 +309,11 @@ impl DisplaySource {
                 e.last_block = e.last_block.map(|b| b.saturating_sub(count));
             }
         }
-        self.code_lines.retain(|r| r[0] >= count);
-        for r in &mut self.code_lines {
-            r[0] -= count;
+        for entries in [&mut self.code_lines, &mut self.code_spaces, &mut self.code_blanks] {
+            entries.retain(|r| r[0] >= count);
+            for r in entries {
+                r[0] -= count;
+            }
         }
         self.spaces.retain(|r| r[0] >= count);
         for r in &mut self.spaces {
@@ -330,7 +336,7 @@ impl DisplaySource {
         json!({
             "v": 1,
             "linkSemantics": true,
-            "htmlPresentation": 7,
+            "htmlPresentation": 12,
             "nonBreakingSpaces": self.non_breaking_spaces,
             "tableGridRevision": 3,
             "emptyGrids": self.empty_table_grids,
@@ -355,6 +361,8 @@ impl DisplaySource {
             "blocks": self.blocks,
             "blockElements": self.block_elements,
             "codeLines": self.code_lines,
+            "codeSpaces": self.code_spaces,
+            "codeBlanks": self.code_blanks,
             "spaces": self.spaces,
             "wideSpaces": self.wide_spaces,
         })

@@ -17,6 +17,7 @@ class GtButton extends StatelessWidget {
     this.variant = FButtonVariant.ghost,
   }) : iconOnly = false,
        raw = false,
+       immediatePressFeedback = false,
        selected = false,
        borderRadius = null,
        customBorder = null,
@@ -86,6 +87,7 @@ class GtButton extends StatelessWidget {
   }) : child = icon,
        iconOnly = true,
        raw = false,
+       immediatePressFeedback = false,
        selected = false,
        borderRadius = null,
        customBorder = null,
@@ -103,6 +105,7 @@ class GtButton extends StatelessWidget {
     this.borderRadius,
     this.customBorder,
     this.onLongPress,
+    this.immediatePressFeedback = false,
   }) : style = null,
        iconOnly = false,
        raw = true,
@@ -157,6 +160,9 @@ class GtButton extends StatelessWidget {
   final BorderRadius? borderRadius;
   final ShapeBorder? customBorder;
   final VoidCallback? onLongPress;
+
+  /// 键盘等需要连续点按的控件可以取消按压颜色的等待时间。其余按钮沿用主题配置。
+  final bool immediatePressFeedback;
 
   @override
   Widget build(BuildContext context) {
@@ -313,9 +319,13 @@ class GtButton extends StatelessWidget {
       semanticsLabel: iconOnly ? tooltip : null,
       style: FButtonStyleDelta.delta(
         // 所有项目按钮共用这一入口；关闭缩放，保留底色、焦点与禁用反馈。
-        tappableStyle: const FTappableStyleDelta.delta(
-          motion: FTappableMotion.none,
-        ),
+        tappableStyle: immediatePressFeedback
+            ? const FTappableStyleDelta.delta(
+                motion: FTappableMotion.none,
+                pressedEnterDuration: Duration.zero,
+                pressedExitDuration: Duration.zero,
+              )
+            : const FTappableStyleDelta.delta(motion: FTappableMotion.none),
         decoration: decoration,
       ),
       child: content,

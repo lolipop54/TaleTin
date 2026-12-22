@@ -2,11 +2,87 @@ import 'dart:math' as math;
 
 import '../../domain/models/book_document.dart';
 import '../../domain/models/display_source_index.dart';
+import '../parsers/epub/publication_spread_chapters.dart';
+import '../styles/computed_style.dart' show SizeStyleSpec;
 import '../styles/style_box_value.dart';
 import '../styles/style_table.dart';
 import '../styles/style_value.dart';
 import 'measured_block.dart';
 import 'vertical_margins.dart';
+
+/// 同一容器的每个子项都只放一张图时，才按图集处理。正文里的相邻插图、
+/// 混排的图文、表格和整页漫画不因相邻而成组。只记原文位置，不缓存像素。
+Map<String, String> galleryLeaders(
+  DisplaySourceIndex source,
+  ChapterContent content,
+  Set<int> hidden,
+  StyleTable styles,
+) {
+  if (content.isFixedImagePage || content.blocks.length < 2) return const {};
+  final groups = <String, String>{};
+  for (final parent in source.elements) {
+    final first = parent.firstBlock;
+    if (first == null ||
+        parent.children.length < 2 ||
+        parent.lastBlock != first + parent.children.length - 1 ||
+        !const {'div', 'figure', 'section', 'ul', 'ol'}.contains(parent.tag) ||
+        content.blocks[first].kind != BlockKind.image) {
+      continue;
+    }
+    // 不跨越独立子图集，也不把附带文字、题注或装饰的容器当成纯图集。
+    if (!parent.children.indexed.every((entry) {
+      final child = source.element(entry.$2)!;
+      final i = first + entry.$1;
+      return child.firstBlock == i &&
+          child.lastBlock == i &&
+          content.blocks[i].kind == BlockKind.image;
+    })) {
+      continue;
+    }
+    ContentBlock? leader;
+    for (var i = first; i <= parent.lastBlock!; i++) {
+      final image = content.blocks[i];
+      final style = styles[image.styleId ?? 0];
+      if (hidden.contains(i) ||
+          image.resourcePath == null ||
+          (image.resourceWidth ?? 0) <= 0 ||
+          (image.resourceHeight ?? 0) <= 0 ||
+          style.size.bleed != null ||
+          style.size.objectFit == 'none' ||
+          source.chainOfBlock(i).any((e) {
+            final block = styles[e.styleId ?? 0].block;
+            return e.table != null ||
+                block.float != null && block.float != FloatSpec.none ||
+                block.position == PositionSpec.absolute ||
+                block.position == PositionSpec.fixed;
+          })) {
+        leader = null;
+        continue;
+      }
+      if (leader == null ||
+          leader.resourceWidth! * image.resourceHeight! !=
+              image.resourceWidth! * leader.resourceHeight! ||
+          !_sameImageSizing(styles[leader.styleId ?? 0].size, style.size)) {
+        leader = image;
+        continue;
+      }
+      groups[leader.id] = leader.id;
+      groups[image.id] = leader.id;
+    }
+  }
+  return groups;
+}
+
+bool _sameImageSizing(SizeStyleSpec a, SizeStyleSpec b) =>
+    identical(a, b) ||
+    a.width == b.width &&
+        a.height == b.height &&
+        a.minWidth == b.minWidth &&
+        a.maxWidth == b.maxWidth &&
+        a.minHeight == b.minHeight &&
+        a.maxHeight == b.maxHeight &&
+        a.boxSizing == b.boxSizing &&
+        a.objectFit == b.objectFit;
 
 /// 优先采用原书的 figure/figcaption；普通段落还需居中题注或重复图文结构。
 Map<String, ContentBlock> figureCaptions(
@@ -229,44 +305,69 @@ String? standaloneCover(ChapterContent chapter, Set<int> hidden) {
   return image?.id;
 }
 
-/// 原书声明决定首图的贴边方向；推断未声明的章首模板时才要求下一块是章题。
-({String id, int edges})? chapterOpeningArtwork(
+/// 每篇按原文块号独立记贴边方向。同一张图在正文再次出现时不能沿用题图的规则。
+Map<String, int> chapterOpeningArtwork(
   DisplaySourceIndex source,
   ChapterContent content,
   Set<int> hidden,
   StyleTable styles,
+  Map<String, Set<int>> pageBreaks,
+  Map<String, int> indexById,
 ) {
   final blocks = content.blocks;
-  var i = 0;
-  while (hidden.contains(i)) {
-    i++;
-  }
-  if (i >= blocks.length || blocks[i].kind != BlockKind.image) return null;
-  final image = blocks[i];
-  if ((image.resourceWidth ?? 0) <= (image.resourceHeight ?? 0) ||
-      (image.resourceHeight ?? 0) == 0) {
-    return null;
-  }
-  final chain = source.chainOfBlock(i);
-  int? explicit;
-  for (final e in chain) {
-    if (e.firstBlock == i && e.lastBlock == i) {
-      explicit = styles[e.styleId ?? 0].size.bleed ?? explicit;
+  int visible(int i) {
+    while (hidden.contains(i)) {
+      i++;
     }
+    return i;
   }
-  if (explicit == null) {
-    if (content.displaySourceJson?['repeatedOpening'] != true) return null;
-    var j = i + 1;
-    while (hidden.contains(j)) {
-      j++;
+
+  final first = visible(0);
+  final json = content.displaySourceJson;
+  final starts = publicationStartIndices(json);
+  final result = <String, int>{};
+  void check(int i, {bool requireHeading = false}) {
+    if (i >= blocks.length) return;
+    final image = blocks[i];
+    if (image.kind != BlockKind.image ||
+        (i != first && image.resourcePath == json?['coverImage'])) {
+      return;
     }
-    final size = styles[image.styleId ?? 0].size;
-    if (j >= blocks.length || blocks[j].kind != BlockKind.heading ||
-        size.width is! PercentLength || (size.width as PercentLength).value != 1 ||
-        size.height?.isAuto == false) {
-      return null;
+    final chain = source.chainOfBlock(i);
+    final edges = publicationImageBleed(image, chain, i, styles);
+    if (edges == 0) return;
+    // 书级重复模板只描述文件开头。后续篇目必须自己声明贴边。
+    if (edges == null) {
+      if (i != first || json?['repeatedOpening'] != true) return;
+      final size = styles[image.styleId ?? 0].size;
+      if (size.width is! PercentLength ||
+          (size.width as PercentLength).value != 1 ||
+          size.height?.isAuto == false) {
+        return;
+      }
     }
+    if (requireHeading || edges == null) {
+      final j = visible(i + 1);
+      if (j >= blocks.length || blocks[j].kind != BlockKind.heading) return;
+      // 已核实为从标题起页时，不能再把前一篇末尾的图片配给它。
+      if (requireHeading &&
+          (starts.contains(j) || pageBreaks[blocks[j].id]?.contains(0) == true)) {
+        return;
+      }
+    }
+    result[image.id] = edges ?? 7;
   }
-  final edges = (explicit ?? 7) & 7;
-  return edges == 0 ? null : (id: image.id, edges: edges);
+
+  check(first);
+  if (json?['coverPage'] == true) return result;
+  for (final i in starts) {
+    if (i > first) check(visible(i));
+  }
+  // 没有目录的书也可明确从题图起页。只在图后紧跟同页章题时认作篇首。
+  for (final entry in pageBreaks.entries) {
+    if (!entry.value.contains(0)) continue;
+    final i = indexById[entry.key]!;
+    if (i > first && !starts.contains(i)) check(i, requireHeading: true);
+  }
+  return result;
 }

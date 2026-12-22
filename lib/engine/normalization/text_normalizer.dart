@@ -43,9 +43,8 @@ String stripIndent(String line) {
 /// 段落文本：去缩进 + 折叠空白。
 String normalizeParagraph(String line) => normalizeInline(stripIndent(line));
 
-/// 是否是空行（只有空白字符）。
-bool isBlankLine(String line) =>
-    line.trim().isEmpty || line.replaceAll(kIndentUnit, '').trim().isEmpty;
+/// trim 已包含全角空格 U+3000，不用再对每个正文段落替换一遍。
+bool isBlankLine(String line) => line.trim().isEmpty;
 
 bool _isSpace(int rune) =>
     rune == 0x20 ||

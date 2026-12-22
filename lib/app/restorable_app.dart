@@ -24,8 +24,9 @@ import 'runtime_scope.dart';
 
 /// 旧页面卸载期间保留其截图，等新容器和书架数据就绪才撤掉遮盖。
 class RestorableApp extends StatefulWidget {
-  const RestorableApp({super.key, required this.initial});
+  const RestorableApp({super.key, required this.initial, required this.onHomeBuilt});
   final BootstrapResult initial;
+  final VoidCallback onHomeBuilt;
   @override
   State<RestorableApp> createState() => _RestorableAppState();
 }
@@ -37,7 +38,7 @@ class _RestorableAppState extends State<RestorableApp> {
   ProviderContainer? _candidate;
   final _warmSubscriptions = <void Function()>[];
   ui.Image? _picture;
-  bool _busy = false, _visible = true;
+  bool _busy = false, _visible = false;
   String? _message, _fatal;
   AppThemeMode _overlayTheme = AppThemeMode.system;
   String? _overlayFontFamily;
@@ -53,9 +54,26 @@ class _RestorableAppState extends State<RestorableApp> {
     return container;
   }
 
+  // 路由和首页第一次构建就使用最终字体。先挂默认字体再切换会让整页文字
+  // 在书架入场时继续重排。重新恢复书库走下方已有的 _prepare，不重复等待。
+  Future<void> _prepareHome() async {
+    final container = _container!;
+    container.read(libraryBooksProvider.future).ignore();
+    try {
+      await container.read(appFontFamilyProvider.future);
+    } catch (_) {
+      // 字体异常时沿用应用主题的系统回退，不能一直停在启动画面。
+    }
+    if (!mounted) return;
+    setState(() => _visible = true);
+    // StartupGate 在这一帧结束才释放，MainShell 在构建时接手首帧。
+    widget.onHomeBuilt();
+  }
+
   @override
   void initState() {
     super.initState();
+    unawaited(_prepareHome());
     _lifecycle = AppLifecycleListener(
       onInactive: () {
         if (!_busy) unawaited(_runtime.listeningHandler.flushPosition());

@@ -9,6 +9,7 @@ pub(super) static INHERITED: std::sync::LazyLock<Vec<&'static str>> =
             .iter()
             .filter(|p| p.inherited)
             .map(|p| p.name)
+            .chain(["writing-mode", "text-orientation", "text-combine-upright", "ruby-position"])
             .collect()
     });
 
@@ -96,6 +97,9 @@ pub(super) fn copy_property(out: &mut Computed, parent: Option<&Computed>, name:
         match name { $($key => {out.$field=src.$field.clone(); return;}),* _=>{} }
     }; }
     copy! {
+        "writing-mode"=>writing_mode,"text-orientation"=>text_orientation,"text-combine-upright"=>text_combine,
+        "ruby-position"=>ruby_position,"column-count"=>column_count,"column-gap"=>column_gap,
+        "column-fill"=>column_fill,"column-rule-style"=>column_rule,
         "color"=>color,"font-size"=>font_size,"font-weight"=>font_weight,
         "font-style"=>font_style,"font-family"=>font_family,"line-height"=>line_height,
         "text-align"=>text_align,"text-align-last"=>text_align_last,"text-indent"=>text_indent,

@@ -23,7 +23,7 @@ import 'book_paper.dart';
 import '../view_models/reader_settings_view_model.dart';
 import '../view_models/visible_spread.dart';
 import 'reader_drag_detector.dart';
-export 'bookmark_ribbon.dart' show bookmarkRibbonColor;
+export 'bookmark_ribbon.dart' show bookmarkColor, bookmarkRibbonColor;
 
 /// 原书由真实 DOM 分页结果提供当前页的书签，不用文字比例猜页码。
 final originalPageBookmarksProvider = NotifierProvider.autoDispose
@@ -63,6 +63,7 @@ final currentBookmarkProvider = Provider.autoDispose.family<Bookmark?, String>((
       session.layout?.options.settings.spreadEnabled == true && !session.scrolling
       ? ref.watch(visibleSpreadProvider(id))
       : const <SpreadPageRef>[];
+  final imageSide = session.pictureSide;
   for (final mark in marks) {
     if (mark.locator.needsRelocation) continue;
     if (!session.isOriginal && spreadContains(spread, mark.locator)) {
@@ -80,6 +81,19 @@ final currentBookmarkProvider = Provider.autoDispose.family<Bookmark?, String>((
         !session.scrolling &&
         mark.locator.chapterId == anchor.chapterId) {
       return mark;
+    }
+    // 两半共用一个章节和一个排版页，不能让下面的页号兜底匹配到另一侧。
+    if (session.book.format.isImageArchive &&
+        (imageSide != null || session.scrolling)) {
+      if (mark.locator.chapterId != anchor.chapterId) continue;
+      // 临时关拆分时，续读锚点可能记着原侧。整图只按图内高度匹配。
+      if (imageSide != null &&
+          (mark.locator.imageSide ?? session.pictures!.first) != imageSide) {
+        continue;
+      }
+      final dy = (mark.locator.imageY ?? 0) - (anchor.imageY ?? 0);
+      if (!session.scrolling || dy.abs() < .00001) return mark;
+      continue;
     }
     if (mark.isAt(anchor)) return mark;
     // 简化分页重排后页首会改变，书签所在页仍应显示条带并允许取消。
@@ -134,7 +148,9 @@ Future<void> toggleReaderBookmark(WidgetRef ref, String id) async {
               ?.visiblePageAnchor
               ?.call()
         : null;
-    final locator = exact ?? anchor;
+    final locator = session.book.format.isImageArchive && session.pictureSide == null
+        ? anchor.copyWith(clearImageSide: true)
+        : exact ?? anchor;
     traceBookmark('save-request', {
       'locator': bookmarkTraceLocator(locator),
       'sessionAnchor': bookmarkTraceLocator(anchor),
@@ -303,6 +319,11 @@ class _BookmarkLayerState extends ConsumerState<ReaderBookmarkLayer>
   Widget build(BuildContext context) {
     ref.watch(pdfViewportProvider(widget.bookId));
     final marked = ref.watch(currentBookmarkProvider(widget.bookId)) != null;
+    final dark = ref.watch(
+      readerSettingsProvider(widget.bookId).select(
+        (settings) => settings.value?.theme.isNight ?? false,
+      ),
+    );
     final session = ref.watch(readerSessionProvider(widget.bookId)).value;
     final scrolling = session?.scrolling == true;
     final anchor = session?.currentAnchor;
@@ -443,7 +464,7 @@ class _BookmarkLayerState extends ConsumerState<ReaderBookmarkLayer>
                                   bookmarkRibbonSize.width,
                                   bookmarkRibbonSize.height,
                                 ),
-                                painter: const BookmarkRibbonPainter(),
+                                painter: BookmarkRibbonPainter(dark: dark),
                               ),
                             ),
                           ),
@@ -472,6 +493,7 @@ class _BookmarkLayerState extends ConsumerState<ReaderBookmarkLayer>
                         bookmarkRibbonSize.height + offset * .1875,
                       ),
                       painter: BookmarkRibbonPainter(
+                        dark: dark,
                         outline: _removing && (_dragging || _committed),
                       ),
                     ),

@@ -67,7 +67,7 @@ extension ReaderImageNavigation on ReaderSessionNotifier {
         _tocLanding = null;
       }
     } else if (session.layout case final layout?
-        when layout.options.settings.spreadEnabled) {
+        when layout.options.settings.spreadEnabled || session.book.format.isImageArchive) {
       await _goToImageSpread(locator, onStep);
     } else {
       onStep?.call('returnToSinglePage');

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:collection';
+
 import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -5,8 +8,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../app/di/app_providers.dart';
 import '../../../../domain/models/locator.dart';
+import '../../../../domain/models/picture_reading.dart';
+import '../../../../domain/repositories/chapter_content_repository.dart';
 import '../../../../domain/services/reader_image_sequence.dart';
 import '../../../../engine/layout/chapter_layout.dart' show LayoutCancelled;
+import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_button.dart';
 import '../view_models/reader_session_view_model.dart';
 import '../../../../app/di/source_book_providers.dart';
@@ -15,6 +21,10 @@ import '../../../../domain/models/book_document.dart';
 import 'reader_gallery_frame.dart';
 import 'reader_gallery_pager.dart';
 import 'reader_image_viewer.dart';
+import 'picture_raster.dart';
+import 'reader_display_transition.dart';
+
+part 'picture_gallery.dart';
 
 /// 单页、双页和滚动共用本地插图预览。需要回到另一张图的位置时，
 /// 由相册关闭流程完成阅读位置的交接。
@@ -50,6 +60,7 @@ Future<bool> tryReaderImageGallery(
   String resourcePath, {
   String? chapterId,
   String? blockId,
+  PictureReading? pictures,
   bool Function(Locator)? isImageVisible,
   Future<ReaderGalleryFrame> Function(String, BuildContext) loadFrame =
       ReaderGalleryFrame.load,
@@ -57,6 +68,9 @@ Future<bool> tryReaderImageGallery(
   final session = ref.read(readerSessionProvider(bookId)).requireValue;
   final contents = ref.read(chapterContentRepositoryProvider);
   final notifier = ref.read(readerSessionProvider(bookId).notifier);
+  final archive = pictures == null
+      ? null
+      : _PictureGalleryPages(session, pictures, contents);
   final imageChapters = <String, Chapter>{};
   Future<ReaderImageSequence?> sequence({
     bool currentOnly = false,
@@ -86,6 +100,7 @@ Future<bool> tryReaderImageGallery(
     String path,
     BuildContext context,
   ) async {
+    if (archive != null) return archive.load(path, context);
     // 查序不提取整本图片。展示目标前读它所在的一章，再解码完整资源。
     if (imageChapters[path] case final chapter?) {
       await contents.chapter(bookId, chapter);
@@ -94,12 +109,17 @@ Future<bool> tryReaderImageGallery(
     return loadFrame(path, context);
   }
 
-  final initial = await sequence(currentOnly: true);
+  final initial = archive == null
+      ? await sequence(currentOnly: true)
+      : ReaderImageSequence(archive, archive.reading.index.byId[chapterId]!);
   if (initial == null) return false;
   if (!context.mounted) return true;
   ReaderGalleryFrame first;
   try {
-    first = await preparedFrame(initial.images.single.path, context);
+    first = await preparedFrame(
+      initial.images[initial.initialIndex].path,
+      context,
+    );
   } catch (appError, appStack) {
     AppErrors.report(appError, appStack, operation: '打开图片失败', notify: false);
     if (context.mounted) {
@@ -118,8 +138,12 @@ Future<bool> tryReaderImageGallery(
     barrierColor: Colors.black,
     builder: (_) => ReaderImageGallery(
       sequence: initial,
+      // 漫画的翻页方向按书设置，文字书继续跟随当前排版。
+      reverseReading: pictures?.rtl ?? session.layout?.rightToLeft ?? false,
       first: first,
-      loadSequence: (isActive) => sequence(isActive: isActive),
+      loadSequence: archive == null
+          ? (isActive) => sequence(isActive: isActive)
+          : null,
       loadFrame: preparedFrame,
       onClose: (locator) async {
         var step = 'checkSource';
@@ -206,11 +230,13 @@ class ReaderImageGallery extends StatefulWidget {
   const ReaderImageGallery({
     super.key,
     required this.sequence,
+    this.reverseReading = false,
     required this.first,
     required this.onClose,
     this.loadSequence,
     this.loadFrame = ReaderGalleryFrame.load,
   });
+  final bool reverseReading;
   final ReaderImageSequence sequence;
   final ReaderGalleryFrame first;
   final Future<void> Function(Locator locator) onClose;
@@ -292,6 +318,7 @@ class _ReaderImageGalleryState extends State<ReaderImageGallery> {
                 AbsorbPointer(
                   absorbing: _closing,
                   child: ReaderGalleryPager(
+                    reverseReading: widget.reverseReading,
                     first: widget.first,
                     initialIndex: _sequence.initialIndex,
                     count: _sequence.images.length,

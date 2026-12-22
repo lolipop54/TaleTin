@@ -1,3 +1,5 @@
+import 'dart:isolate';
+
 import 'package:direct_read_rust/direct_read_rust.dart';
 
 import '../../domain/models/book_document.dart';
@@ -13,40 +15,104 @@ import 'style_value.dart';
 import 'style_box_value.dart';
 import 'publication_typography.dart';
 
+typedef _Environment = ({double width, double height, int fontSize, bool dark});
+
 /// 在纸面尺寸、主题和字号已确定后计算作者样式。只更新显示引用，不重新规范化正文。
 abstract final class CssLayoutStyles {
-  static final _cache = Expando<Map<String, ChapterContent>>();
+  static final _cache = Expando<Map<_Environment, ChapterContent>>();
 
-  static ChapterContent resolve(ChapterContent content, LayoutOptions options) {
+  static _Environment _environment(LayoutOptions options) => (
+    width: options.contentWidth,
+    height: options.contentHeight,
+    fontSize: options.settings.fontSize,
+    dark: options.cssDark,
+  );
+
+  // 书内字体准备与滚动排版会先后读取同一份作者样式。先查缓存，
+  // 避免命中时仍把整章元素和文字范围重新解码一次。
+  static Future<ChapterContent> resolveForScroll(
+    ChapterContent content,
+    LayoutOptions options, {
+    NativeSectionStyles? sectionStyles,
+  }) async {
+    final json = content.displaySourceJson;
+    if (json == null) return content;
+    final key = _environment(options);
+    if (_cache[content]?[key] case final value?) return value;
+    final elements = json['elements'];
+    if (elements is! List ||
+        elements.isEmpty ||
+        (json['css'] is! Map &&
+            (json['computed'] != true || elements.length < 400))) {
+      return resolve(content, options, sectionStyles: sectionStyles);
+    }
+    // 条件样式要调用原生引擎并解码，耗时与文字长度并不成正比。
+    // 分段预读可带上一次计算的输入和结果字符串，不传字体、画布或阅读会话。
+    final result = await Isolate.run(
+      () => _compute(content, key, sectionStyles),
+    );
+    return _remember(content, key, result);
+  }
+
+  static ChapterContent resolve(
+    ChapterContent content,
+    LayoutOptions options, {
+    NativeSectionStyles? sectionStyles,
+  }) {
+    if (content.displaySourceJson == null) return content;
+    final key = _environment(options);
+    return _cache[content]?[key] ??
+        _remember(content, key, _compute(content, key, sectionStyles));
+  }
+
+  static ChapterContent _remember(
+    ChapterContent content,
+    _Environment key,
+    ChapterContent result,
+  ) {
+    if (identical(content, result)) return content;
+    final cached = _cache[content] ??= {};
+    if (cached[key] case final value?) return value;
+    // 一章仅保留最近两个显示环境，避免拖动窗口或字号时积累旧样式副本。
+    if (cached.length >= 2) cached.remove(cached.keys.first);
+    return cached[key] = result;
+  }
+
+  static ChapterContent _compute(
+    ChapterContent content,
+    _Environment env,
+    NativeSectionStyles? sectionStyles,
+  ) {
     final source = DisplaySourceIndex.fromJson(content.displaySourceJson);
     final program = content.displaySourceJson?['css'];
     if (source == null ||
         (program is! Map && content.displaySourceJson?['computed'] != true)) {
       return content;
     }
-    final key =
-        '${options.contentWidth}|${options.contentHeight}|${options.settings.fontSize}|${options.cssDark}';
-    final cached = _cache[content] ??= {};
-    if (cached[key] case final value?) return value;
     final oldTable = ChapterStyler.layoutTableOf(content);
     Map<String, dynamic>? computed;
     if (program is Map) {
-      final native = NativeHtml('<html><body></body></html>');
-      try {
-        computed = native.convert({
-          'styleProgram': program,
-          'cssEnvironment': {
-            'width': options.contentWidth,
-            'height': options.contentHeight,
-            'fontSize': options.settings.fontSize,
-            'dark': options.cssDark,
-          },
-        });
-        if (computed['cssError'] case final String error) {
-          throw FormatException(error);
+      final environment = <String, Object>{
+        'width': env.width,
+        'height': env.height,
+        'fontSize': env.fontSize,
+        'dark': env.dark,
+      };
+      if (sectionStyles != null) {
+        computed = sectionStyles.resolve(program, environment);
+      } else {
+        final native = NativeHtml('<html><body></body></html>');
+        try {
+          computed = native.convert({
+            'styleProgram': program,
+            'cssEnvironment': environment,
+          });
+        } finally {
+          native.close();
         }
-      } finally {
-        native.close();
+      }
+      if (computed['cssError'] case final String error) {
+        throw FormatException(error);
       }
     }
     // 无条件规则的样式已经解码，同一章内多个元素可复用同一条记录。
@@ -77,11 +143,19 @@ abstract final class CssLayoutStyles {
         : null;
     final headingDefaults = <(int, int), int>{};
     final elementIds = <int, int>{};
+    // 只在本段解码期间复用完全相同的记录。每段仍按自身正文计算基准字号和位置。
+    final shared = computed != null && sectionStyles?.sharedRecords == true
+        ? Map<Object?, ComputedStyle>.identity()
+        : null;
+    ComputedStyle decode(Object? record) =>
+        shared?.putIfAbsent(record, () => computedStyleFromJson(record)) ??
+        computedStyleFromJson(record);
+
     final elementStyles = {
       for (final element in source.elements)
         element.id: computed == null
             ? oldTable[element.styleId ?? 0]
-            : computedStyleFromJson(computed['${element.nodeId}']),
+            : decode(computed['${element.nodeId}']),
     };
     final fontBasis = PublicationTypography.fontBasis(
       content,
@@ -188,8 +262,7 @@ abstract final class CssLayoutStyles {
                 final text = Map<String, Object?>.from(json['t'] as Map? ?? {});
                 // 这是按本次读者字号生成的显示副本，不写回作者样式或正文。
                 text['fs'] = RelativeFontSize(
-                  inherited +
-                      headingSizeDelta(block.level) / options.settings.fontSize,
+                  inherited + headingSizeDelta(block.level) / env.fontSize,
                 ).toJson();
                 json['t'] = text;
                 return table.intern(computedStyleFromJson(json));
@@ -279,7 +352,7 @@ abstract final class CssLayoutStyles {
           {...element.toJson(), 's': elementIds[element.id]},
       ],
     };
-    final result = ChapterContent(
+    return ChapterContent(
       chapterId: content.chapterId,
       blocks: blocks,
       tables: [
@@ -300,7 +373,7 @@ abstract final class CssLayoutStyles {
                       table.intern(
                         computed == null
                             ? staticColumns[id] ?? ComputedStyle.empty
-                            : computedStyleFromJson(computed['$id']),
+                            : decode(computed['$id']),
                       ),
                   ],
           ),
@@ -310,9 +383,5 @@ abstract final class CssLayoutStyles {
       stylesJson: table.toJson(),
       displaySourceJson: display,
     );
-    // 一章仅保留最近两个显示环境，避免拖动窗口或字号时积累旧样式副本。
-    if (cached.length >= 2) cached.remove(cached.keys.first);
-    cached[key] = result;
-    return result;
   }
 }

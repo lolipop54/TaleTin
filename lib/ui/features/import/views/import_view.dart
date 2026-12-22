@@ -184,7 +184,10 @@ class _PickCardState extends ConsumerState<_PickCard> {
         children: [
           Text('选择本地文件', style: GtText.pageTitle(colors.textPrimary)),
           const SizedBox(height: GtSpacing.s2),
-          Text('支持 EPUB · TXT · MOBI · AZW3 · PDF / 可多选', style: GtText.body(colors.textMuted)),
+          Text(
+            '支持 EPUB · TXT · MOBI · AZW3 · PDF · CBZ · ZIP / 可多选',
+            style: GtText.body(colors.textMuted),
+          ),
           const SizedBox(height: GtSpacing.s6),
           SizedBox(
             width: double.infinity,
@@ -213,17 +216,24 @@ class _PickCardState extends ConsumerState<_PickCard> {
     setState(() => _busy = true);
     try {
       final documents = await Navigator.of(context).push<List<PickedDocument>>(
-        MaterialPageRoute(builder: (_) => ProviderScope(
-          overrides: [localFilesProvider.overrideWith(LocalFilesViewModel.new)],
-          child: const LocalFilesView(selectionOnly: true),
-        )),
+        MaterialPageRoute(
+          builder: (_) => ProviderScope(
+            overrides: [
+              localFilesProvider.overrideWith(LocalFilesViewModel.new),
+            ],
+            child: const LocalFilesView(selectionOnly: true),
+          ),
+        ),
       );
       if (documents == null || documents.isEmpty || !mounted) return;
       final needConfirm = await vm.pick(documents: documents);
       if (!mounted) return;
       final uris = documents.map((document) => document.uri).toSet();
-      final selected = ref.read(importProvider).items
-          .where((item) => uris.contains(item.key)).toList();
+      final selected = ref
+          .read(importProvider)
+          .items
+          .where((item) => uris.contains(item.key))
+          .toList();
       if (needConfirm.isEmpty) {
         // 无需确认编码：直接开始导入
         vm.start(selected, const {});

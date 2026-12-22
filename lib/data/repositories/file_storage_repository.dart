@@ -14,6 +14,7 @@ class FileStorageRepository implements StorageRepository {
     required this.originals,
     required this.protectedBooks,
     required this.clearPictureCache,
+    this.clearUpdateCache,
     this.readInstalledStorage,
     this.windowsExecutablePath,
     this.clearChapterCache,
@@ -27,20 +28,24 @@ class FileStorageRepository implements StorageRepository {
   final Future<void> Function()? clearChapterCache;
   final Future<void> Function()? clearLayoutCache;
   final Future<void> Function() clearPictureCache;
+  final Future<void> Function()? clearUpdateCache;
   @override
   Future<StorageUsage> load() async {
     final support = supportRoot, cache = cacheRoot;
     final executable = windowsExecutablePath;
     final protected = {...protectedBooks(), ...originals.activeBookIds};
     final installed = await readInstalledStorage?.call();
-    return Isolate.run(
-      () => _scan(support, cache, protected, installed, executable),
-    );
+    return Isolate.run(() {
+      Future<StorageUsage> read() =>
+          _scan(support, cache, protected, installed, executable);
+      return Platform.isWindows ? readWindowsStorageUsage(read) : read();
+    });
   }
 
   @override
   Future<void> clearCache() async {
     await clearPictureCache();
+    await clearUpdateCache?.call();
     await clearChapterCache?.call();
     await clearLayoutCache?.call();
     await originals.preparations.clear();
@@ -107,6 +112,7 @@ Future<StorageUsage> _scan(
           ? '字体资源'
           : '缓存（含使用中）';
       if (parts.first == 'remote-pictures' ||
+          parts.first == 'updates' ||
           parts.first == 'search' ||
           parts.first == 'cleanup' ||
           parts.first == 'chapters' ||

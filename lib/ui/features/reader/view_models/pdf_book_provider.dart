@@ -38,6 +38,18 @@ final pdfBookProvider = FutureProvider.autoDispose
       }, {'bookId': id}),
     );
 
+final pictureModeProvider = Provider.autoDispose.family<bool, String>(
+  (ref, id) => ref.watch(
+    readerSessionProvider(id)
+        .select((s) => s.value?.book.format.isImageArchive == true),
+  ),
+);
+
+final textToolsProvider = Provider.autoDispose.family<bool, String>(
+  (ref, id) =>
+      !ref.watch(pictureModeProvider(id)) && !ref.watch(pdfModeProvider(id)),
+);
+
 final pdfModeProvider = Provider.autoDispose.family<bool, String>(
   (ref, id) =>
       ref.watch(

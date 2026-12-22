@@ -1,5 +1,6 @@
 import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'package:taletin/platform/channels/system_toast.dart';
+import 'package:taletin/ui/core/theme/gt_tokens.dart';
 import 'package:taletin/ui/core/widgets/gt_switch.dart';
 import 'package:taletin/ui/core/widgets/gt_app_bar.dart';
 import 'package:taletin/ui/core/widgets/gt_button.dart';
@@ -82,6 +83,9 @@ class _StatisticsSettingsState extends ConsumerState<StatisticsSettingsView> {
                   ),
                   const SizedBox(height: 24),
                   GtButton.outlined(
+                    style: TextButton.styleFrom(
+                      foregroundColor: context.gtColors.danger,
+                    ),
                     onPressed: resetting ? null : _reset,
                     child: Text(resetting ? '正在重置…' : '重置阅读统计'),
                   ),
@@ -94,7 +98,8 @@ class _StatisticsSettingsState extends ConsumerState<StatisticsSettingsView> {
   Future<void> _reset() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => GtDialog(
+        kind: GtDialogKind.delete,
         title: const Text('确认重置阅读统计？'),
         content: const SingleChildScrollView(
           child: Text('将清除看书和听书时长、连续阅读天数及相关徽章。书籍、阅读位置、笔记、读完记录和设置会保留。重置后无法撤销。'),

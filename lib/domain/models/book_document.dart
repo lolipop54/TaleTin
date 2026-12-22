@@ -164,7 +164,7 @@ class TextRun {
   static TextRun fromJson(Map<String, Object?> json) {
     final text = json['text'] as String? ?? '';
     final link = json['lk'] as String?;
-    // 旧正文及分段缓存已经保存了正确链接，读取时补回丢失的脚注身份。
+    // 旧缓存只补回已知脚注。中文数字还需核对上标和回链，注释段首的返回链接不应弹窗。
     final fragment = link?.lastIndexOf('#') ?? -1;
     final footnote =
         json['fn'] == true ||
@@ -172,7 +172,7 @@ class TextRun {
             fragment < link!.length - 1 &&
             text.contains('〔') &&
             text.trimLeft().startsWith('〔') &&
-            noteMarkerKey(text) != null);
+            noteMarkerKey(text, allowChineseNumerals: false) != null);
     return TextRun(
       text,
       bold: json['bold'] == true,
@@ -711,10 +711,8 @@ class TocNode {
   ];
 }
 
-/// 一次解析的完整产物：章节元数据 + 目录 + 封面 + 兼容性提示。
-///
-/// 章节正文与图片资源由解析器写入提交前的暂存目录，`contentPath`、
-/// `coverPath` 都相对正文根目录（`content/<版本>/`）。
+/// 解析生成的章节、目录、封面和兼容性提示。正文和图片先写暂存目录，
+/// `contentPath`、`coverPath` 相对正文根目录（`content/<版本>/`）。
 class BookDocument {
   const BookDocument({
     required this.title,
@@ -730,12 +728,12 @@ class BookDocument {
     this.tocRevision = 0,
     this.usesIndentedTxtHeadings = false,
     this.usesCombinedTxtHeadings = false,
+    this.expandedPageBreakSplits = false,
     this.sourceIndex,
     this.locationMatches = const {},
   });
 
-  final String title;
-  final String author;
+  final String title, author;
   final int contentVersion;
   final List<Chapter> chapters;
 
@@ -744,8 +742,7 @@ class BookDocument {
 
   /// 封面相对路径，形如 `res/cover.jpg`
   final String? coverPath;
-  final int? coverWidth;
-  final int? coverHeight;
+  final int? coverWidth, coverHeight;
 
   /// 兼容性提示（原文不含格式前缀，界面按需展示）
   final List<String> warnings;
@@ -754,11 +751,11 @@ class BookDocument {
   final String encoding;
   final int tocRevision;
 
-  /// 本次切章采用了缩进标题，旧版生成的章节与正文位置需要重新核对。
-  final bool usesIndentedTxtHeadings;
+  /// 缩进标题或合写的篇、卷、章名参与切章时，旧书需核对章节与正文位置。
+  final bool usesIndentedTxtHeadings, usesCombinedTxtHeadings;
 
-  /// 篇、卷与章名合写的标题参与了本次切章。
-  final bool usesCombinedTxtHeadings;
+  /// 回退到展开文件的 Kindle 书没有直接读取索引，迁移时也要保留其分片方式。
+  final bool expandedPageBreakSplits;
   final SourceContentIndex? sourceIndex;
 
   /// 临时解析结果，单独保存核对缓存，不加入正文清单或改变正文版本。
@@ -777,6 +774,7 @@ class BookDocument {
     'contentVersion': contentVersion,
     if (sourceIndex != null) 'sourceIndex': sourceIndex!.toJson(),
     if (tocRevision > 0) 'tocRevision': tocRevision,
+    if (expandedPageBreakSplits) 'expandedPageBreakSplits': 1,
     'title': title,
     'author': author,
     if (coverPath != null) 'cover': coverPath,

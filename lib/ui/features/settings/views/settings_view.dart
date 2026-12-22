@@ -10,9 +10,8 @@ import '../../../../domain/repositories/app_theme_repository.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
-import '../../../core/widgets/decorations.dart';
+import '../../../core/widgets/brush_section_title.dart';
 import '../widgets/settings_heading.dart';
 import '../widgets/settings_page.dart';
 import '../widgets/windows_settings_layout.dart';
@@ -31,6 +30,7 @@ import '../view_models/reading_backgrounds.dart';
 import 'statistics_settings_view.dart';
 import 'storage_view.dart';
 import 'about_view.dart';
+import 'appreciation_view.dart';
 import 'backup_view.dart';
 import 'changelog_view.dart';
 import 'restore_view.dart';
@@ -78,7 +78,13 @@ class SettingsView extends ConsumerWidget {
             settingsHeading,
             for (final category in SettingsCategory.values) ...[
               const SizedBox(height: GtSpacing.s4),
-              _sectionHeader(context, category.label),
+              Padding(
+                padding: const EdgeInsets.only(bottom: GtSpacing.s1),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: BrushSectionTitle(category.label),
+                ),
+              ),
               ..._entries(context, ref, category, theme),
             ],
           ],
@@ -197,13 +203,17 @@ class SettingsView extends ConsumerWidget {
       ),
     ],
     SettingsCategory.about => [
-      SettingsRow(
+      const SettingsRow(
         label: '支持格式',
-        value: 'EPUB · TXT · MOBI · AZW3 · PDF',
-        wrapValue: WindowsSettingsPane.contains(context),
+        value: 'EPUB · TXT · MOBI · AZW3 · PDF · CBZ · ZIP',
+        scaleValueDown: true,
       ),
       SettingsRow(
-        label: '更新日志',
+        label: '赞赏作者',
+        onTap: () => openSettingsPage(context, AppreciationView.prepare(context)),
+      ),
+      SettingsRow(
+        label: '检查更新',
         onTap: () => openSettingsPage(
           context,
           const ChangelogView(),
@@ -220,16 +230,4 @@ class SettingsView extends ConsumerWidget {
       ),
     ],
   };
-
-  /// 分区头只保留名称和原有小折角。
-  Widget _sectionHeader(BuildContext context, String title) {
-    final colors = context.gtColors;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: GtSpacing.s1),
-      child: FoldCornerHeading(
-        title,
-        style: GtText.sectionTitle(colors.textPrimary).copyWith(fontSize: 19),
-      ),
-    );
-  }
 }

@@ -220,12 +220,16 @@ class _NoteEditorPanelState extends ConsumerState<NoteEditorPanel>
   Future<_EmptyNoteChoice?> _askEmptyNoteChoice() =>
       showDialog<_EmptyNoteChoice>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          content: const Text('想法清空了，这条要怎么办？'),
+        builder: (dialogContext) => GtDialog(
+          kind: GtDialogKind.warning,
+          title: const Text('想法已清空'),
+          content: const Text('还要保留这段文字的高亮吗？'),
           actions: [
             GtDialogAction(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              label: '继续编辑',
+              role: GtDialogActionRole.danger,
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(_EmptyNoteChoice.delete),
+              label: '删掉整条',
             ),
             GtDialogAction(
               role: GtDialogActionRole.primary,
@@ -233,12 +237,6 @@ class _NoteEditorPanelState extends ConsumerState<NoteEditorPanel>
                   Navigator.of(dialogContext)
                       .pop(_EmptyNoteChoice.keepHighlight),
               label: '只留高亮',
-            ),
-            GtDialogAction(
-              role: GtDialogActionRole.danger,
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(_EmptyNoteChoice.delete),
-              label: '删掉整条',
             ),
           ],
         ),
@@ -264,7 +262,9 @@ class _NoteEditorPanelState extends ConsumerState<NoteEditorPanel>
     }
     final discard = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => GtDialog(
+        kind: GtDialogKind.warning,
+        title: const Text('放弃修改？'),
         content: const Text('这条想法还没保存，要放弃吗？'),
         actions: [
           GtDialogAction(

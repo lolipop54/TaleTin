@@ -5,6 +5,19 @@ extension _ReaderVisualConfirmation on ReaderSessionNotifier {
   ReadingPosition? _visualPosition(ReaderSession session) {
     final anchor = session.currentAnchor;
     if (anchor == null) return null;
+    if (session.book.format.isImageArchive) {
+      var last = session.chapterIndex;
+      if (session.usesSimplifiedSpread) {
+        final reading = session.pictures;
+        if (reading != null && reading.partner(last) > last) {
+          last = reading.partner(last);
+        }
+      }
+      return ReadingPosition(
+        locator: anchor,
+        progress: session.readingProgressAt(last, session.chapterProgress),
+      );
+    }
     final contentBased =
         ReaderDeliveryExperiments.contentTarget &&
         (!session.isOriginal || session.originalContentProgress);
@@ -34,7 +47,16 @@ extension _ReaderVisualConfirmation on ReaderSessionNotifier {
     final prepare = _prefetchAfterPageShown;
     _prefetchAfterPageShown = null;
     prepare?.call();
-    final key = (layout.identity, page);
+    _checkNextChapter(latest);
+    if (_waitingForChapterEnd &&
+        _singlePublication(latest) &&
+        !layout.isComplete) {
+      unawaited(layout.task?.fillMeasuredTail(layout, page));
+    }
+    if (latest.book.format.usesOriginalWebView) {
+      layout.task?.prepareNextSection(layout, page);
+    }
+    final key = latest.visualPageKey;
     final anchor = latest.currentAnchor;
     if (_confirmedPage == key &&
         (latest.spreadTarget == null ||
@@ -44,8 +66,20 @@ extension _ReaderVisualConfirmation on ReaderSessionNotifier {
       return;
     }
     // 回翻到本章第一页时也要准备上一章末页。只在落页后启动，拖动取消不抢时间。
-    if (page == 0 && _confirmedPage?.$1 == layout.identity && prepare == null) {
-      _prefetchPrevious(latest.chapterIndex, layout.options);
+    final nearStart =
+        (page > 0 || _previousChapterLayout != null) &&
+        page <= 3 &&
+        (layout.sectionIndex ?? 0) == 0 &&
+        _singlePublication(latest);
+    if (nearStart ||
+        (page == 0 &&
+            _confirmedPage?.$1 == layout.identity &&
+            prepare == null)) {
+      _prefetchPrevious(
+        latest.chapterIndex,
+        layout.options,
+        nearStart: nearStart,
+      );
     }
     final trace = ReaderWorkTrace.start('reader.confirm_page');
     _confirmedPage = key;

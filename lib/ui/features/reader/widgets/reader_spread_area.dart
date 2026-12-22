@@ -1,11 +1,5 @@
 part of '../views/reader_view.dart';
 
-typedef _SpreadPair = ({
-  SpreadPageRef left,
-  SpreadPageRef? right,
-  VoidCallback releaseLayouts,
-});
-
 /// 简化排版双页：两页共享会话和提交入口，每个纸面保留自己的排版与文字坐标。
 class _ReaderSpreadArea extends ConsumerStatefulWidget {
   const _ReaderSpreadArea({
@@ -14,6 +8,8 @@ class _ReaderSpreadArea extends ConsumerStatefulWidget {
     required this.session,
     required this.settings,
   });
+  bool get continuous =>
+      settings.settings.pageTurnEffect == PageTurnEffect.scroll;
   final String bookId;
   final ReaderSession session;
   final ReaderSettingsState settings;
@@ -23,8 +19,12 @@ class _ReaderSpreadArea extends ConsumerStatefulWidget {
 
 class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   final _input = GlobalKey();
+  final _pictureInput = TouchFrameSampling();
+  final _pictureGallery = PictureGalleryOpener();
+  final _strip = _StripPosition();
   final _text = PageTextCache();
   _SpreadPair? _pair, _target;
+  ({_SpreadPair pair, List<PreparedPage> pages, bool forward})? _returnPicture;
   List<PreparedPage> _materials = [], _targetMaterials = [];
   Object? _request;
   Object? _landingRequest;
@@ -36,10 +36,11 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   Future<bool>? _targetJob;
   _SpreadPair? _aheadOrigin;
   bool _aheadForward = true;
-  Future<_SpreadPair?>? _ahead;
+  Future<_AheadSpread?>? _ahead;
   final _spreadImages = <Object, ui.Image>{};
   Timer? _idlePreparation;
   bool _moving = false;
+  bool _zoomed = false;
   bool _pullingBookmark = false;
   bool? _draggedSelectionEnd;
   Future<bool>? _startingSelection;
@@ -59,6 +60,14 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   @override
   void initState() {
     super.initState();
+    // 分页漫画点击无需等触点插值；滚动页和其他格式仍然沿用原采样窗口。
+    if (widget.settings.pictures != null &&
+        !widget.continuous &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      _pictureInput.acquire(enabled: false);
+    }
+    _text.continuous = widget.continuous;
+    _strip.addListener(_syncStripBars);
     if (widget.settings.settings.pageTurnEffect == PageTurnEffect.inkWash) {
       unawaited(InkWashReveal.warmUp());
     }
@@ -75,6 +84,8 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   @override
   void didUpdateWidget(_ReaderSpreadArea oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.continuous != oldWidget.continuous) _discardAhead();
+    _text.continuous = widget.continuous;
     if (oldWidget.settings.settings.pageTurnEffect !=
         widget.settings.settings.pageTurnEffect) {
       if (widget.settings.settings.pageTurnEffect == PageTurnEffect.inkWash) {
@@ -108,7 +119,9 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       );
 
   SpreadPageRef? _focusOf(_SpreadPair? pair) {
-    if (pair == null) return null;
+    if (pair == null || pair.shownSide != widget.session.pictureSide) {
+      return null;
+    }
     for (final page in [pair.left, ?pair.right]) {
       if (page.layout.samePageAs(
         widget.session.layout,
@@ -122,15 +135,19 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   }
 
   bool get isReady =>
+      identical(_pair?.pictures, widget.settings.pictures) &&
       _focusOf(_pair) != null &&
       _materials.isNotEmpty &&
       _pair!.left.layout.options.layoutSignature == _viewport;
   ReaderSessionNotifier get _reader =>
       ref.read(readerSessionProvider(widget.bookId).notifier);
   Future<void> turn(bool forward, {bool allowRapid = false}) =>
-      PageTurnArea.turn(_input, forward, allowRapid: allowRapid);
+      widget.continuous
+      ? _stripStep(forward)
+      : PageTurnArea.turn(_input, forward, allowRapid: allowRapid);
   @override
   void dispose() {
+    _pictureInput.release();
     ReaderTurnStateDiagnostics.detach(this);
     _generation++;
     _idlePreparation?.cancel();
@@ -139,8 +156,10 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
     }
     _spreadImages.clear();
     _presenter.detachVisualPresenter(_presentationOwner);
+    _strip.dispose();
     _text.dispose();
     _pair?.releaseLayouts();
+    _dropReturnPicture();
     _discardAhead();
     _clearTarget();
     for (final page in _materials) {
@@ -151,71 +170,22 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
 
   PaperBarCache? _barCache;
 
-  void _clearTarget() {
-    _targetGeneration++;
-    _targetJob = null;
-    _targetForward = null;
-    _target?.releaseLayouts();
-    _target = null;
-    for (final page in _targetMaterials) {
-      page.dispose();
-    }
-    _targetMaterials = [];
-  }
-
-  Future<bool> _loadTarget(bool forward, int token) async {
-    bool current() => mounted && token == _targetGeneration;
-    const superseded = LayoutCancelled(
-      LayoutCancellationReason.requestSuperseded,
-    );
-    final next = await _traceSpreadStep('spread.resolve-page', () async {
-      final ready = await _takeAhead(forward);
-      if (ready != null || !current()) return ready;
-      return _resolve(forward);
-    });
-    var adopted = false;
-    try {
-      // 被新页面替换的准备请求不能作为已到书首或书末的依据。
-      if (!current()) throw superseded;
-      if (next == null) return false;
-      final materials = await _traceSpreadStep(
-        'spread.prepare-pages',
-        () => _load(next),
-      );
-      if (!current()) {
-        for (final page in materials) {
-          page.dispose();
-        }
-        throw superseded;
-      }
-      _target = next;
-      _targetMaterials = materials;
-      adopted = true;
-      return true;
-    } finally {
-      if (!adopted) next?.releaseLayouts();
-    }
-  }
-
-  Object _pageRequest(SpreadPageRef focus, {Locator? anchor}) => (
-    focus.layout.page(focus.pageIndex),
-    focus.layout.options.layoutSignature,
-    anchor,
-    widget.settings.theme,
-    _barCache,
-    _size,
-  );
-
   // 读正文时界面可能仍在显示旧位置，保存进度时会话已指向新位置。
   // 两种重建都沿用准备好的双页。真正的跳转或版式变化仍会重新准备。
   Future<void> _commitPreparedPair(
     SpreadPageRef origin,
-    SpreadPageRef next,
-  ) async {
-    final request = _pageRequest(next);
+    SpreadPageRef next, {
+    ImageSide? imageSide,
+  }) async {
+    final request = _pageRequest(next, imageSide: imageSide);
     _landingRequest = request;
     try {
-      await _reader.commitSpreadPage(origin, next);
+      await _reader.commitSpreadPage(
+        origin,
+        next,
+        continuous: widget.continuous,
+        imageSide: imageSide,
+      );
     } catch (_) {
       // 进度可能已经发布；让正常的显示流程在保存失败后也能接手该页。
       if (mounted) setState(() {});
@@ -226,10 +196,16 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   }
 
   void _prepare(SpreadPageRef focus) {
-    final key = _pageRequest(focus, anchor: widget.session.spreadTarget);
+    final side = widget.session.pictureSide;
+    final key = _pageRequest(
+      focus,
+      anchor: widget.session.spreadTarget,
+      imageSide: side,
+    );
     if (_request == key || _landingRequest == key) return;
     _landingRequest = null;
     _request = key;
+    _dropReturnPicture();
     _discardAhead();
     _clearTarget();
     final generation = ++_generation;
@@ -237,9 +213,13 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       if (!mounted || generation != _generation) return;
       _SpreadPair? prepared;
       try {
-        if (_focusOf(_pair) != null && _materials.isNotEmpty &&
+        if (!widget.continuous &&
+            identical(_pair?.pictures, widget.settings.pictures) &&
+            _focusOf(_pair) != null &&
+            _materials.isNotEmpty &&
             _materials.first.page.theme == widget.settings.theme &&
-            (_barCache == null || _surface(_size, _materials).colors(_barCache!) != null) &&
+            (_barCache == null ||
+                _surface(_size, _materials).colors(_barCache!) != null) &&
             _pair!.left.layout.options.layoutSignature == _viewport) {
           _reader.confirmSimplifiedPage(focus.layout, focus.pageIndex);
           _publishVisible();
@@ -247,13 +227,17 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
           return;
         }
         final pair = await BookOpeningDiagnostics.measure(
-          widget.bookId, 'reader.layout_spread', () => _pairFrom(focus),
+          widget.bookId,
+          'reader.layout_spread',
+          () => _pairFrom(focus, imageSide: side),
           isFailure: (error) => error is! LayoutCancelled,
         );
         prepared = pair;
         if (!mounted || generation != _generation) return;
         final pages = await BookOpeningDiagnostics.measure(
-          widget.bookId, 'reader.prepare_spread_resources', () => _load(pair),
+          widget.bookId,
+          'reader.prepare_spread_resources',
+          () => _load(pair),
         );
         if (!mounted || generation != _generation) {
           for (final p in pages) {
@@ -265,7 +249,9 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         final oldPair = _pair;
         setState(() {
           _pair = pair;
+          _zoomed = false;
           _materials = pages;
+          if (widget.continuous) _restoreStrip(pair);
         });
         prepared = null;
         oldPair?.releaseLayouts();
@@ -293,54 +279,13 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
 
   void _publishVisible() {
     final pair = _pair;
-    if (pair != null) {
+    if (pair != null && !widget.continuous) {
       _reader.rememberShownSpread((left: pair.left, right: pair.right));
       ref.read(visibleSpreadProvider(widget.bookId).notifier).show([
         pair.left,
         ?pair.right,
       ]);
     }
-  }
-
-  Future<_SpreadPair?> _resolve(bool forward, {_SpreadPair? from}) async {
-    final pair = from ?? _pair;
-    if (pair == null) return null;
-    final edge = forward ? pair.right ?? pair.left : pair.left;
-    final adjacent = await _reader.adjacentSpreadPage(edge, forward);
-    return adjacent == null ? null : _pairFrom(adjacent);
-  }
-
-  ui.Image _image(
-    _SpreadPair pair,
-    List<PreparedPage> materials, {
-    required bool current,
-  }) {
-    final key = _spreadImageKey(pair, materials, current: current);
-    final cached = _spreadImages[key];
-    if (cached != null) return cached.clone();
-    final picture = _recordPair(pair, materials, current: current);
-    final ratio = MediaQuery.devicePixelRatioOf(context);
-    try {
-      return picture.toImageSync(
-        (_size.width * ratio).ceil(),
-        (_size.height * ratio).ceil(),
-      );
-    } finally {
-      picture.dispose();
-    }
-  }
-
-  ui.Picture _recordPair(
-    _SpreadPair pair,
-    List<PreparedPage> materials, {
-    required bool current,
-    double? pixelRatio,
-  }) {
-    final recorder = ui.PictureRecorder();
-    final ratio = pixelRatio ?? MediaQuery.devicePixelRatioOf(context);
-    final canvas = Canvas(recorder)..scale(ratio);
-    _paintPair(canvas, _size, pair, materials, current: current);
-    return recorder.endRecording();
   }
 
   void _presentPair(_SpreadPair next, List<PreparedPage> materials) {
@@ -352,14 +297,30 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
     setState(() {
       _pair = next;
       _materials = materials;
+      _zoomed = false;
       _moving = false;
-      _request = _pageRequest(next.left);
+      _request = _pageRequest(next.left, imageSide: next.shownSide);
     });
-    oldPair?.releaseLayouts();
+    _dropReturnPicture();
+    final keepOld =
+        oldPair != null &&
+        oldPair.pictures != null &&
+        identical(oldPair.pictures, next.pictures) &&
+        old.isNotEmpty &&
+        old.every((page) => page.archiveFrame != null);
+    if (keepOld) {
+      _returnPicture = (pair: oldPair, pages: old, forward: !_forward);
+    } else {
+      oldPair?.releaseLayouts();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      for (final page in old) {
-        page.dispose();
+      final watch = widget.continuous ? StripTimings.begin() : null;
+      if (!keepOld) {
+        for (final page in old) {
+          page.dispose();
+        }
       }
+      StripTimings.finish('release', watch);
       if (!mounted || _pair != next) return;
       _reader.confirmSimplifiedPage(next.left.layout, next.left.pageIndex);
       _publishVisible();
@@ -369,79 +330,6 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         'generation': _generation,
       });
     });
-  }
-
-  void _paintPair(
-    Canvas canvas,
-    Size size,
-    _SpreadPair pair,
-    List<PreparedPage> pages, {
-    required bool current,
-    bool paintRemote = true,
-  }) {
-    final half = Size(size.width / 2, size.height);
-    final edges = widget.settings.settings.bookEdges;
-    final surface = _surface(size, pages);
-    surface.paintBase(canvas);
-    pages[0].paint(
-      canvas,
-      half,
-      appearance: _canvas(pair.left, 0, current: current, spread: pair),
-      paintRemote: paintRemote,
-      paintBackground: false,
-    );
-    if (pair.right != null) {
-      canvas.save();
-      canvas.translate(half.width, 0);
-      pages[1].paint(
-        canvas,
-        half,
-        appearance: _canvas(
-          pair.right!,
-          1,
-          current: current,
-          spread: pair,
-        ),
-        paintRemote: paintRemote,
-        paintBackground: false,
-      );
-      canvas.restore();
-    } else {
-      canvas.save();
-      canvas.translate(half.width, 0);
-      pages.first.paintChapterPaper(
-        canvas,
-        spreadLeafBounds(half, 1, edges: edges),
-      );
-      final info = readerInformation(
-        context,
-        ref,
-        widget.session,
-        widget.settings.settings,
-        widget.settings.theme,
-        widget.session.chapterIndex,
-        widget.session.chapterProgress,
-        spreadSide: 1,
-        showReturnProgress: false,
-        bookmarked:
-            current &&
-            !_pullingBookmark &&
-            ref.read(currentBookmarkProvider(widget.bookId)) != null,
-      );
-      final color = pages.first.page.cssBackground == null
-          ? info.color
-          : pages.first.paperInformationColor(widget.settings.theme.secondary);
-      info.withColor(color).paint(canvas, half);
-      canvas.restore();
-    }
-    if (edges) {
-      pages.first.paintEdges(canvas, surface);
-    }
-    if (current) {
-      ref
-          .read(searchMenuAppearanceProvider(widget.bookId))
-          ?.paint(canvas, size);
-    }
   }
 
   @override
@@ -477,7 +365,10 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
           widget.session.chapterIndex,
           widget.session.chapterProgress,
         );
-        final half = Size(_size.width / 2, _size.height);
+        if (widget.continuous) return _buildStrip(info.top, info.bottom, state);
+        final single =
+            widget.settings.pictures != null && !settings.spreadEnabled;
+        final half = Size(single ? _size.width : _size.width / 2, _size.height);
         final leaf = spreadLeafBounds(half, 0, edges: settings.bookEdges);
         final margins = settings.pageMargins;
         final horizontal = margins.left + margins.right;
@@ -486,7 +377,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         final artworkInset =
             horizontal / 2 + spine - (half.width - leaf.width) / 2;
         final options = LayoutOptions(
-          spreadViewport: true,
+          spreadViewport: !single,
           cssDark: widget.settings.theme.isNight,
           paperBottomInset: info.bottom + margins.bottom,
           paperInset: Offset(artworkInset, info.top + margins.top),
@@ -501,7 +392,9 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
           spreadDocumentChapters:
               widget.session.book.format.usesOriginalWebView,
           contentSize: Size(
-            math.max(1, _size.width / 2 - horizontal - 2 * spine),
+            single
+                ? math.max(1, _size.width - horizontal - 2 * spine)
+                : spreadTextWidth(_size.width, margins, settings.bookEdges),
             math.max(1, _size.height - info.top - info.bottom - vertical),
           ),
         );
@@ -524,10 +417,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
             layout.pageCount > 0 &&
             layout.options.layoutSignature == _viewport &&
             ref.read(annotationsProvider(widget.bookId)).hasValue) {
-          _prepare((
-            layout: layout,
-            pageIndex: widget.session.pageIndex,
-          ));
+          _prepare((layout: layout, pageIndex: widget.session.pageIndex));
         }
         final pair = _pair;
         if (pair == null) return const SizedBox.expand();
@@ -539,18 +429,24 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         }
         final effect = settings.pageTurnEffect;
         Widget page = GestureDetector(
-          onLongPressStart: (event) {
-            _startingSelection = _select(event.localPosition);
-          },
-          onLongPressMoveUpdate: (event) {
-            if (event.offsetFromOrigin.distance > kSelectionDragSlop) {
-              _select(event.localPosition, extend: true);
-            }
-          },
+          onLongPressStart: pair.pictures != null
+              ? null
+              : (event) {
+                  _startingSelection = _select(event.localPosition);
+                },
+          onLongPressMoveUpdate: pair.pictures != null
+              ? null
+              : (event) {
+                  if (event.offsetFromOrigin.distance > kSelectionDragSlop) {
+                    _select(event.localPosition, extend: true);
+                  }
+                },
           child: PageTurnArea(
+            orderDragSamples: true,
             deferBookFontRefresh: true,
             key: _input,
-            spread: effect == PageTurnEffect.curl,
+            reverseReading: pair.rightFirst,
+            spread: !single && effect == PageTurnEffect.curl,
             effect: effect,
             animationDurationMs: ref.watch(pageTurnDurationProvider),
             leftTapNextPage: ref.watch(leftTapNextPageProvider),
@@ -558,16 +454,30 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
                 ref.read(readerProvider).allowsRapidPageTurns &&
                 !ReaderDisplayTransition.isCovering(context),
             slideImages: true,
-            inputAllowed: () => isReady,
-            inputRevision: (settings, _viewport),
-            currentPage: pageWithRemotePictures(CustomPaint(
-              painter: _SpreadPainter(
-                (c, s) => _paintPair(c, s, pair, pages, current: true, paintRemote: false),
+            pictureBook: pair.pictures != null,
+            inputAllowed: () => isReady && !_zoomed,
+            inputRevision: (settings, _viewport, pair.pictures),
+            currentPage: pageWithRemotePictures(
+              CustomPaint(
+                painter: _SpreadPainter(
+                  (c, s) => _paintPair(
+                    c,
+                    s,
+                    pair,
+                    pages,
+                    current: true,
+                    paintRemote: false,
+                  ),
+                ),
               ),
-            ), [for (final material in pages) material.page], materials: pages, spread: true),
+              [for (final material in pages) material.page],
+              materials: pages,
+              spread: true,
+            ),
             previousPage: null,
             nextPage: null,
             turnId: (
+              pair.shownSide,
               pair.left.layout.page(pair.left.pageIndex),
               pair.left.pageIndex,
             ),
@@ -591,9 +501,10 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
               }
               final before = _image(pair, _materials, current: true);
               final after = _image(target, _targetMaterials, current: false);
-              final backward = direction == PageTurnDirection.backward;
+              final backward =
+                  (direction == PageTurnDirection.backward) != pair.rightFirst;
               final paper = widget.settings.theme.background;
-              return effect == PageTurnEffect.curl
+              return !single && effect == PageTurnEffect.curl
                   ? FoldFrames.spread(
                       before,
                       after,
@@ -612,22 +523,25 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
                       paper: paper,
                       bookEdges:
                           settings.bookEdges && effect == PageTurnEffect.cover,
-                      spreadPaper: true,
+                      spreadPaper: !single,
                       keepCurrentEdges: true,
                       footerTarget: target.right ?? target.left,
                     );
             },
+            onRepeatTap: pair.pictures == null ? null : _prepareAhead,
             onSettling: (direction) {
               if (!mounted) return;
               // 没有选文菜单要收起时，燃烬只需推进自己的绘制层。
               // 点击、预读和自动翻页都会在回调里直接读取 _moving。
-              if (effect == PageTurnEffect.inkWash &&
+              if ((pair.pictures != null || effect == PageTurnEffect.inkWash) &&
                   ref.read(readerProvider).selection == null) {
                 _moving = true;
               } else {
                 setState(() => _moving = true);
               }
-              if (_preparesAdjacentSpread) _prepareAhead(direction);
+              if (_preparesAdjacentSpread && pair.pictures == null) {
+                _prepareAhead(direction);
+              }
             },
             onGestureFinished: () {
               if (!mounted) return;
@@ -662,7 +576,11 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
               if (!mounted || _target != next || _pair != pair) return false;
               await _traceSpreadStep(
                 'spread.commit-page',
-                () => _commitPreparedPair(origin, next.left),
+                () => _commitPreparedPair(
+                  origin,
+                  next.left,
+                  imageSide: next.shownSide,
+                ),
               );
               if (!mounted || _target != next) return false;
               final materials = _targetMaterials;
@@ -727,6 +645,34 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
           },
           child: page,
         );
+        if (pair.pictures != null) {
+          page = PictureZoom(
+            key: ValueKey((
+              pair.left.layout.chapterId,
+              pair.shownSide,
+              pair.pictures,
+              _size,
+            )),
+            cancelMotion: () => PageTurnArea.cancelGesture(_input),
+            detail: (scale) => _pictureDetail(pair, pages, scale),
+            onImageHold:
+                ref.watch(archiveImageViewingGestureProvider) ==
+                    ImageViewingGesture.longPress
+                ? (point) => _openPicture(point, hold: true)
+                : null,
+            onZoom: (zoomed) {
+              _zoomed = zoomed;
+              if (zoomed) {
+                unawaited(
+                  ref
+                      .read(automaticReadingProvider(widget.bookId).notifier)
+                      .discard(),
+                );
+              }
+            },
+            child: page,
+          );
+        }
         final numbered = pair.right ?? pair.left;
         return _ReaderCanvas(
           height: _size.height,
@@ -738,21 +684,31 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
             options: options,
             info: info,
             ready: isReady,
-            enabled: info.visible && ref.watch(showBookPagesProvider),
+            enabled:
+                pair.pictures == null &&
+                info.visible &&
+                ref.watch(showBookPagesProvider),
             child: AutomaticScanArea(
               bookId: widget.bookId,
               page: (
                 bookId: widget.bookId,
                 contentVersion: widget.session.book.contentVersion,
                 layout: (options.layoutSignature, widget.settings.theme),
-                page: (pair.left.layout.chapterId, pair.left.pageIndex),
+                page: pair.scanKey,
               ),
-              ready: () => isReady && !_moving,
-              bounds:
-                  Offset.zero &
-                  (pair.right == null
-                      ? Size(_size.width / 2, _size.height)
-                      : _size),
+              ready: () => isReady && !_moving && !_zoomed,
+              vertical: pair.rightFirst,
+              bounds: pair.pictures != null
+                  ? Offset.zero & _size
+                  : Offset(
+                          pair.rightFirst && pair.right == null
+                              ? _size.width / 2
+                              : 0,
+                          0,
+                        ) &
+                        (pair.right == null
+                            ? Size(_size.width / 2, _size.height)
+                            : _size),
               columns: pair.right == null ? 1 : 2,
               secondsPerColumn: !widget.settings.desktopColumns,
               paper: widget.settings.theme.background,
@@ -768,7 +724,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
 }
 
 class _SpreadPainter extends CustomPainter {
-  _SpreadPainter(this.draw);
+  _SpreadPainter(this.draw, {super.repaint});
   final void Function(Canvas, Size) draw;
   @override
   void paint(Canvas canvas, Size size) => draw(canvas, size);

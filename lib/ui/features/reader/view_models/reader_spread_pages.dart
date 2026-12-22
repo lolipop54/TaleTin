@@ -70,31 +70,70 @@ extension ReaderSpreadPages on ReaderSessionNotifier {
     return _readableNeighbor(snapshot, origin, options, forward);
   }
 
+  // 竖排横向滚动只记录右端可见的原文，不把横坐标写进旧的纵向滚动字段。
+  void reportVerticalPosition(SpreadPageRef current, Locator point) {
+    final session = _scanSession;
+    if (!current.layout.samePageAs(session.layout, current.pageIndex, session.pageIndex) ||
+        session.currentAnchor?.samePosition(point) == true) { return; }
+    _clearRestoredPosition();
+    _publishScan(session.copyWith(spreadTarget: point));
+    confirmSimplifiedPage(current.layout, current.pageIndex);
+  }
+
   Future<void> commitSpreadPage(
     SpreadPageRef origin,
-    SpreadPageRef target,
-  ) async {
+    SpreadPageRef target, {
+    bool continuous = false,
+    ImageSide? imageSide,
+  }) async {
     final session = _scanSession;
-    final chapter = session.chapters.firstWhere(
-      (c) => c.id == target.layout.chapterId,
-    );
+    // 同章的整章正文已经在会话中。分段排版仍以新页携带的那一段为准。
+    final reuse = continuous &&
+        session.book.format != BookFormat.pdf &&
+        session.content?.chapterId == target.layout.chapterId;
+    // 漫画一张图就是完整一章。翻页前已核对来源并读到图片，落页时
+    // 直接接手同一份内容，避免第二次读压缩包以及等待上一页的进度写入。
+    final picture = session.book.format.isImageArchive;
     final content =
-        target.layout.readsBySection || session.book.format == BookFormat.txt
+        picture || target.layout.readsBySection || session.book.format == BookFormat.txt
         ? target.layout.content
+        : reuse
+        ? session.content!
         : await _sessionRef
               .read(chapterContentRepositoryProvider)
-              .chapterForDisplay(bookId, chapter);
+              .chapterForDisplay(
+                bookId,
+                session.chapters.firstWhere((c) => c.id == target.layout.chapterId),
+              );
     await commitScanPage(
       current: origin.layout,
       currentPage: origin.pageIndex,
       next: target.layout,
       nextPage: target.pageIndex,
       content: content,
+      saveOnPresentation: continuous || picture,
+      imageSide: imageSide,
     );
   }
 }
 
 extension _ReadableNeighbor on _ReaderLayoutCoordinator {
+  /// 预取和动画准备的排版只能交给同一本书、同一目标章及同一版式。
+  ChapterLayout? _matchingChapterLayout(
+    ChapterLayout? layout,
+    ReaderSession session,
+    int index,
+    LayoutOptions options,
+  ) =>
+      layout != null &&
+          layout.task?.isDisposed != true &&
+          layout.bookId == session.book.id &&
+          layout.contentVersion == session.book.contentVersion &&
+          layout.chapterId == session.chapters[index].id &&
+          layout.options.layoutSignature == options.layoutSignature
+      ? layout
+      : null;
+
   // 长章从原书生成索引可能占用正文任务，留给真正的翻页或跳转请求。
   bool _canPrefetchChapter(ReaderSession session, int index) =>
       switch (session.book.format) {

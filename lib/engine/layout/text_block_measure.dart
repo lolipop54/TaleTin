@@ -1,8 +1,10 @@
 part of 'block_measure.dart';
 
-// ASCII、常用中文标点及中日韩文字不含双向控制符。其它文字交给原生引擎查询逻辑行首。
+// 从左到右的正文里，单独的「◎」和竖式括号不会改变文字方向。
+// 不必因为一个符号对整段每行都再查一次逻辑行首。组合标记、变体选择符和
+// 双向文字仍走完整查询，不能把它们的视觉左端当作原文开头。
 final _needsLogicalLineStart = RegExp(
-  r'[^\x00-\x7f\u2000-\u200a\u2010-\u2027\u3000-\u9fff\uff00-\uffef]',
+  r'[^\x00-\x7f\u2000-\u200a\u2010-\u2027\u25ce\u3000-\u9fff\ufe35-\ufe44\uff00-\uffef]',
 );
 
 extension _TextBlockMeasurement on BlockMeasurer {
@@ -12,6 +14,21 @@ extension _TextBlockMeasurement on BlockMeasurer {
     int? styleLevel,
     int sourceOffset = 0,
     bool flowPart = false,
+  }) => _textResult(
+    block,
+    withIndent: withIndent,
+    styleLevel: styleLevel,
+    sourceOffset: sourceOffset,
+    flowPart: flowPart,
+  ) as MeasuredBlock;
+
+  FutureOr<MeasuredBlock> _textResult(
+    ContentBlock block, {
+    required bool withIndent,
+    int? styleLevel,
+    int sourceOffset = 0,
+    bool flowPart = false,
+    ({bool Function() due, Future<void> Function() pause})? breaks,
   }) {
     final flowIndex = displayTree?.blockIndexById[block.id];
     final candidates = sourceOffset == 0 && !flowPart
@@ -41,49 +58,27 @@ extension _TextBlockMeasurement on BlockMeasurer {
     final rtl = style.computed.table.direction == 'rtl';
     final align = tableBody && block.kind == BlockKind.paragraph
         ? null
-        : style.align ??
-              (rtl &&
-                          (style.computed.block.textAlign == null ||
-                              style.computed.block.textAlign ==
-                                  TextAlignSpec.start) ||
-                      !rtl &&
-                          style.computed.block.textAlign == TextAlignSpec.end
-                  ? 'right'
-                  : null);
+        : rtl &&
+              (style.computed.block.textAlign == null ||
+                  style.computed.block.textAlign == TextAlignSpec.start ||
+                  style.computed.block.textAlign == TextAlignSpec.end)
+        ? resolveBookAlignment(style.computed.block.textAlign?.name, rtl)
+        : style.align;
     final sourceIndex = displayTree?.blockIndexById[block.id];
-    final startsWithBlock =
-        sourceOffset == 0 &&
-        sourceIndex != null &&
-        displayTree!.blockBoundaries(sourceIndex).contains(0);
-    final insideList =
-        sourceIndex != null &&
-        displayTree!.chains[sourceIndex].any((c) => c.role == 'listItem');
-    final sourceText = block.runs.map((r) => r.text).join();
-    final linksOnly =
-        DisplayLinkSemantics.onlyLinks(
-          displayTree?.source,
-          sourceIndex,
-          sourceOffset,
-          sourceText,
-        ) ||
-        block.runs
-            .where((r) => r.text.trim().isNotEmpty)
-            .every((r) => r.link != null);
     final cssIndent = displayTree?.authoritative == true
         ? style.computed.block.textIndent
         : null;
-    final canIndent =
-        (withIndent || (sourceOffset == 0 && cssIndent != null)) &&
-        !_startsDisplayFormula(block, sourceOffset) &&
-        !startsWithBlock &&
-        (!insideList || cssIndent != null) &&
-        displayTree?.legends.containsKey(sourceIndex) != true &&
-        !linksOnly &&
-        (!block.isQuoteContainer || cssIndent != null) &&
-        align != 'center' &&
-        align != 'right';
-    // 片段的粗体、颜色、下划线、上下标现在都在样式表里，先按 styleId 取出，
-    // 再拼缩进前缀；不取这一段，正文会全部按主题默认色和普通字重绘制。
+    final sourceText = block.runs.map((r) => r.text).join();
+    final canIndent = allowsIndent(
+      block,
+      sourceIndex,
+      sourceOffset,
+      withIndent,
+      cssIndent,
+      align,
+      sourceText,
+    );
+    // 先按原文范围取出片段样式，再加缩进前缀，避免字重、颜色和上下标错位。
     final semantics = DisplaySemantics(
       displayTree?.source,
       sourceIndex,
@@ -443,6 +438,23 @@ extension _TextBlockMeasurement on BlockMeasurer {
               )
               .map((offset) => offset - sourceOffset)
               .toSet();
+    // 作者用一字宽标题模拟直排。不同平台在字宽边界的舍入会把两个
+    // 汉字画进一行；沿用块内强制折行，不修改原文、样式或选文偏移。
+    final declared = style.computed.size.width;
+    final titleText = sourceText.trimRight();
+    if (blockOrder != null &&
+        block.kind == BlockKind.heading &&
+        declared is EmLength &&
+        declared.value >= .8 &&
+        declared.value < 1.5 &&
+        width < 1.6 * marginBase &&
+        text.length > 1 &&
+        nowrap.isEmpty &&
+        RegExp(r'^[\u3400-\u9fff]+$').hasMatch(titleText)) {
+      for (var i = 1; i < titleText.length; i++) {
+        displayBoundaries.add(i);
+      }
+    }
     final formulas = _formulasFor(
       block,
       sourceOffset,
@@ -506,7 +518,8 @@ extension _TextBlockMeasurement on BlockMeasurer {
         candidates.any((n) => n.display == DisplaySpec.inlineBlock) ||
         columns != null ||
         floated != null) {
-      final measured = _measureInlineText(
+      final steps = _measureInlineText(
+        due: breaks?.due,
         block: block,
         runs: runs,
         styles: styles,
@@ -546,13 +559,19 @@ extension _TextBlockMeasurement on BlockMeasurer {
         marginTop: margin(0),
         marginBottom: margin(2),
       );
-      return spacing.margins == null
+      MeasuredBlock finish(MeasuredBlock measured) => spacing.margins == null
           ? measured
           : measured.withBoxEdges(
               first: measured.boxFirst,
               last: measured.boxLast,
               flowMargins: spacing.margins,
             );
+      if (breaks == null) return finish(steps.last!);
+      final it = steps.iterator;
+      it.moveNext();
+      return it.current == null
+          ? _continueInline(it, breaks.pause, finish)
+          : finish(it.current!);
     }
 
     final display = authorTableCell
@@ -625,9 +644,10 @@ extension _TextBlockMeasurement on BlockMeasurer {
         !rtl &&
         !_needsLogicalLineStart.hasMatch(display.text);
     final lines = <MeasuredLine>[];
+    final fillWrapped = _fillAlignedParagraph(block.kind, align);
     final compensatePunctuation =
-        !justify && _canCompensatePunctuation(block.kind);
-    var hasPunctuationCompensation = false;
+        !justify && !fillWrapped && TextFlowRules.isProse(block.kind);
+    var hasWrapSpacing = false;
     var total = 0.0;
     for (var i = 0; i < metrics.length; i++) {
       final height = cssLineHeight ?? metrics[i].height;
@@ -649,23 +669,29 @@ extension _TextBlockMeasurement on BlockMeasurer {
           displayEnd > 0 &&
           display.text.codeUnitAt(displayEnd - 1) == 0x00ad &&
           display.insertions.contains(displayEnd - 1);
-      var punctuationTargetWidth =
-          compensatePunctuation && !metric.hardBreak && !hyphenated
-          ? _punctuationWrapWidth(
-              text: text,
-              runs: runs,
-              styles: styles,
-              from: start,
-              end: end,
-              limit: text.length,
-              prefixLength: prefix.length,
-              naturalWidth: metric.width,
-              available: width,
-              rtl: rtl,
-            )
-          : null;
+      double? wrapTargetWidth;
+      if (metric.width < width - .01 &&
+          !metric.hardBreak &&
+          i + 1 < metrics.length) {
+        if (fillWrapped) {
+          wrapTargetWidth = width;
+        } else if (compensatePunctuation && !hyphenated) {
+          wrapTargetWidth = _punctuationWrapWidth(
+            text: text,
+            runs: runs,
+            styles: styles,
+            from: start,
+            end: end,
+            limit: text.length,
+            prefixLength: prefix.length,
+            naturalWidth: metric.width,
+            available: width,
+            rtl: rtl,
+          );
+        }
+      }
       // 单字行没有可分摊的字间距。保留原宽度，避免居中或右对齐仅改变起点。
-      if (punctuationTargetWidth != null &&
+      if (wrapTargetWidth != null &&
           text
                   .substring(math.max(start, prefix.length), end)
                   .trimRight()
@@ -673,22 +699,22 @@ extension _TextBlockMeasurement on BlockMeasurer {
                   .take(2)
                   .length <
               2) {
-        punctuationTargetWidth = null;
+        wrapTargetWidth = null;
       }
-      hasPunctuationCompensation |= punctuationTargetWidth != null;
+      hasWrapSpacing |= wrapTargetWidth != null;
       lines.add(
         MeasuredLine(
           start: start,
           end: end,
           height: height,
           width: metric.width,
-          punctuationTargetWidth: punctuationTargetWidth,
+          wrapTargetWidth: wrapTargetWidth,
           hyphenated: hyphenated,
           hardBreak: metric.hardBreak,
         ),
       );
     }
-    if (!hasPunctuationCompensation &&
+    if (!hasWrapSpacing &&
         ink != null &&
         pending != null &&
         (lines.length == 1 ||

@@ -34,7 +34,7 @@ class TxtParser {
   final TxtSourceLines Function(String, String, String?)? sourceLinesFactory;
 
   /// 无可靠目录时每节的目标字符数（按段落边界切分，不会切断段落）。
-  static const int fallbackSectionChars = 8000;
+  static const int fallbackSectionChars = TxtChapterSections.targetLength;
 
   /// 分段数量护栏：极端输入不至于生成几万个章节文件。
   static const int maxChapters = 20000;
@@ -85,13 +85,18 @@ class TxtParser {
     var pendingVolume = false;
     builder.startChapter(_sectionTitle(section));
 
+    // 无标题 TXT 的“第 N 节”本身就是章节。迁移历史书库时不能重新编号。
+    final fallbackLength = request.preserveLegacyChapterBoundaries
+        ? 8000
+        : fallbackSectionChars;
+
     void addSectionLine(TxtSourceLine sourceLine) {
       final line = sourceLine.text;
       builder.addParagraph(
         sourceLine.normalizedText ?? normalizeParagraph(line),
         sourceLine,
       );
-      if (builder.currentTextLength >= fallbackSectionChars &&
+      if (builder.currentTextLength >= fallbackLength &&
           builder.chapters.length < maxChapters) {
         builder.closeChapter();
         builder.startChapter(_sectionTitle(++section));

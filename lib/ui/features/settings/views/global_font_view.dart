@@ -196,10 +196,10 @@ class _GlobalFontViewState extends ConsumerState<GlobalFontView> {
                       style: _fontActionStyle,
                       tooltip: '删除${choices[id]}',
                       onPressed: _busy ? null : () => _delete(id),
-                      icon: const GtIcon(
+                      icon: GtIcon(
                         GtIcons.trash,
                         size: 20,
-                        color: GtPalette.danger,
+                        color: context.gtColors.danger,
                       ),
                     ),
                   // 紧凑横向间距仍保留48dp高度；固定项不允许发起拖动。

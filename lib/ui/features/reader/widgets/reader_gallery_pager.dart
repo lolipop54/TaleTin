@@ -10,6 +10,7 @@ class ReaderGalleryPager extends StatefulWidget {
   const ReaderGalleryPager({
     super.key,
     required this.first,
+    this.reverseReading = false,
     required this.initialIndex,
     required this.count,
     required this.load,
@@ -18,6 +19,7 @@ class ReaderGalleryPager extends StatefulWidget {
     required this.onError,
     required this.onBlankTap,
   });
+  final bool reverseReading;
   final ReaderGalleryFrame first;
   final int initialIndex, count;
   final Future<ReaderGalleryFrame> Function(int, BuildContext) load;
@@ -106,8 +108,11 @@ class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
     });
   }
 
+  // 手势和动画用屏幕方向，只在查找相邻图片时转换成原书下标。
+  int _step(double dx) => (dx < 0) != widget.reverseReading ? 1 : -1;
+
   void _updateOffset() {
-    final target = _index + (_dragged < 0 ? 1 : -1);
+    final target = _index + _step(_dragged);
     _offset = _frames.containsKey(target) ? _dragged.clamp(-_width, _width) : 0;
   }
 
@@ -145,7 +150,7 @@ class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
     final delta = _dragged,
         velocity = _velocity?.getVelocity().pixelsPerSecond.dx ?? 0;
     final direction = delta < 0 ? 1 : -1;
-    final target = _index + direction;
+    final target = _index + _step(delta);
     _start = null;
     final commit =
         !cancelled &&
@@ -247,8 +252,7 @@ class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
             fit: StackFit.expand,
             children: [
               if (_offset != 0)
-                if (_frames[_index + (_offset < 0 ? 1 : -1)]
-                    case final adjacent?)
+                if (_frames[_index + _step(_offset)] case final adjacent?)
                   Transform.translate(
                     offset: Offset(
                       _offset + (_offset < 0 ? _width : -_width),

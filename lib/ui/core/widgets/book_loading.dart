@@ -98,6 +98,8 @@ Widget bookLoadingPreview() => FutureBuilder<void>(
   // Previewer 把本项目作为依赖加载，因此素材使用包内路径。
   future: TaleTinLoadingArt.prepare(assetPrefix: 'packages/taletin/'),
   builder: (context, snapshot) => MaterialApp(
+    theme: GtTheme.light(),
+    darkTheme: GtTheme.dark(),
     home: Scaffold(
       body: snapshot.connectionState == ConnectionState.done
           ? const Center(child: BookLoading())

@@ -2,9 +2,13 @@
 library;
 
 import '../models/reading_settings.dart';
+import '../models/picture_reading.dart';
 import '../models/custom_reading_theme.dart';
 
 abstract interface class ReadingSettingsRepository {
+  Future<PictureOptions> loadPictureOptions(String bookId);
+  Future<void> savePictureOptions(String bookId, PictureOptions options);
+
   /// 全局阅读默认值；从未保存过时返回 null（表示完全用内置默认值）
   Future<ReadingSettings?> loadGlobal();
 

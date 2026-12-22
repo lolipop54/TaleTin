@@ -124,37 +124,110 @@ class ReadingTheme {
   final Color secondary;
 
   Color get speechHighlight =>
-      isNight ? const Color(0xFF55461F) : const Color(0xFFF5DF8B);
+      isNight ? GtPalette.speechDark : GtPalette.annotationYellow;
 
   /// 阅读页脚手架状态栏图标的亮度
   Brightness get overlayBrightness =>
       isNight ? Brightness.dark : Brightness.light;
 
   /// 面板与正文共用底色和文字色，输入区、边界保留必要的明暗区别。
-  GtColors get controlsColors => _controlPalettes[base] ??=
-      (isNight ? GtColors.dark : GtColors.light).copyWith(
-        canvas: background,
-        surface: background,
-        subtle: Color.lerp(background, primary, .07),
-        textPrimary: primary,
-        textSecondary: secondary,
-        textMuted: secondary,
-        borderSubtle: Color.lerp(background, primary, .18),
-        borderControl: Color.lerp(background, primary, .55),
-      );
+  GtColors get controlsColors => _controlPalettes[base] ??= _controls();
+
+  GtColors _controls() {
+    final colors = isNight ? GtColors.dark : GtColors.light;
+    final accent = _readableInk(colors.actionPrimary, background);
+    return colors.copyWith(
+      canvas: background,
+      surface: background,
+      subtle: Color.lerp(background, primary, .07),
+      textPrimary: primary,
+      textSecondary: secondary,
+      textMuted: secondary,
+      borderSubtle: Color.lerp(background, primary, .18),
+      borderControl: Color.lerp(background, primary, .55),
+      actionPrimary: accent,
+      focus: accent,
+      onPrimary: _contrast(accent, colors.onPrimary) >= 4.5
+          ? colors.onPrimary
+          : background,
+    );
+  }
+}
+
+double _contrast(Color a, Color b) {
+  final x = a.computeLuminance() + .05;
+  final y = b.computeLuminance() + .05;
+  return x > y ? x / y : y / x;
+}
+
+/// 面板选中项和卡片按钮共用。只在文字不够清楚时调整明暗，
+/// 按实际绘制的 8 位色值寻找改动最小的一档。
+Color _readableInk(Color accent, Color paper) {
+  if (_contrast(accent, paper) >= 4.5) return accent;
+  final end = _contrast(Colors.black, paper) >= 4.5
+      ? Colors.black
+      : Colors.white;
+  var low = 0, high = 255;
+  Color at(int step) => Color(Color.lerp(accent, end, step / 255)!.toARGB32());
+  while (high - low > 1) {
+    final mid = (low + high) ~/ 2;
+    if (_contrast(at(mid), paper) >= 4.5) {
+      high = mid;
+    } else {
+      low = mid;
+    }
+  }
+  return at(high);
+}
+
+/// 书签、想法、全文搜索共用。按当前阅读区域的主题缓存，避免滚动时
+/// 每张卡片都重新计算配色，也不长期持有已切换掉的自定义主题。
+class ReadingCardColors {
+  static final _cache = Expando<ReadingCardColors>();
+
+  static ReadingCardColors of(BuildContext context) {
+    final theme = Theme.of(context);
+    return _cache[theme] ??= ReadingCardColors._(
+      context.gtColors,
+      theme.brightness == Brightness.dark,
+    );
+  }
+
+  ReadingCardColors._(GtColors colors, bool dark) {
+    final ink = colors.textPrimary;
+    surface = Color.lerp(
+      colors.surface,
+      const Color(0xff888888),
+      dark ? .052 : .036,
+    )!;
+    border = ink.withValues(alpha: dark ? .065 : .057);
+    shadow = Colors.black.withValues(alpha: dark ? .06 : .016);
+    thought = Color.lerp(colors.textSecondary, surface, dark ? 0 : .07)!;
+    activeSurface = Color.lerp(surface, Colors.black, dark ? .32 : .09)!;
+    delete = _readableInk(colors.danger, colors.surface);
+    matchBackground = colors.actionPrimary.withValues(alpha: dark ? .19 : .12);
+    highlightOpacity = dark ? .24 : .58;
+  }
+
+  late final Color surface, activeSurface, border, shadow, thought;
+  late final Color delete, matchBackground;
+  late final double highlightOpacity;
 }
 
 // 背景图片与纸张共用控件配色；删除自定义主题后不长期持有它。
 final _controlPalettes = Expando<GtColors>();
 const ReadingTheme kDefaultReadingTheme = inkPaperTheme;
 
-/// 笔记高亮底色（浅色模式建议值，深色 #55461F 暂随 App 主题后续接入）。
-const Color kHighlightYellow = Color(0xFFF5DF8B);
-const Color kHighlightBlue = Color(0xFFB7C9F0);
-const Color kHighlightGreen = Color(0xFFC9E4C5);
+/// 标注、选文菜单和笔记列表共用同一组底色。
+const Color kHighlightYellow = GtPalette.annotationYellow;
+const Color kHighlightBlue = GtPalette.annotationBlue;
+const Color kHighlightGreen = GtPalette.annotationGreen;
+
+// 翻页、滚动和选文拖动时共用相同的底色，保持原有 40% 不透明度。
+final Color kSelectionHighlight = kHighlightBlue.withAlpha(0x66);
 
 /// 没有底色的「文字笔记」用的淡灰标签底色
-const Color kHighlightGray = Color(0xFFEBECED);
+const Color kHighlightGray = GtPalette.annotationGray;
 
 /// 标注保存的颜色名 → 底色。
 ///

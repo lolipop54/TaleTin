@@ -10,6 +10,10 @@ import 'src/third_party/scan.g.dart';
 /// 句柄拥有所有树和结果，取消isolate时也由NativeFinalizer释放。
 class NativeMobiHtmlBatch implements Finalizable {
   NativeMobiHtmlBatch(List<String> sources)
+    : this.bytes([for (final source in sources) utf8.encode(source)]);
+
+  /// 输入已经按 UTF-8 校验过，沿用原始字节，避免整章再编码一遍。
+  NativeMobiHtmlBatch.bytes(List<Uint8List> sources)
     : _handle = withNativeInput(_pack(sources), gt_mobi_batch_open) {
     _finalizer.attach(
       this,
@@ -24,8 +28,7 @@ class NativeMobiHtmlBatch implements Finalizable {
   final _token = Object();
   Pointer<Void> _handle;
 
-  static Uint8List _pack(List<String> sources) {
-    final bytes = [for (final source in sources) utf8.encode(source)];
+  static Uint8List _pack(List<Uint8List> bytes) {
     final packet = Uint8List(bytes.fold<int>(0, (n, s) => n + 4 + s.length));
     final view = ByteData.sublistView(packet);
     var at = 0;

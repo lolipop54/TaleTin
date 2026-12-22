@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:characters/characters.dart';
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
@@ -30,11 +32,70 @@ class DriftBookGroupRepository implements BookGroupRepository {
   }
 
   @override
+  Future<BookGroup> privateGroup() async {
+    final row =
+        await (db.select(db.preferences)..where(
+              (p) =>
+                  p.scope.equals('global') &
+                  p.scopeId.equals('global') &
+                  p.key.equals('privateGroup'),
+            ))
+            .getSingleOrNull();
+    if (row == null) return defaultPrivateGroup;
+    final data = jsonDecode(row.valueJson) as Map<String, dynamic>;
+    return BookGroup(
+      id: privateGroupId,
+      name: data['name'] as String,
+      hidden: data['hidden'] as bool,
+      hideTabIcon: data['hideTabIcon'] as bool? ?? false,
+    );
+  }
+
+  Future<BookGroup> _savePrivate(
+    String name, {
+    required bool hidden,
+    required bool hideTabIcon,
+  }) async {
+    await db
+        .into(db.preferences)
+        .insertOnConflictUpdate(
+          PreferencesCompanion.insert(
+            scope: 'global',
+            scopeId: 'global',
+            key: 'privateGroup',
+            valueJson: jsonEncode({
+              'name': name,
+              'hidden': hidden,
+              'hideTabIcon': hideTabIcon,
+            }),
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+    db.notifyUpdates({const TableUpdate('book_groups')});
+    return BookGroup(
+      id: privateGroupId,
+      name: name,
+      hidden: hidden,
+      hideTabIcon: hideTabIcon,
+    );
+  }
+
+  @override
+  Future<BookGroup> setPrivateHidden(bool hidden) => db.transaction(() async {
+    final group = await privateGroup();
+    return _savePrivate(
+      group.name,
+      hidden: hidden,
+      hideTabIcon: group.hideTabIcon,
+    );
+  });
+
+  @override
   Future<BookGroup> create(String name) => db.transaction(() async {
     final groups = await load();
     final group = BookGroup(
       id: const Uuid().v4(),
-      name: _validatedName(name, groups),
+      name: _validatedName(name, [...groups, await privateGroup()]),
     );
     await db.customStatement(
       'INSERT INTO book_groups(id, name, sort_order) VALUES (?, ?, ?)',
@@ -45,19 +106,34 @@ class DriftBookGroupRepository implements BookGroupRepository {
   });
 
   @override
-  Future<BookGroup> rename(String id, String name) => db.transaction(() async {
-    final groups = await load();
-    final current = groups.firstWhere((group) => group.id == id);
-    final trimmed = _validatedName(name, groups, exceptId: id);
-    if (trimmed == current.name) return current;
-    // 只改名称，书籍归属和分组顺序仍沿用原来的分组 ID。
-    await db.customStatement('UPDATE book_groups SET name = ? WHERE id = ?', [
-      trimmed,
-      id,
-    ]);
-    db.notifyUpdates({const TableUpdate('book_groups')});
-    return BookGroup(id: id, name: trimmed);
-  });
+  Future<BookGroup> rename(String id, String name, {bool? hideTabIcon}) =>
+      db.transaction(() async {
+        final groups = await load();
+        groups.add(await privateGroup());
+        final current = groups.firstWhere((group) => group.id == id);
+        // 只切换锁头时不重新校验旧名称，兼容已有同名普通组的书库。
+        final nameChanged = name.trim() != current.name;
+        final trimmed = nameChanged
+            ? _validatedName(name, groups, exceptId: id)
+            : current.name;
+        if (current.isPrivate) {
+          final hideIcon = hideTabIcon ?? current.hideTabIcon;
+          if (!nameChanged && hideIcon == current.hideTabIcon) return current;
+          return _savePrivate(
+            trimmed,
+            hidden: current.hidden,
+            hideTabIcon: hideIcon,
+          );
+        }
+        if (!nameChanged) return current;
+        // 只改名称，书籍归属和分组顺序仍沿用原来的分组 ID。
+        await db.customStatement(
+          'UPDATE book_groups SET name = ? WHERE id = ?',
+          [trimmed, id],
+        );
+        db.notifyUpdates({const TableUpdate('book_groups')});
+        return BookGroup(id: id, name: trimmed);
+      });
 
   String _validatedName(
     String name,
@@ -80,6 +156,7 @@ class DriftBookGroupRepository implements BookGroupRepository {
 
   @override
   Future<void> delete(String id) => db.transaction(() async {
+    if (id == privateGroupId) throw ArgumentError('不能删除隐私分组');
     // 同一事务解除关联并删组，保留书籍、正文、笔记和阅读记录。
     await (db.update(db.books)..where((b) => b.groupId.equals(id))).write(
       const BooksCompanion(groupId: Value(null)),
@@ -91,6 +168,7 @@ class DriftBookGroupRepository implements BookGroupRepository {
 
   @override
   Future<void> reorder(List<String> ids) => db.transaction(() async {
+    if (ids.contains(privateGroupId)) throw ArgumentError('不能移动隐私分组');
     // 一次提交整个顺序，数据库监听者不会看见只改了一半的排列。
     for (var i = 0; i < ids.length; i++) {
       await db.customStatement(
@@ -102,9 +180,22 @@ class DriftBookGroupRepository implements BookGroupRepository {
   });
 
   @override
-  Future<void> moveBooks(Set<String> bookIds, String? groupId) async {
-    await (db.update(db.books)..where((b) => b.id.isIn(bookIds))).write(
-      BooksCompanion(groupId: Value(groupId)),
-    );
-  }
+  Future<void> moveBooks(
+    Set<String> bookIds,
+    String? groupId, {
+    bool fromPrivate = false,
+  }) => db.transaction(() async {
+    // 防止过期的普通多选名单把已经移入隐私组的书带出。整批失败时回滚。
+    final count =
+        await (db.update(db.books)..where(
+              (b) =>
+                  b.id.isIn(bookIds) &
+                  (fromPrivate
+                      ? b.groupId.equals(privateGroupId)
+                      : (b.groupId.isNull() |
+                            b.groupId.equals(privateGroupId).not())),
+            ))
+            .write(BooksCompanion(groupId: Value(groupId)));
+    if (count != bookIds.length) throw StateError('书籍归属已经变化');
+  });
 }

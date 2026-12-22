@@ -56,6 +56,10 @@ class _SourceChangedState extends ConsumerState<ReaderSourceChangedPage> {
       if (!mounted || _leaving) return;
       ref.invalidate(originalLayoutProvider(id));
       ref.invalidate(bookTocProvider(id));
+      // 刷新源文件后，即使书籍 ID 与内容规则版本不变，图片顺序和尺寸也可能已改变。
+      if (ref.read(readerSettingsProvider(id)).value?.pictures != null) {
+        ref.invalidate(readerSettingsProvider(id));
+      }
       ref.read(bookSearchProvider(id).notifier).clear();
       ref.read(readerProvider.notifier).clearSelection();
       ref.invalidate(readerSessionProvider(id));

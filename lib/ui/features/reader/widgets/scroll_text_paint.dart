@@ -98,16 +98,16 @@ extension on SimplifiedScrollAreaState {
         });
         return;
       }
-      // 每次空闲任务最多录一个段落；输入、下一帧和跳章都可以打断剩下的工作。
+      // 长段会分成每格至多 12 行。表格以及占着插图位置的文字也要提前
+      // 记录，插图仍由各自的组件显示。带背景图或阴影的格子由画笔跳过。
+      // 已命中缓存时也限制连续检查的时间，避免长章占用下一次手势。
+      final work = Stopwatch()..start();
       while (candidates.moveNext()) {
         final i = candidates.current;
         final entry = _window.cellAt(i);
         final cell = entry.cell;
-        if (!cell.measured.isText ||
-            cell.table.isNotEmpty ||
-            cell.to - cell.from > 8 ||
-            cell.to <= cell.from ||
-            cell.measured.inlineImages.isNotEmpty) {
+        if (cell.table.isEmpty &&
+            (!cell.measured.isText || cell.to <= cell.from)) {
           continue;
         }
         final offsets = _window.cellOffsets;
@@ -127,6 +127,11 @@ extension on SimplifiedScrollAreaState {
             _textTaskScheduled = false;
             if (mounted) _scheduleNextText();
           }
+          return;
+        }
+        if (work.elapsedMicroseconds >= 1500) {
+          _textTaskScheduled = false;
+          _scheduleNextText();
           return;
         }
       }

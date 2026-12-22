@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../../../domain/services/reading_statistics_summary.dart';
 import '../../../core/theme/app_theme.dart' show GtText;
 import '../../../core/theme/gt_tokens.dart';
+import '../../../core/widgets/brush_section_title.dart';
 import '../view_models/statistics_providers.dart';
 import 'statistics_card.dart';
 
@@ -58,7 +59,7 @@ class StatisticsOverview extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const StatisticsSectionTitle('总览'),
+        const BrushSectionTitle('总览', atPageEdge: true),
         const SizedBox(height: GtSpacing.s4),
         Table(
           columnWidths: const {1: FixedColumnWidth(_gap)},

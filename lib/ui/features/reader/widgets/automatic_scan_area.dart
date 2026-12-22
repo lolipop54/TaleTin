@@ -14,7 +14,7 @@ class AutomaticScanArea extends ConsumerStatefulWidget {
   const AutomaticScanArea({super.key, required this.bookId, required this.page,
     required this.ready, required this.prepare, required this.bounds,
     required this.paper, required this.line, required this.child, this.frameBounds,
-    this.columns = 1, this.secondsPerColumn = false});
+    this.columns = 1, this.secondsPerColumn = false, this.vertical = false});
   final String bookId;
   final ScanPage page;
   final bool Function() ready;
@@ -22,6 +22,7 @@ class AutomaticScanArea extends ConsumerStatefulWidget {
   final Rect bounds;
   final Rect? frameBounds;
   final int columns;
+  final bool vertical;
 
   /// 安卓双页的设置按一张纸计时，Windows 双列共用一页的时长。
   final bool secondsPerColumn;
@@ -182,7 +183,7 @@ class AutomaticScanAreaState extends ConsumerState<AutomaticScanArea>
   Widget _scanPaper() {
     final painter = ScanFramesPainter(frames: _prepared!.frames, progress: progress,
         bounds: widget.bounds, frameBounds: widget.frameBounds,
-        paper: widget.paper, line: widget.line, columns: widget.columns);
+        paper: widget.paper, line: widget.line, columns: widget.columns, vertical: widget.vertical);
     final image = RepaintBoundary(child: CustomPaint(
         key: const Key('automatic-scan-paint'), painter: painter));
     final footer = BookPagePaperScope.of(context);

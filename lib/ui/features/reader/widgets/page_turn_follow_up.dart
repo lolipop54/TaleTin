@@ -81,7 +81,7 @@ extension _PageTurnFollowUp on _PageTurnAreaState {
     final allowed =
         !_dragAccepted &&
         (widget.inputAllowed?.call() ?? true) &&
-        (widget.canTurnToward?.call(direction) ?? true);
+        (widget.canTurnToward?.call(_readingDirection(direction)) ?? true);
     final reason = _inputBlockReason();
     final queued = allowed && reason != null && fast;
     if (ReaderTurnStateDiagnostics.tracingWheel) {
@@ -114,9 +114,30 @@ extension _PageTurnFollowUp on _PageTurnAreaState {
       return;
     }
     // 拖动过程会多次更新同一个输入。键盘或滚轮请求被替换时结束等待。
-    if (!identical(_pendingFollowUp, input)) _discardPendingFollowUp();
+    if (!identical(_pendingFollowUp, input)) {
+      _discardPendingFollowUp();
+      _pendingFollowUp = input;
+      // 先登记这一次拖动，异步准备随时可检查它是否仍有效。不在这里提交位置。
+      final forward = input.direction.forward;
+      final landing = _fold?.preparedTarget;
+      if (input.start != null &&
+          forward != null &&
+          landing != null &&
+          _controller.isAnimating) {
+        final direction = forward
+            ? PageTurnDirection.forward
+            : PageTurnDirection.backward;
+        widget.onNextDrag?.call(
+          landing,
+          _readingDirection(direction),
+          () =>
+              mounted &&
+              identical(_pendingFollowUp, input) &&
+              input.direction.release == (forward ? -1 : 1),
+        );
+      }
+    }
     _followUpExpiry?.cancel();
-    _pendingFollowUp = input;
     // 按键和滚轮最多等一个连续输入间隔，给 PDF 保存位置和确认落页留出时间。
     final lifetime = input.step == null
         ? _followUpLifetime
@@ -142,7 +163,8 @@ extension _PageTurnFollowUp on _PageTurnAreaState {
     }
     if (input.step case final step?) {
       // PDF 自由视图翻页后视窗边缘可能改变，接着翻前按新页重新判断。
-      if (widget.canTurnToward?.call(step.direction) == false) {
+      if (widget.canTurnToward?.call(_readingDirection(step.direction)) ==
+          false) {
         step.done.complete();
       } else {
         // 后续动作沿用自己收到滚轮信号时的诊断编号。
@@ -158,13 +180,15 @@ extension _PageTurnFollowUp on _PageTurnAreaState {
     final tap = input.tap;
     if (tap != null) {
       unawaited(
-        _finishInput(() => _onTapUp(
-          tap,
-          width,
-          fast: true,
-          followUp: true,
-          pressPosition: input.pressPosition,
-        )),
+        _finishInput(
+          () => _onTapUp(
+            tap,
+            width,
+            fast: true,
+            followUp: true,
+            pressPosition: input.pressPosition,
+          ),
+        ),
       );
       return;
     }

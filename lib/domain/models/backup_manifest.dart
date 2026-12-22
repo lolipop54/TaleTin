@@ -8,7 +8,7 @@ class BackupManifest {
     this.storageVersion = 1,
   }) : files = List.unmodifiable(files);
 
-  static const formatVersion = 2;
+  static const formatVersion = 3;
   final int storageVersion;
   static const maxFiles = 200000;
   static const maxBytes = 32 * 1024 * 1024 * 1024;
@@ -33,7 +33,7 @@ class BackupManifest {
   }) {
     if (value is! Map<String, dynamic> ||
         value['format'] != 'gtreader-backup' ||
-        (value['formatVersion'] != 1 && value['formatVersion'] != 2)) {
+        !const {1, 2, formatVersion}.contains(value['formatVersion'])) {
       throw const FormatException('不支持的备份格式版本');
     }
     final database = value['databaseVersion'];

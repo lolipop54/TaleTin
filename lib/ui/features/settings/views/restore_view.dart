@@ -46,7 +46,8 @@ class RestoreView extends ConsumerWidget {
                       : () async {
                           final accepted = await showDialog<bool>(
                             context: context,
-                            builder: (context) => AlertDialog(
+                            builder: (context) => GtDialog(
+                              kind: GtDialogKind.restore,
                               title: const Text('确认整体恢复？'),
                               content: const Text(
                                 '将替换当前全部书库数据。听书和自动阅读会停止；恢复前自动保存当前书库。替换期间请等待完成。',

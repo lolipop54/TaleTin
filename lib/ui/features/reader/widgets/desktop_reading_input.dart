@@ -20,15 +20,18 @@ class DesktopReadingInput extends StatelessWidget {
     this.onPageWheel,
     required this.onScroll,
     this.onZoom,
+    this.canContinueZoom,
     this.readWheelModifier,
     this.readShortcuts,
     this.onShortcut,
     this.canStopAutomatic,
+    this.reverseReading = false,
     required this.child,
   });
 
   final bool scrolling;
   final bool Function() enabled;
+  final bool Function()? canContinueZoom;
   final ValueChanged<bool> onTurn;
   final ValueChanged<bool>? onPageKey;
   final ValueChanged<PointerScrollEvent>? onPageWheel;
@@ -38,6 +41,7 @@ class DesktopReadingInput extends StatelessWidget {
   final ReadingShortcuts Function()? readShortcuts;
   final ValueChanged<ReadingShortcutAction>? onShortcut;
   final bool Function()? canStopAutomatic;
+  final bool reverseReading;
   final Widget child;
   static final _directionKeys = {
     LogicalKeyboardKey.arrowLeft,
@@ -62,8 +66,21 @@ class DesktopReadingInput extends StatelessWidget {
     if (event.synthesized || _keyboardModifier != WheelModifier.none) {
       return KeyEventResult.ignored;
     }
-    final action = (readShortcuts?.call() ?? ReadingShortcuts.defaults)
-        .actionFor(ReadingShortcuts.keyForEvent(event));
+    final key = ReadingShortcuts.keyForEvent(event);
+    var action = (readShortcuts?.call() ?? ReadingShortcuts.defaults).actionFor(
+      key,
+    );
+    if (reverseReading) {
+      if (key == LogicalKeyboardKey.arrowLeft &&
+          action == ReadingShortcutAction.previousPage) {
+        action = ReadingShortcutAction.nextPage;
+      } else if (key == LogicalKeyboardKey.arrowRight &&
+          action == ReadingShortcutAction.nextPage) {
+        action = ReadingShortcutAction.previousPage;
+      } else if (key == LogicalKeyboardKey.pageDown && action == null) {
+        action = ReadingShortcutAction.nextPage;
+      }
+    }
     // 改键后，旧方向键不能落回 Flutter 默认的正文滚动操作。
     if (action == null && !_directionKeys.contains(event.logicalKey)) {
       return KeyEventResult.ignored;
@@ -75,11 +92,12 @@ class DesktopReadingInput extends StatelessWidget {
     if (!stoppingAutomatic && !enabled()) return KeyEventResult.handled;
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
       switch (action) {
-        case ReadingShortcutAction.previousPage when !scrolling:
+        case ReadingShortcutAction.previousPage
+            when !scrolling || reverseReading:
           (onPageKey ?? onTurn)(false);
         case ReadingShortcutAction.scrollUp when scrolling:
           onTurn(false);
-        case ReadingShortcutAction.nextPage when !scrolling:
+        case ReadingShortcutAction.nextPage when !scrolling || reverseReading:
           (onPageKey ?? onTurn)(true);
         case ReadingShortcutAction.scrollDown when scrolling:
           onTurn(true);
@@ -126,9 +144,14 @@ class DesktopReadingInput extends StatelessWidget {
         'inputAllowed': allowed,
       });
     }
-    if (!allowed) return;
-    final delta = event.scrollDelta.dy;
     final modifier = readWheelModifier?.call() ?? _keyboardModifier;
+    // 上一次缩小还在备图时只接收后续缩放，不放开翻页和滚动。
+    if (!allowed &&
+        !(modifier == WheelModifier.control &&
+            (canContinueZoom?.call() ?? false))) {
+      return;
+    }
+    final delta = event.scrollDelta.dy;
     if (readerTurnStateDiagnosticsEnabled) {
       ReaderTurnStateDiagnostics.record('wheel.dispatch', {
         'modifier': modifier.name,

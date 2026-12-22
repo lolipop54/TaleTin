@@ -10,6 +10,7 @@ import '../../../domain/models/book_cover_choice.dart';
 import 'preset_book_cover.dart';
 import '../theme/gt_tokens.dart';
 import 'cover_art.dart';
+import 'book_binding.dart';
 import 'cover_art_spec.dart';
 import 'cover_label_metrics.dart';
 import 'decorations.dart';
@@ -28,13 +29,13 @@ class BookCover extends StatelessWidget {
     required this.title,
     required this.author,
     this.imagePath,
-    this.preset,
+    this.choice,
     this.imageBytes,
-    this.showImageText = false,
     this.format,
     this.pinned = false,
     this.radius = GtRadius.cover,
     this.displayWidth,
+    this.bound = false,
   });
 
   final String bookId;
@@ -43,11 +44,8 @@ class BookCover extends StatelessWidget {
 
   /// 封面图绝对路径；null 表示没有封面
   final String? imagePath;
-  final BookCoverPreset? preset;
+  final BookCoverChoice? choice;
   final Uint8List? imageBytes;
-
-  /// 仅导入的自定义图片叠加书名、作者；原书封面已有自己的文字。
-  final bool showImageText;
 
   /// 自定义图片同时限制解码宽高，细长图片也不能撑大缩略图内存。
   static ImageProvider imageProvider(
@@ -68,6 +66,42 @@ class BookCover extends StatelessWidget {
         : FileImage(file);
   }
 
+  // 预读和正式显示必须得到完全相同的缓存键，否则一张封面会解码两次。
+  static ImageProvider shelfFile(
+    String path,
+    double bookWidth,
+    double density, {
+    required bool custom,
+  }) {
+    final width = bookWidth * GtSize.bookFaceFraction;
+    return _sizedImage(
+      _fileImage(path, custom: custom),
+      width,
+      width / GtSize.coverAspectRatio,
+      density,
+      defaultTargetPlatform == TargetPlatform.windows,
+    );
+  }
+
+  static ImageProvider _sizedImage(
+    ImageProvider source,
+    double w,
+    double h,
+    double density,
+    bool windows,
+  ) {
+    // Windows 的显示尺寸向上取整到 8 像素，缩放窗口时可复用。
+    int pixels(double extent) => windows
+        ? ((extent * density / 8).ceil() * 8).clamp(8, 4096)
+        : (extent * density).round().clamp(1, 4096);
+    return ResizeImage(
+      source,
+      width: pixels(w),
+      height: pixels(h),
+      allowUpscaling: false,
+    );
+  }
+
   /// 书架传入格式；阅读记录等微型封面省略底部标识。
   final BookFormat? format;
   final bool pinned;
@@ -76,20 +110,26 @@ class BookCover extends StatelessWidget {
   /// 按固定宽高比显示的书架封面，直接复用网格列宽或列表缩略图宽。
   final double? displayWidth;
 
+  /// 仅书架、详情和导入占位展示书页。封面选择器和阅读记录只显示正面。
+  final bool bound;
+
   @override
   Widget build(BuildContext context) {
     final width = displayWidth;
+    final faceWidth = width == null
+        ? null
+        : width * (bound ? GtSize.bookFaceFraction : 1.0);
+    final face = faceWidth == null
+        ? LayoutBuilder(
+            builder: (context, box) =>
+                _face(context, box.maxWidth, box.maxHeight),
+          )
+        : _face(context, faceWidth, faceWidth / GtSize.coverAspectRatio);
     return AspectRatio(
-      aspectRatio: GtSize.coverAspectRatio,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: width == null
-            ? LayoutBuilder(
-                builder: (context, box) =>
-                    _face(context, box.maxWidth, box.maxHeight),
-              )
-            : _face(context, width, width / GtSize.coverAspectRatio),
-      ),
+      aspectRatio: bound ? GtSize.shelfBookRatio : GtSize.coverAspectRatio,
+      child: bound
+          ? BookBinding(radius: radius, child: face)
+          : ClipRRect(borderRadius: BorderRadius.circular(radius), child: face),
     );
   }
 
@@ -100,16 +140,8 @@ class BookCover extends StatelessWidget {
     final androidShelf =
         format != null && defaultTargetPlatform == TargetPlatform.android;
     final sizeToShelf = androidShelf || (format != null && windows);
-    // 手机直接解码到显示宽高。Windows 按八像素取整，小幅拖动窗口时仍可复用。
-    int pixels(double extent) => windows
-        ? ((extent * density / 8).ceil() * 8).clamp(8, 4096)
-        : (extent * density).round().clamp(1, 4096);
-    ImageProvider shelfImage(ImageProvider source) => ResizeImage(
-      source,
-      width: pixels(w),
-      height: pixels(h),
-      allowUpscaling: false,
-    );
+    ImageProvider shelfImage(ImageProvider source) =>
+        _sizedImage(source, w, h, density, windows);
     final labelPadding = (w * 0.05).clamp(4.0, 6.0);
     final labelStyle = DefaultTextStyle.of(context).style.copyWith(
       color: Colors.white,
@@ -120,16 +152,26 @@ class BookCover extends StatelessWidget {
     );
     // 置顶角标沿用格式角标的实色底和对角圆角。
     final labelDecoration = BoxDecoration(
-      color: const Color(0xFF858580),
+      color: Theme.of(context).brightness == Brightness.dark
+          ? GtPalette.coverBadgeDark
+          : GtPalette.coverBadge,
       borderRadius: BorderRadius.only(
         topLeft: Radius.circular(radius),
         bottomRight: Radius.circular(radius),
       ),
     );
     final path = imagePath;
+    // 文字开关不影响图库图片的解码尺寸、缓存键和 Windows 文件读取方式。
+    final custom = choice?.imagePath != null;
+    final showImageText = custom && !(choice?.hideText ?? false);
     final Widget cover;
-    if (preset case final preset?) {
-      cover = PresetBookCover(preset: preset, title: title, author: author);
+    if (choice?.preset case final preset?) {
+      cover = PresetBookCover(
+        preset: preset,
+        title: title,
+        author: author,
+        hideText: choice!.hideText,
+      );
     } else if (imageBytes case final bytes?) {
       cover = Image(
         image: sizeToShelf
@@ -153,12 +195,8 @@ class BookCover extends StatelessWidget {
       final cacheWidth = (w * density).round();
       cover = Image(
         image: sizeToShelf
-            ? shelfImage(_fileImage(path, custom: showImageText))
-            : imageProvider(
-                path,
-                cacheWidth.clamp(1, 4096),
-                custom: showImageText,
-              ),
+            ? shelfImage(_fileImage(path, custom: custom))
+            : imageProvider(path, cacheWidth.clamp(1, 4096), custom: custom),
         gaplessPlayback: true,
         filterQuality: androidShelf ? FilterQuality.low : FilterQuality.medium,
         frameBuilder: showImageText
@@ -262,7 +300,7 @@ class BookCover extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         CustomPaint(painter: CoverArtPainter(spec)),
-        _buildText(w, spec),
+        if (choice?.hideText != true) _buildText(w, spec),
       ],
     );
   }

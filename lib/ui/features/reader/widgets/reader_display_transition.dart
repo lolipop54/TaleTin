@@ -16,6 +16,12 @@ typedef NativeReadingFrame = ({ui.Image image, Rect bounds});
 
 /// 先留下旧正文图像，再准备新显示；新位置和画面都就绪才撤掉遮盖。
 class ReaderDisplayTransition extends StatefulWidget {
+  // 仅排版显示切换的旧画面允许接收滚动。开书、进度跳转和尺寸重排仍拦截输入。
+  static bool switchingDisplay(BuildContext context) {
+    final s = context.findAncestorStateOfType<_ReaderDisplayTransitionState>();
+    return s != null && s._cover != null && s._smooth && s._finished == null;
+  }
+
   static bool isCovering(BuildContext context) {
     final state = context
         .findAncestorStateOfType<_ReaderDisplayTransitionState>();

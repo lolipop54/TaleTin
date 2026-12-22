@@ -121,7 +121,8 @@ class _ReaderThemeCatalogState extends ConsumerState<ReaderThemeCatalog> {
     FocusManager.instance.primaryFocus?.unfocus();
     final leave = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => GtDialog(
+        kind: GtDialogKind.warning,
         title: const Text('主题尚未保存'),
         content: const Text('是否退出自定义主题编辑？'),
         actions: [
@@ -216,7 +217,8 @@ class _ReaderThemeCatalogState extends ConsumerState<ReaderThemeCatalog> {
               ? (normalized.isEmpty || duplicate ? null : save)
               : () => edit(active, custom),
         ),
-        if (editingSavedTheme) const SizedBox(width: GtButton.headerActionEndGap),
+        if (editingSavedTheme)
+          const SizedBox(width: GtButton.headerActionEndGap),
       ],
       child: editing
           ? ReaderThemeEditor(

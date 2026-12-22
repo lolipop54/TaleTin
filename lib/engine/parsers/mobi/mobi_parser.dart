@@ -24,12 +24,14 @@ class MobiParser {
     required ParseProgress onProgress,
     required bool Function() isCancelled,
     ParseCover? onCover,
+    Future<String>? pendingDigest,
   }) async {
     final timing = traceImportPerf ? ImportTiming('mobi_direct') : null;
     MobiPublicationSource? source;
     try {
       source = await MobiPublicationSource.build(
         request.sourcePath,
+        preferPageBreaks: !request.preserveLegacyChapterBoundaries,
         isCancelled: isCancelled,
         onProgress: (value) => onProgress(.65 * value),
         onStage: (stage) => timing?.mark(stage),
@@ -52,11 +54,13 @@ class MobiParser {
       if (isCancelled()) throw const ImportFailure(ImportErrorCode.cancelled);
       final document = await const EpubParser().parse(
         request,
+        pendingDigest: pendingDigest,
         entryArchive: EpubArchive.entries(source),
         mobiIndex: {
           'bytes': bytes.length,
           'sha256': digest,
           'navigationTitles': 1,
+          if (!request.preserveLegacyChapterBoundaries) 'pageBreakSplits': 1,
         },
         onProgress: (value) => onProgress(.7 + .3 * (value ?? 0)),
         isCancelled: isCancelled,
@@ -69,6 +73,7 @@ class MobiParser {
       if (error.status == 6) {
         return parseLegacy(
           request,
+          pendingDigest: pendingDigest,
           onProgress: onProgress,
           isCancelled: isCancelled,
           onCover: onCover,
@@ -101,15 +106,18 @@ class MobiParser {
     required ParseProgress onProgress,
     required bool Function() isCancelled,
     ParseCover? onCover,
+    Future<String>? pendingDigest,
   }) => request.indexedContent
       ? parseDirect(
           request,
+          pendingDigest: pendingDigest,
           onProgress: onProgress,
           isCancelled: isCancelled,
           onCover: onCover,
         )
       : parseLegacy(
           request,
+          pendingDigest: pendingDigest,
           onProgress: onProgress,
           isCancelled: isCancelled,
           onCover: onCover,
@@ -120,6 +128,7 @@ class MobiParser {
     required ParseProgress onProgress,
     required bool Function() isCancelled,
     ParseCover? onCover,
+    Future<String>? pendingDigest,
   }) async {
     final timing = traceImportPerf ? ImportTiming('mobi_parser') : null;
     var shownPercent = -1;
@@ -158,6 +167,7 @@ class MobiParser {
     await prepareMobiPublication(
       publication,
       kf8: result.version >= 8,
+      preferPageBreaks: !request.preserveLegacyChapterBoundaries,
       onProgress: (fraction) => progress(.15 + .6 * fraction),
     );
     timing?.mark('publication_prepare');
@@ -190,6 +200,7 @@ class MobiParser {
     timing?.mark('publication_sha256');
     final document = await const EpubParser().parse(
       request,
+      pendingDigest: pendingDigest,
       publicationDirectory: publication.path,
       publicationDigests: digests,
       // 各阶段按实际完成工作推进，不能在开始正文统计时又退回20%。

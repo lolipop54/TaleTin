@@ -152,10 +152,12 @@ class _Query {
     count++;
     match = count == 1
         ? LocatorMapper(
-            bookId: old.bookId,
-            contentVersion: kContentVersion,
-            chapterId: chapter,
-          ).at(block, offset, affinity: old.affinity)
+                bookId: old.bookId,
+                contentVersion: kContentVersion,
+                chapterId: chapter,
+              )
+              .at(block, offset, affinity: old.affinity)
+              .copyWith(imageY: old.imageY, imageSide: old.imageSide)
         : null;
   }
 }

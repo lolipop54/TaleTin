@@ -22,6 +22,9 @@ abstract interface class AnnotationRepository {
 
   Future<void> removeBookmark(String id);
 
+  /// 清空指定书的全部书签，不受列表搜索条件影响。
+  Future<void> clearBookmarks(String bookId);
+
   /// 一本书的高亮与笔记（不含书签），最近改动的在前。
   ///
   /// 顺序在列表侧还要按正文顺序重排，这里给的是稳定次序：
@@ -57,4 +60,7 @@ abstract interface class AnnotationRepository {
 
   /// 删除一条高亮或笔记（书签用 [removeBookmark]）
   Future<void> deleteAnnotation(String id);
+
+  /// 清空指定书的已保存笔记和纯高亮，保留书签与草稿。
+  Future<void> clearBookNotes(String bookId);
 }

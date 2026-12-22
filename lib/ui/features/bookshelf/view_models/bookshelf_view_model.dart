@@ -1,5 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../domain/models/book_group.dart';
+import '../../../../app/di/app_providers.dart';
 import '../../../../domain/services/shelf_books.dart';
 
 import '../../../../domain/models/book.dart';
@@ -15,6 +17,7 @@ class BookshelfState {
   const BookshelfState({
     this.filter = ShelfFilter.all,
     this.groupId,
+    this.locked = false,
     this.sort = ShelfSort.title,
     this.savingSort = false,
     this.savingLayout = false,
@@ -26,6 +29,17 @@ class BookshelfState {
 
   final ShelfFilter filter;
   final String? groupId;
+  final bool locked;
+  bool get isPrivate => groupId == privateGroupId;
+  bool get privateOpen => isPrivate && !locked;
+
+  /// 每次查询只返回一个范围内的书籍。后台排序未完成时不复用另一侧的旧快照。
+  /// 同一范围的列表在遮罩下保留滚动位置，交互仍由 permits 校验。
+  List<Book> displayed(List<Book> books) =>
+      books.isEmpty || sameShelfScope(groupId, books.first.groupId)
+      ? books
+      : const [];
+  bool permits(Book book) => !locked && sameShelfScope(groupId, book.groupId);
   final ShelfSort sort;
   final bool savingSort;
 
@@ -44,6 +58,7 @@ class BookshelfState {
     ShelfFilter? filter,
     String? groupId,
     bool clearGroup = false,
+    bool? locked,
     ShelfSort? sort,
     bool? savingSort,
     bool? savingLayout,
@@ -54,6 +69,7 @@ class BookshelfState {
   }) {
     return BookshelfState(
       filter: filter ?? this.filter,
+      locked: locked ?? this.locked,
       groupId: clearGroup ? null : groupId ?? this.groupId,
       sort: sort ?? this.sort,
       savingSort: savingSort ?? this.savingSort,
@@ -104,13 +120,86 @@ class BookshelfViewModel extends Notifier<BookshelfState> {
     );
   }
 
-  void setFilter(ShelfFilter filter) =>
-      state = state.copyWith(filter: filter, clearGroup: true);
+  ShelfFilter _previousFilter = ShelfFilter.all;
+  String? _previousGroup;
 
-  void setGroup(String id) =>
-      state = state.copyWith(filter: ShelfFilter.all, groupId: id);
+  void enterPrivate() {
+    if (!state.isPrivate) {
+      _previousGroup = state.groupId;
+      _previousFilter = state.filter;
+      state = state.copyWith(
+        filter: ShelfFilter.all,
+        groupId: privateGroupId,
+        query: '',
+        selectedIds: const {},
+      );
+    } else {
+      state = state.copyWith(locked: false);
+    }
+  }
+
+  void _stopListening(Iterable<String> ids) {
+    // 听书没有启动时不为了移动一本书而初始化媒体服务。
+    final service = ref.exists(listeningServiceProvider)
+        ? ref.read(listeningServiceProvider)
+        : ref.exists(listeningAudioHandlerProvider)
+        ? ref.read(listeningAudioHandlerProvider).service
+        : null;
+    if (service == null) return;
+    if (service.snapshot.hasSession && ids.contains(service.snapshot.bookId)) {
+      service.stop().ignore();
+    }
+  }
+
+  void _stopPrivate() {
+    final books = ref.read(libraryBooksProvider).value;
+    if (books != null) {
+      _stopListening(
+        books.where((b) => b.groupId == privateGroupId).map((b) => b.id),
+      );
+    }
+  }
+
+  void lockPrivate() {
+    if (!state.privateOpen) return;
+    state = state.copyWith(locked: true);
+    _stopPrivate();
+  }
+
+  void leavePrivate() {
+    if (state.isPrivate) _ordinary(_previousFilter, _previousGroup);
+  }
+
+  void _ordinary(ShelfFilter filter, String? group) {
+    final crossing = state.isPrivate;
+    if (crossing) _stopPrivate();
+    state = state.copyWith(
+      filter: filter,
+      groupId: group,
+      clearGroup: group == null,
+      locked: false,
+      selectedIds: crossing ? const {} : null,
+      query: crossing ? '' : null,
+    );
+  }
+
+  void setFilter(ShelfFilter filter) => _ordinary(filter, null);
+
+  void setGroup(String id) {
+    if (id != privateGroupId) _ordinary(ShelfFilter.all, id);
+  }
+
+  void moved(Set<String> ids, String? target) {
+    if (!ref.mounted) return;
+    state = state.copyWith(selectedIds: state.selectedIds.difference(ids));
+    if (target == privateGroupId) _stopListening(ids);
+  }
 
   void groupDeleted(String id) {
+    if (_previousGroup == id) {
+      _previousGroup = null;
+      _previousFilter = ShelfFilter.ungrouped;
+    }
     if (state.groupId == id) setFilter(ShelfFilter.ungrouped);
   }
 

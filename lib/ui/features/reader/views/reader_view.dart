@@ -1,4 +1,5 @@
 import '../widgets/reader_link_ink.dart';
+import '../widgets/vertical_table_viewer.dart';
 
 import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'package:taletin/ui/core/widgets/gt_button.dart';
@@ -23,6 +24,8 @@ import 'dart:ui' as ui;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
+import 'package:flutter/physics.dart' show FrictionSimulation;
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform;
@@ -53,6 +56,11 @@ import '../widgets/reading_statistics_scope.dart';
 import '../../../../domain/models/annotation.dart';
 import '../../../../domain/models/book.dart';
 import '../../../../domain/models/reading_settings.dart';
+import '../../../../domain/models/picture_reading.dart';
+import '../widgets/picture_raster.dart';
+import '../widgets/picture_crop.dart';
+import '../widgets/reader_image_gallery.dart' show PictureGalleryOpener;
+import '../widgets/picture_zoom.dart';
 import '../../../../domain/repositories/reading_controls_repository.dart';
 import '../../../../domain/services/screen_controls.dart';
 import '../../../../domain/services/toc_entry_index.dart';
@@ -62,6 +70,7 @@ import '../../../../engine/selection/selection_range.dart';
 import '../../../../engine/selection/selection_rects.dart';
 import '../../../../engine/layout/layout_options.dart';
 import '../../../../engine/layout/layout_work_gate.dart';
+import '../../../../platform/reading_font_binding.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/theme/reading_theme.dart';
@@ -80,8 +89,14 @@ import '../widgets/original_host_controller.dart';
 import '../widgets/page_canvas.dart';
 import '../widgets/footnote_popover.dart';
 import '../widgets/book_paper.dart';
+import '../../../../engine/layout/vertical/vertical_paper.dart';
+import '../widgets/book_raster_size.dart' show paperImageAspect;
+import '../../../../engine/layout/book_background.dart';
 import '../view_models/visible_spread.dart';
+import '../../../../engine/layout/vertical/writing_direction.dart';
 import '../widgets/simplified_scroll_area.dart';
+import '../widgets/paper_scroll_drag.dart';
+import '../widgets/picture_scroll_area.dart';
 import '../widgets/original_scroll_area.dart';
 import '../widgets/reader_display_transition.dart';
 import '../widgets/reader_content_viewport.dart';
@@ -95,6 +110,7 @@ import '../widgets/reader_information.dart';
 import '../widgets/fold_frames.dart';
 import '../widgets/page_curl_texture.dart';
 import '../widgets/ink_wash_reveal.dart';
+import '../widgets/page_information.dart';
 import '../widgets/page_raster_cache.dart';
 import '../widgets/prepared_page.dart';
 import '../widgets/remote_picture_page.dart';
@@ -139,6 +155,8 @@ part '../widgets/reader_reading_content.dart';
 part '../widgets/reader_page_area.dart';
 part '../widgets/reader_page_content.dart';
 part '../widgets/reader_spread_area.dart';
+part '../widgets/picture_spread.dart';
+part '../widgets/vertical_scroll.dart';
 part '../widgets/reader_spread_preparation.dart';
 part '../widgets/spread_page_content.dart';
 part '../widgets/reader_page_preparation.dart';
@@ -347,15 +365,24 @@ class _ReaderScopeState extends ConsumerState<_ReaderScope>
             : (
                 s.value!.settings.layoutMode,
                 s.value!.settings.pageTurnEffect == PageTurnEffect.scroll,
+                s.value!.settings.writingMode,
               ),
       ),
       (previous, next) {
         if (next == null || previous == next) return;
         if (ref.read(readerSourceChangeProvider(widget.bookId))) return;
+        final session = ref.read(readerSessionProvider(widget.bookId)).value;
+        final updated = ref
+            .read(readerSettingsProvider(widget.bookId))
+            .value
+            ?.settings;
+        final vertical =
+            updated != null &&
+            readsRightToLeft(session?.book.format, session?.content, updated);
         unawaited(
           ref
               .read(readerSessionProvider(widget.bookId).notifier)
-              .switchReadingDisplay(next.$1, next.$2)
+              .switchReadingDisplay(next.$1, next.$2 && !vertical)
               .catchError((Object error, StackTrace stack) {
                 if (!mounted) return;
                 if (isSourceChange(error)) {

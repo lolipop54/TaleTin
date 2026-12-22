@@ -19,10 +19,12 @@ import 'package:flutter/material.dart';
 import '../../../../engine/layout/chapter_layout.dart';
 import '../../../../engine/layout/chapter_paginator.dart';
 import '../../../../engine/layout/layout_options.dart';
+import '../../../../engine/layout/math_typesetting.dart';
 import '../../../../engine/selection/selection_rects.dart' show CaretGeometry;
 import '../../../../domain/models/book_document.dart';
 import '../../../core/theme/reading_theme.dart';
 import 'book_box_paint.dart';
+import 'book_colors.dart';
 import 'block_background_paint.dart';
 import 'css_background_paint.dart';
 import '../../../../engine/layout/book_background.dart';
@@ -52,7 +54,7 @@ class PageCanvas extends StatelessWidget {
     this.pdfScan,
     this.selectionRects = const [],
     this.selectionHandles = const [],
-    this.handleColor = Colors.blue,
+    this.handleColor,
     this.speechRects = const [],
     this.highlights = const [],
     this.thoughtMarkers = const [],
@@ -85,9 +87,14 @@ class PageCanvas extends StatelessWidget {
               .page(pageIndex)
               ?.paintFragments
               .any(
-                (f) => f.block
-                    .inlineImagesInLines(f.lineFrom, f.lineTo)
-                    .any((i) => i.formula != null),
+                (f) =>
+                    f.block.resourcePath?.startsWith(
+                          MathTypesetting.resourcePrefix,
+                        ) ==
+                        true ||
+                    f.block
+                        .inlineImagesInLines(f.lineFrom, f.lineTo)
+                        .any((i) => i.formula != null),
               ) ==
           true
       ? theme.primary
@@ -104,7 +111,7 @@ class PageCanvas extends StatelessWidget {
 
   /// 两端只画在各自所在页上，翻页画布与截图也带上它们。
   final List<CaretGeometry> selectionHandles;
-  final Color handleColor;
+  final Color? handleColor;
   final List<Rect> speechRects;
 
   /// 持久高亮（笔记与高亮记录）：铺在文字下面，颜色随主题
@@ -117,6 +124,8 @@ class PageCanvas extends StatelessWidget {
       chapterBackground(layout.content, layout.options);
   Set<String> get backgroundPaths => {
     if (cssBackground?.backgroundImage case final background?) background.path,
+    for (final frame in layout.page(pageIndex)?.vertical?.frames ?? const [])
+      if (frame.box.backgroundImage case final background?) background.path,
     for (final f
         in layout.page(pageIndex)?.paintFragments ?? const <PageFragment>[])
       ...blockBackgroundPaths(f.block),
@@ -170,6 +179,29 @@ class PageCanvas extends StatelessWidget {
       theme,
       images: images,
     );
+    if (slice.vertical case final vertical?) {
+      for (final (index, frame) in vertical.frames.indexed) {
+        paintBookBoxRect(
+          canvas,
+          frame.rect,
+          frame.box,
+          theme,
+          backgroundArea: vertical.backgroundArea(index),
+          leftEdge: frame.left,
+          rightEdge: frame.right,
+          rightBorderGap: vertical.legendGaps[index],
+          topEdge: frame.top,
+          bottomEdge: frame.bottom,
+          images: images,
+          paintShadows: paintShadows,
+        );
+      }
+    }
+    slice.vertical?.paintBackground(
+      canvas,
+      theme.primary,
+      backdrop ?? theme.background,
+    );
     // 行内底色也必须在选文、笔记和听书高亮之前画，不能放进后绘制的文字缓存。
     for (final fragment in slice.paintFragments) {
       if (fragment.frameOnly) continue;
@@ -196,7 +228,10 @@ class PageCanvas extends StatelessWidget {
     for (final rect in speechRects) {
       canvas.drawRect(rect, speechPaint);
     }
-    _SelectionPainter(rects: selectionRects).paint(canvas, layout.contentSize);
+    _SelectionPainter(
+      rects: selectionRects,
+      color: kSelectionHighlight,
+    ).paint(canvas, layout.contentSize);
     final painter = _PagePainter(
       links: ReaderLinkInk.appearance(layout.bookId, layout.content),
       slice: slice,
@@ -225,8 +260,9 @@ class PageCanvas extends StatelessWidget {
       SelectionHandlePainter.paintAt(
         canvas,
         Offset(caret.left, caret.bottom),
-        color: handleColor,
+        color: handleColor ?? theme.controlsColors.actionPrimary,
         lineHeight: caret.height,
+        columnWidth: caret.columnWidth,
       );
     }
   }
@@ -247,7 +283,7 @@ class PageHighlight {
 class _SelectionPainter extends CustomPainter {
   const _SelectionPainter({
     required this.rects,
-    this.color = kSelectionHighlight,
+    required this.color,
   });
 
   final List<Rect> rects;
@@ -265,9 +301,6 @@ class _SelectionPainter extends CustomPainter {
   bool shouldRepaint(_SelectionPainter oldDelegate) =>
       oldDelegate.rects != rects || oldDelegate.color != color;
 }
-
-/// 选区底色（沿用笔记高亮的浅蓝，深色主题下也看得清）
-const Color kSelectionHighlight = Color(0x66B7D3F6);
 
 class _PagePainter extends CustomPainter {
   final LinkAppearance? links;
@@ -290,6 +323,32 @@ class _PagePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (slice.vertical case final vertical?) {
+      final paper = backdrop ?? theme.background;
+      vertical.paint(
+        canvas,
+        theme.primary,
+        linkColor: readingLinkColor(theme),
+        adapt: !ReaderTextPainter.usesBackdropForInk(theme)
+            ? null
+            : (ink, rect) {
+                var surface = paper;
+                for (final frame in vertical.frames) {
+                  if (!frame.rect.contains(rect.center)) continue;
+                  if (frame.box.backgroundImage != null) return ink;
+                  final bg = frame.box.background;
+                  if (bg != null) {
+                    surface = Color.alphaBlend(
+                      adaptSurface(bg, paper),
+                      surface,
+                    );
+                  }
+                }
+                return adaptInk(ink, surface, theme.primary);
+              },
+      );
+      return;
+    }
     for (final fragment in slice.paintFragments) {
       if (fragment.frameOnly) continue;
       switch (fragment.block.kind) {

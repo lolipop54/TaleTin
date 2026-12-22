@@ -5,7 +5,10 @@ import 'package:xml/xml.dart';
 /// flutter_tex 的行内输出可能包含多个 SVG 和 mjx-break。把片段按共同
 /// 基线组合，避免只取第一个 SVG 丢失后面的等号、分式或运算项。
 /// 当前 flutter_svg 已支持 text，中文说明直接保留，不再转成位图。
-String prepareFormulaSvg(String output) {
+String prepareFormulaSvg(String output) => prepareFormulaSvgData(output).svg;
+
+/// 校验、合并时已经拿到了根元素，直接交回最终 viewBox，避免重新解析所有路径。
+({String svg, String? viewBox}) prepareFormulaSvgData(String output) {
   final wrapper = XmlDocument.parse('<formula>$output</formula>').rootElement;
   if (wrapper.descendants.whereType<XmlElement>().any(
     (e) => e.getAttribute('data-mml-node') == 'merror',
@@ -13,7 +16,9 @@ String prepareFormulaSvg(String output) {
     throw StateError('flutter_tex 无法解析此 MathML 结构');
   }
   final parts = wrapper.childElements.toList();
-  if (parts.length == 1 && parts.single.name.local == 'svg') return output;
+  if (parts.length == 1 && parts.single.name.local == 'svg') {
+    return (svg: output, viewBox: parts.single.getAttribute('viewBox'));
+  }
 
   var x = 0.0, baseline = 0.0, top = 0.0, bottom = 0.0, width = 0.0;
   final groups = <XmlElement>[];
@@ -49,11 +54,15 @@ String prepareFormulaSvg(String output) {
     width = math.max(width, x);
   }
   if (groups.isEmpty) throw StateError('flutter_tex 没有返回公式 SVG');
-  return XmlElement(XmlName('svg'), [
+  final combined = XmlElement(XmlName('svg'), [
     XmlAttribute(XmlName('xmlns'), 'http://www.w3.org/2000/svg'),
     XmlAttribute(XmlName('xmlns:xlink'), 'http://www.w3.org/1999/xlink'),
     XmlAttribute(XmlName('viewBox'), '0 $top $width ${bottom - top}'),
     XmlAttribute(XmlName('width'), '${width * .016}'),
     XmlAttribute(XmlName('height'), '${(bottom - top) * .016}'),
-  ], groups).toXmlString();
+  ], groups);
+  return (
+    svg: combined.toXmlString(),
+    viewBox: combined.getAttribute('viewBox'),
+  );
 }

@@ -35,6 +35,8 @@ class FlutterWindow : public Win32Window {
   FileDropTarget* file_drop_target_ = nullptr;
   std::unique_ptr<WindowsListening> listening_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> close_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> private_channel_;
+  std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> verification_;
   bool close_ready_ = false;
   bool close_pending_ = false;
   std::unique_ptr<ReaderWindowTrace> reader_window_trace_;

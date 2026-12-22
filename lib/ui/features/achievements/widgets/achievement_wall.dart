@@ -5,8 +5,8 @@ import '../../../../domain/rules/achievement_rules.dart';
 import '../../../../domain/services/reading_statistics_summary.dart';
 import 'achievement_details_dialog.dart';
 import '../../../core/theme/gt_tokens.dart';
+import '../../../core/widgets/brush_section_title.dart';
 import '../../../core/widgets/state_views.dart';
-import 'statistics_card.dart';
 
 ImageProvider achievementImage(AchievementRule rule, {int width = 256}) =>
     ResizeImage(AssetImage(rule.asset), width: width);
@@ -128,7 +128,7 @@ class AchievementWall extends StatelessWidget {
         spacing: GtSpacing.s6,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          const StatisticsSectionTitle('阅读勋章'),
+          const BrushSectionTitle('阅读勋章', atPageEdge: true),
           Text(
             '${achievementRules.where((r) => data.unlock(r.id) != null).length}/${achievementRules.length}',
             style: TextStyle(

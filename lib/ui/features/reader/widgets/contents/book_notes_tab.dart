@@ -1,5 +1,4 @@
 import 'package:taletin/core/diagnostics/app_errors.dart';
-import 'package:taletin/ui/core/widgets/gt_dialog_action.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -68,20 +67,18 @@ class _BookNotesTabState extends ConsumerState<BookNotesTab> {
     }
     return ListView.builder(
       shrinkWrap: true,
-      padding: const EdgeInsets.symmetric(horizontal: GtSpacing.s4),
+      padding: const EdgeInsets.fromLTRB(GtSpacing.s4, 6, GtSpacing.s4, 0),
       itemCount: visible.length,
       itemBuilder: (context, index) {
         final note = visible[index];
         return ReaderAnnotationItem(
           key: ValueKey(note.id),
-          chipLabel: note.color?.label ?? '文字笔记',
-          chipColor: highlightColorOf(note.color),
           date: annotationDate(note.updatedAt),
           quote: note.quote,
           body: note.body,
           quoteHighlight: note.color == null
               ? null
-              : pageHighlightColorOf(note.color),
+              : highlightColorOf(note.color),
           location: note.chapterTitle,
           onJump: () =>
               jumpToBookNote(ref, bookId, note, onJumped: widget.onJumped),
@@ -105,6 +102,8 @@ class _BookNotesTabState extends ConsumerState<BookNotesTab> {
             );
           },
           onDelete: () => deleteNote(context, ref, note),
+          onClear: () =>
+              clearBookEntries(context, ref, bookId, bookmarks: false),
         );
       },
     );
@@ -125,25 +124,12 @@ Future<void> deleteNote(
   Annotation note,
 ) async {
   final repository = ref.read(annotationRepositoryProvider);
-  final confirmed = await showDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('删除这条笔记？'),
-      content: const Text('摘录、想法和正文中的高亮会一起删除。'),
-      actions: [
-        GtDialogAction(
-          onPressed: () => Navigator.pop(context, false),
-          label: '取消',
-        ),
-        GtDialogAction(
-          role: GtDialogActionRole.danger,
-          onPressed: () => Navigator.pop(context, true),
-          label: '删除',
-        ),
-      ],
-    ),
+  final confirmed = await confirmEntryRemoval(
+    context,
+    title: '删除这条笔记？',
+    message: '摘录、想法和正文中的高亮会一起删除。',
   );
-  if (confirmed != true) return;
+  if (!confirmed) return;
   try {
     await repository.deleteAnnotation(note.id);
   } catch (appError, appStack) {

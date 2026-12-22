@@ -21,6 +21,7 @@ import '../../../core/theme/reading_theme.dart';
 import 'reader_settings_mapper.dart';
 import 'reader_view_model.dart';
 import '../../../../domain/models/book.dart';
+import '../../../../domain/models/picture_reading.dart';
 import 'reader_source_change.dart';
 import 'reader_session_view_model.dart';
 
@@ -33,6 +34,7 @@ class ReaderSettingsState {
     this.customBrightness,
     this.format,
     this.desktopColumns = false,
+    this.pictures,
   }) : fontSettings = settings;
 
   /// 全局排版参数；显示时按格式限制不支持的功能。
@@ -40,6 +42,7 @@ class ReaderSettingsState {
   final BookFormat? format;
   bool get pdf => format == BookFormat.pdf;
   final bool desktopColumns;
+  final PictureReading? pictures;
   static const desktopColumnsMinWidth = 900.0;
 
   bool get _windows => defaultTargetPlatform == TargetPlatform.windows;
@@ -68,6 +71,7 @@ class ReaderSettingsState {
       customBrightness: customBrightness,
       format: format,
       desktopColumns: useColumns,
+      pictures: pictures,
     );
   }
 
@@ -119,12 +123,16 @@ class ReaderSettingsState {
     fontFamily: ReadingFonts.resolve(
       _bookFonts ? 'sans-serif' : fontSettings.fontFamily,
     ),
-    bookEdges: !pdfMode && fontSettings.bookEdges,
+    bookEdges: pictures == null && !pdfMode && fontSettings.bookEdges,
     landscape: desktopColumns || fontSettings.landscape,
     // 滚动始终用单列。只调整本次显示，回到分页时仍能恢复保存的双列选项。
     landscapeSpread:
         !pdfMode &&
-        (_windows
+        (pictures != null
+            ? pictures!.options.spread &&
+                  _paged &&
+                  (_windows ? desktopColumns : fontSettings.landscape)
+            : _windows
             ? desktopColumns
             : fontSettings.landscapeSpread &&
                   (layoutMode.isOriginal || _paged)),
@@ -185,6 +193,29 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
   }
 
   BookFormat? _format;
+  PictureReading? _pictures;
+  Future<void> changePictures(PictureOptions Function(PictureOptions) update) =>
+      _save(() async {
+        final old = _pictures;
+        if (old == null) return;
+        final next = update(old.options);
+        await ref
+            .read(readingSettingsRepositoryProvider)
+            .savePictureOptions(bookId, next);
+        if (!ref.mounted) return;
+        final current = state.requireValue;
+        _pictures = PictureReading(old.index, next);
+        state = AsyncData(
+          ReaderSettingsState(
+            format: _format,
+            pictures: _pictures,
+            settings: current.fontSettings,
+            theme: current.theme,
+            brightness: current.brightness,
+            customBrightness: current.customBrightness,
+          ),
+        );
+      });
   bool get _pdf => _format == BookFormat.pdf;
   final _backgroundTextures = <String, ReadingBackgroundTexture>{};
   String? _pendingBackgroundId;
@@ -228,6 +259,7 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
       state = AsyncData(
         ReaderSettingsState(
           format: _format,
+          pictures: _pictures,
           settings: current.fontSettings,
           theme: theme,
           brightness: current.brightness,
@@ -245,6 +277,7 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
       state = AsyncData(
         ReaderSettingsState(
           format: _format,
+          pictures: _pictures,
           settings: current.fontSettings,
           theme: theme,
           brightness: current.brightness,
@@ -282,10 +315,23 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
     });
     final brightness = await ref.read(globalBrightnessProvider.future);
     final global = await ref.read(globalSettingsProvider.future);
-    _format = (await ref.read(bookRepositoryProvider).findById(bookId))?.format;
+    final book = await ref.read(bookRepositoryProvider).findById(bookId);
+    _format = book?.format;
+    _pictures = null;
+    if (book != null && book.format.isImageArchive) {
+      final (index, options) = await (
+        ref
+            .read(chapterContentRepositoryProvider)
+            .pictureIndex(bookId, book.contentVersion),
+        ref.read(readingSettingsRepositoryProvider).loadPictureOptions(bookId),
+      ).wait;
+      if (index == null || index.pages.isEmpty) throw StateError('图片集索引缺失');
+      _pictures = PictureReading(index, options);
+    }
     await _prepareFont(global.typography);
     return ReaderSettingsState(
       format: _format,
+      pictures: _pictures,
       settings: global.typography,
       theme: await _appearance(_resolveTheme(global)),
       brightness: brightness.value,
@@ -306,20 +352,21 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
     final current = state.value;
     if (current == null) return;
     final global = ref.read(globalSettingsProvider).requireValue;
+    final settings = global.typography;
     final resolved = _resolveTheme(global);
-    if (current.fontSettings == global.typography &&
-        current.theme.base == resolved) {
+    if (current.fontSettings == settings && current.theme.base == resolved) {
       return;
     }
-    if (prepare && current.fontSettings != global.typography) {
-      await _prepareSettings(global.typography);
+    if (prepare && current.fontSettings != settings) {
+      await _prepareSettings(settings);
     }
     final theme = await _appearance(resolved);
     if (!ref.mounted) return;
     state = AsyncData(
       ReaderSettingsState(
         format: _format,
-        settings: global.typography,
+        pictures: _pictures,
+        settings: settings,
         theme: theme,
         brightness: current.brightness,
         customBrightness: current.customBrightness,
@@ -372,7 +419,7 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
 
   void setFontSize(int size) => _applySettings((s) => s.withFontSize(size));
 
-  void setLineHeight(double value) => _applySettings(
+  void setLineHeight(double value, {bool continuous = false}) => _applySettings(
     (o) => o.copyWith(
       // 面板按 0.1 步进，存进去也保持这个精度
       lineHeight: ((value * 10).round() / 10).clamp(
@@ -380,11 +427,15 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
         ReadingLimits.maxLineHeight,
       ),
     ),
+    merge: continuous ? 'lineHeight' : null,
   );
 
   /// 段落间距按像素调整，保存时换算为当前字号对应的 em。
-  void setParagraphGap(double pixels) =>
-      _applySettings((s) => s.copyWith(paragraphGapEm: pixels / s.fontSize));
+  void setParagraphGap(double pixels, {bool continuous = false}) =>
+      _applySettings(
+        (s) => s.copyWith(paragraphGapEm: pixels / s.fontSize),
+        merge: continuous ? 'paragraphGap' : null,
+      );
 
   void setPagePadding(double value) => _applySettings(
     (o) => o.copyWith(
@@ -395,10 +446,7 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
     ),
   );
 
-  void adjustPageMargin(
-    ReaderMarginEdge edge,
-    int steps,
-  ) => _applySettings(
+  void adjustPageMargin(ReaderMarginEdge edge, int steps) => _applySettings(
     (s) => s.copyWith(
       pageMargins: s.pageMargins.adjust(
         edge,
@@ -457,6 +505,10 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
         _pdf ? s.copyWith(pdfLayoutMode: mode) : s.copyWith(layoutMode: mode),
   );
 
+  /// 和字号共用全局写入队列。旧书的单独方向保留在存储中，不覆盖全局值。
+  void setWritingMode(ReaderWritingMode mode) =>
+      _applySettings((s) => s.copyWith(writingMode: mode));
+
   void setPageTurnEffect(PageTurnEffect effect) {
     final pdfMode = state.value?.pdfMode == true;
     _applySettings(
@@ -495,6 +547,7 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
       state = AsyncData(
         ReaderSettingsState(
           format: _format,
+          pictures: _pictures,
           settings: current.fontSettings,
           theme: current.theme,
           brightness: brightness.value,
@@ -508,14 +561,38 @@ class ReaderSettingsNotifier extends AsyncNotifier<ReaderSettingsState> {
   Future<void> restoreGlobal() => _save(_refreshGlobal);
 
   /// 两处入口共用全局写入队列，从最新值修改本次字段。
+  final _spacingRequests = <String, Object>{};
+
   Future<void> _applySettings(
+    ReadingSettings Function(ReadingSettings) change, {
+    String? merge,
+  }) {
+    if (merge == null) return _save(() => _publish(change));
+    // 保留每个滑块最后一次输入。延时从点击时刻算，连续点击不会逐个排队等待。
+    final ticket = Object();
+    _spacingRequests[merge] = ticket;
+    final hold = ref.keepAlive();
+    final ready = Future<void>.delayed(const Duration(milliseconds: 90));
+    return _save(() async {
+      try {
+        await ready;
+        if (!ref.mounted || _spacingRequests[merge] != ticket) return;
+        _spacingRequests.remove(merge);
+        await _publish(change);
+      } finally {
+        hold.close();
+      }
+    });
+  }
+
+  Future<void> _publish(
     ReadingSettings Function(ReadingSettings) change,
-  ) => _save(() async {
+  ) async {
     await ref
         .read(globalSettingsProvider.notifier)
         .change(change, prepare: _prepareSettings);
     await _refreshGlobal(prepare: false);
-  });
+  }
 }
 
 /// 按书管理画面资源，设置值共用全局，退出阅读释放资源。
