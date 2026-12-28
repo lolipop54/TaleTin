@@ -2,6 +2,48 @@ part of 'indexed_chapter_reader.dart';
 
 /// 图片书与 PDF 的单页资源都按需写入同一套可回收缓存。
 extension _IndexedPageResources on IndexedChapterReader {
+  // 独立图片页和 XHTML 插图共用按需解压、只读查询和缓存逻辑。
+  ResolvedImage? _resolveBookImage(
+    EpubArchive archive,
+    String entry, {
+    required bool textOnly,
+    required bool deferImages,
+  }) {
+    final size = index.images[entry];
+    if (deferImages && size != null) {
+      return ResolvedImage.fromIndex('res/$entry', size);
+    }
+    if (cache != null && size != null) {
+      if (!textOnly) return _prepareImage(entry);
+      return ResolvedImage(
+        resourcePath: 'res/$entry',
+        width: size[0] < 0 ? 0 : size[0],
+        height: size[1] < 0 ? 0 : size[1],
+        svgRatioOnly: size.length > 2 ? size[2] == 1 : null,
+      );
+    }
+    if (size != null && size[0] < 0) {
+      if (textOnly) {
+        return ResolvedImage(resourcePath: 'res/$entry', width: 0, height: 0);
+      }
+      final bytes = archive.readBytes(entry);
+      final resolved = sniffImageSize(bytes);
+      // 正文根目录在 open 时保存，外部源文件旁边不写任何产物。
+      final resource = File(
+        p.join(
+          verification.file.parent.path,
+          'res',
+          publicationCachePath(entry),
+        ),
+      );
+      resource.parent.createSync(recursive: true);
+      resource.writeAsBytesSync(bytes, flush: false);
+      final size = index.images[entry] = resolved.toIndex();
+      return ResolvedImage.fromIndex('res/$entry', size);
+    }
+    return size == null ? null : ResolvedImage.fromIndex('res/$entry', size);
+  }
+
   Future<void> _preparePageResources(
     ChapterContent content,
     PublicationCache store,

@@ -43,7 +43,19 @@ class RecoveryReport {
 }
 
 class RecoverLibrary {
-  RecoverLibrary({required this.books, required this.storage});
+  RecoverLibrary({required this.books, required this.storage, this.forgetBook});
+  final Future<void> Function(String id)? forgetBook;
+
+  Future<bool> _cleanup(String id) async {
+    // 仅有缓存的书可能从未建立 library/<id>。失败保留任务，不影响书架启动。
+    try {
+      await forgetBook?.call(id);
+      final path = await storage.bookDirectoryPath(id);
+      return !(await storage.deleteRecursivelyWithSize(path)).failed;
+    } on Object {
+      return false;
+    }
+  }
 
   final BookRepository books;
   final ImportStorage storage;
@@ -57,21 +69,13 @@ class RecoverLibrary {
     var removedBookDirs = 0;
     for (final job in jobs) {
       if (job.stage == 'deleting' && job.targetBookId != null) {
-        final directory = await storage.bookDirectoryPath(job.targetBookId!);
-        if (Directory(directory).existsSync()) {
-          final result = await storage.deleteRecursivelyWithSize(directory);
-          if (result.failed) continue;
-          removedBookDirs++;
-        }
+        if (!await _cleanup(job.targetBookId!)) continue;
+        removedBookDirs++;
       }
       await books.deleteJob(job.id);
     }
     for (final book in await books.deletedBooks()) {
-      final dir = await storage.bookDirectoryPath(book.id);
-      if (!Directory(dir).existsSync()) continue;
-      final result = await storage.deleteRecursivelyWithSize(dir);
-      if (result.failed) continue;
-      removedBookDirs++;
+      if (await _cleanup(book.id)) removedBookDirs++;
     }
     await books.purgeOrphanChapters();
 
@@ -80,7 +84,8 @@ class RecoverLibrary {
     var releasedTxtBytes = 0;
     for (final book in libraryBooks) {
       // 已保存来源、尚未完成目录的书在重启后仍可开书准备，不能标成正文丢失。
-      if (book.status == BookStatus.preparing) continue;
+      // 在线链接没有本地正文目录，不能以此判断书籍失效。
+      if (book.isOnline || book.status == BookStatus.preparing) continue;
       final content = p.join(
         await storage.bookDirectory(book.id),
         'content',

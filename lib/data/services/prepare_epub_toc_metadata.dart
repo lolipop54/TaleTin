@@ -67,6 +67,7 @@ Future<void> prepareEpubTocMetadata({
         format: BookFormat.epub,
         sourcePath: source.path,
         displayName: displayName,
+        preserveLegacyChapterBoundaries: index.imagePages.isEmpty,
         workDir: temporary.path,
         contentVersion: kContentVersion,
         indexedContent: true,
@@ -127,6 +128,9 @@ Future<void> validateEpubTocMetadata(
         format: BookFormat.epub,
         sourcePath: source,
         displayName: 'source.epub',
+        // 用备份建档时的章序核验。旧书忽略独立图片页，后续章节的编号也不同。
+        preserveLegacyChapterBoundaries:
+            (stored['imagePages'] as List?)?.isNotEmpty != true,
         workDir: temporary.path,
         contentVersion: kContentVersion,
         indexedContent: true,

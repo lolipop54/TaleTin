@@ -5,6 +5,9 @@
 library;
 
 import 'dart:convert';
+
+import '../../domain/services/content_session.dart';
+
 import 'dart:io';
 import 'dart:isolate';
 
@@ -36,10 +39,12 @@ Future<Map<String, String>> _resolveLegacyTitlesInBackground(
 ) => Isolate.run(() => EpubParser.resolveLegacyTitles(source, candidates));
 
 class DriftBookRepository implements BookRepository {
-  DriftBookRepository(this._db, {this.libraryRoot});
+  DriftBookRepository(this._db, {this.libraryRoot, this.catalog});
 
   final AppDatabase _db;
   final String? libraryRoot;
+  // 活动内容优先于持久清单。只读回调，不由界面维护第二份章表。
+  final ContentCatalog? Function(String id)? catalog;
   late final _sourceIntegrity = BookSourceIntegrity(libraryRoot);
   final _checkedTitles = <String>{};
 
@@ -164,6 +169,47 @@ class DriftBookRepository implements BookRepository {
         : jsonDecode(row.valueJson) as Map<String, dynamic>;
   }
 
+  /// 仅补齐原链接的资料。编辑标记和用户当前输入必须在同一事务中读取。
+  Future<void> completeLinkedBook(
+    String id,
+    String hash,
+    ContentCatalog catalog, {
+    required String title,
+    required String author,
+  }) => _db.transaction(() async {
+    if (!hash.startsWith('cloud:')) return;
+    Expression<bool> same($BooksTable b) =>
+        b.id.equals(id) &
+        b.sourceHash.equals(hash) &
+        b.status.equals(BookStatus.active.code);
+    final row = await (_db.select(_db.books)..where(same)).getSingleOrNull();
+    if (row == null) return;
+    final edited = await _loadEditedInfo(id);
+    final name = title.isNotEmpty && !edited.containsKey('originalTitle')
+        ? title
+        : row.title;
+    final writer =
+        author.isNotEmpty &&
+            edited['authorEdited'] != true &&
+            row.author.isEmpty
+        ? author
+        : row.author;
+    if (row.author == writer &&
+        row.title == name &&
+        row.textLength == catalog.textLength &&
+        row.chapterCount == catalog.chapters.length) {
+      return;
+    }
+    await (_db.update(_db.books)..where(same)).write(
+      BooksCompanion(
+        title: Value(name),
+        author: Value(writer),
+        textLength: Value(catalog.textLength),
+        chapterCount: Value(catalog.chapters.length),
+      ),
+    );
+  });
+
   /// 书架观察流：旧版已删除记录不出现（设计文档 7.3），并带上阅读进度。
   ///
   /// 进度来自 `reading_positions`，所以那张表变化时也要重新发一次，
@@ -286,8 +332,11 @@ class DriftBookRepository implements BookRepository {
     if (row == null) return null;
     final covers = await DriftBookCoverRepository.load(_db, [id]);
     final defaults = await DriftBookCoverRepository.loadDefaults(_db);
+    final current = catalog?.call(id);
     return _sourceIntegrity.check(
       bookFromRow(row).copyWith(
+        chapterCount: current?.chapters.length,
+        textLength: current?.textLength,
         coverChoice: BookCoverChoice.resolve(
           covers[id],
           defaults[BookFormat.fromCode(row.format)],
@@ -298,6 +347,8 @@ class DriftBookRepository implements BookRepository {
 
   @override
   Future<List<Chapter>> chaptersOf(String bookId) async {
+    final current = catalog?.call(bookId);
+    if (current != null) return current.chapters;
     final rows =
         await (_db.select(_db.chapters)
               ..where((t) => t.bookId.equals(bookId))

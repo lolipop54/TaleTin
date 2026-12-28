@@ -83,7 +83,7 @@ extension _PageTurnFollowUp on _PageTurnAreaState {
         (widget.inputAllowed?.call() ?? true) &&
         (widget.canTurnToward?.call(_readingDirection(direction)) ?? true);
     final reason = _inputBlockReason();
-    final queued = allowed && reason != null && fast;
+    final queued = _canContinueAnimation && allowed && reason != null && fast;
     if (ReaderTurnStateDiagnostics.tracingWheel) {
       ReaderTurnStateDiagnostics.record(
         queued

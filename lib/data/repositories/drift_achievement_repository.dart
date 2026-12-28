@@ -20,16 +20,8 @@ class DriftAchievementRepository implements AchievementRepository {
       )
       .map((_) {});
 
-  @override
-  Future<AchievementEvaluation> evaluate({
-    bool silently = false,
-  }) => db.transaction(() async {
-    final ids = achievementRules.map((r) => r.id).toSet();
-    // 用户要求清除旧版成就。只删除勋章记录，实际阅读统计和已读记录保留。
-    await db.customStatement(
-      'DELETE FROM achievements WHERE rule_version < ? OR achievement_id NOT IN (${List.filled(ids.length, '?').join(',')})',
-      [achievementRuleVersion, ...ids],
-    );
+  /// 普通书籍备份也用同一口径核对成就，不给副本新增解锁记录。
+  Future<AchievementFacts> readFacts() async {
     // 面板收放会暂停/恢复计时，并触发本次检查。四类成就只需要每日汇总
     // 和已读记录；不要在动画期间把全部历史会话、片段解码成 Dart 对象。
     final days = await db
@@ -48,7 +40,20 @@ class DriftAchievementRepository implements AchievementRepository {
       segments: const [],
     );
     final completions = await DriftBookCompletionRepository(db).load();
-    final facts = await computeAchievementFacts(stats, completions);
+    return computeAchievementFacts(stats, completions);
+  }
+
+  @override
+  Future<AchievementEvaluation> evaluate({
+    bool silently = false,
+  }) => db.transaction(() async {
+    final ids = achievementRules.map((r) => r.id).toSet();
+    // 用户要求清除旧版成就。只删除勋章记录，实际阅读统计和已读记录保留。
+    await db.customStatement(
+      'DELETE FROM achievements WHERE rule_version < ? OR achievement_id NOT IN (${List.filled(ids.length, '?').join(',')})',
+      [achievementRuleVersion, ...ids],
+    );
+    final facts = await readFacts();
     if (silently) {
       await db.customStatement(
         'UPDATE achievements SET presented=1 WHERE presented=0',

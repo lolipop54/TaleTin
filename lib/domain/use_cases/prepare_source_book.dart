@@ -39,6 +39,7 @@ class PrepareSourceBook {
     var book = await books.findById(id);
     if (book != null) {
       BookOpeningDiagnostics.identify(id, book.format.code, book.sizeBytes);
+      if (book.isOnline && book.status == BookStatus.active) return book;
       // 显式重新解析也可能正在发布文件；等同一任务完成后再看新索引和数据库。
       final pending = importer.pendingForBook(book);
       if (pending != null) {

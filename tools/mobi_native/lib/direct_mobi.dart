@@ -7,6 +7,40 @@ import 'package:ffi/ffi.dart';
 
 import 'src/third_party/extract.g.dart';
 
+@Native<Int Function(Pointer<gt_mobi_session>)>(
+  symbol: 'gt_mobi_cloud_plan',
+  assetId: 'package:mobi_native/mobi_native',
+)
+external int _cloudPlan(Pointer<gt_mobi_session> session);
+
+@Native<Int Function(Pointer<gt_mobi_session>)>(
+  symbol: 'gt_mobi_navigation_ranges',
+  assetId: 'package:mobi_native/mobi_native',
+)
+external int _navigationRanges(Pointer<gt_mobi_session> session);
+
+@Native<Int Function(Pointer<gt_mobi_session>, Uint32, Pointer<Uint8>, Size)>(
+  symbol: 'gt_mobi_cloud_decode',
+  assetId: 'package:mobi_native/mobi_native',
+)
+external int _cloudDecode(
+  Pointer<gt_mobi_session> session,
+  int number,
+  Pointer<Uint8> data,
+  int size,
+);
+
+@Native<Int Function(Pointer<gt_mobi_session>, Uint32, Pointer<Uint8>, Size)>(
+  symbol: 'gt_mobi_cloud_resource',
+  assetId: 'package:mobi_native/mobi_native',
+)
+external int _cloudResource(
+  Pointer<gt_mobi_session> session,
+  int number,
+  Pointer<Uint8> data,
+  int size,
+);
+
 /// Range reader for one worker isolate. Headers and HUFF/CDIC dictionaries stay
 /// resident; a requested text/resource record is released after its result copy.
 class DirectMobi implements Finalizable {
@@ -85,6 +119,12 @@ class DirectMobi implements Finalizable {
     }
   }
 
+  /// Original labels and byte or fragment targets, without body records.
+  String? readNavigationRanges() {
+    _checkStatus(_navigationRanges(_handle));
+    return gt_mobi_result_size(_handle) == 0 ? null : utf8.decode(_result());
+  }
+
   /// Returns multi-record NCX titles without reading the body.
   String? readNavigationTitles() {
     _checkStatus(gt_mobi_navigation_titles(_handle));
@@ -159,6 +199,31 @@ class DirectMobi implements Finalizable {
   int recordSize(int number) {
     _checkRecord(number);
     return gt_mobi_record_size(_handle, number);
+  }
+
+  Uint32List cloudPlan() {
+    _checkStatus(_cloudPlan(_handle));
+    return Uint32List.sublistView(_result());
+  }
+
+  Uint8List decodeRemoteRecord(
+    int number,
+    Uint8List bytes, {
+    bool resource = false,
+  }) {
+    _checkRecord(number);
+    final data = malloc<Uint8>(bytes.length);
+    try {
+      data.asTypedList(bytes.length).setAll(0, bytes);
+      _checkStatus(
+        resource
+            ? _cloudResource(_handle, number, data, bytes.length)
+            : _cloudDecode(_handle, number, data, bytes.length),
+      );
+      return _result();
+    } finally {
+      malloc.free(data);
+    }
   }
 
   Uint8List readRecord(int number) => _read(number, 0);

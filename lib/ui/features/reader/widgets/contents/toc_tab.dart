@@ -8,6 +8,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/gt_tokens.dart';
 import '../../../../core/widgets/frame_fade.dart';
+import '../../../../core/widgets/book_loading.dart';
+import '../../../../../app/di/app_providers.dart';
+import '../../../../../domain/repositories/chapter_content_repository.dart';
 import '../../../../core/widgets/gt_icon.dart';
 import '../../view_models/reader_session_view_model.dart';
 import '../../view_models/reader_view_model.dart';
@@ -73,11 +76,15 @@ class _TocTabState extends ConsumerState<TocTab> {
     final session = ref.watch(readerSessionProvider(widget.bookId)).value;
     final notifier = ref.read(readerSessionProvider(widget.bookId).notifier);
     final query = widget.query.trim();
-    final currentChapterId = session?.chapter.id;
+    final source = ref
+        .read(chapterContentRepositoryProvider)
+        .session(widget.bookId);
+    final incomplete = source?.current.complete == false;
     final tree = ref.watch(
       tocVolumesProvider((
         tocAsync.value ?? const <TocNode>[],
-        session?.book.format.code == 'pdf' && (tocAsync.value?.isEmpty ?? true)
+        (session?.book.format.code == 'pdf' || incomplete) &&
+                (tocAsync.value?.isEmpty ?? true)
             ? const <Chapter>[]
             : session?.chapters ?? const <Chapter>[],
         txtSections.value ?? const <String, List<TxtTocSection>>{},
@@ -105,11 +112,15 @@ class _TocTabState extends ConsumerState<TocTab> {
         )) {
       currentEntry = null;
     }
+    final currentChapterId = incomplete && currentEntry != null
+        ? currentEntry.chapterId
+        : session?.chapter.id;
     final currentTocTitle =
         currentEntry?.title ?? currentTocTitleOf(session, volumes);
     final currentAnchorId = currentEntry?.anchorId;
     final target = (currentChapterId, currentAnchorId, currentTocTitle);
     final volumesChanged = !identical(_defaultVolumes, volumes);
+    final growing = _defaultTarget == target && _defaultVolumes != null;
     if (volumesChanged || _defaultTarget != target) {
       _defaultVolumes = volumes;
       _defaultTarget = target;
@@ -128,10 +139,12 @@ class _TocTabState extends ConsumerState<TocTab> {
         if (currentVolume >= 0 && volumes[currentVolume].collapsible)
           currentVolume,
       };
-      _expanded = null;
-      _expandedSections = null;
+      if (!growing) {
+        _expanded = null;
+        _expandedSections = null;
+      }
     }
-    if (volumesChanged || _expansionQuery != query) {
+    if ((volumesChanged && !growing) || _expansionQuery != query) {
       _expansionQuery = query;
       // 新搜索按是否存在匹配章节决定默认开合，不改变普通目录的状态。
       _searchExpanded = null;
@@ -185,6 +198,19 @@ class _TocTabState extends ConsumerState<TocTab> {
     final metrics = TocRowMetrics.resolve(context, colors);
     final extents = [for (final row in rows) metrics.extentOf(row)];
 
+    if (incomplete) {
+      if (source != null && source.current.error != null && volumes.isEmpty) {
+        return Center(
+          child: GtButton(
+            onPressed: source.prepareIndex,
+            child: const Text('重试'),
+          ),
+        );
+      }
+      if (volumes.isEmpty && incomplete) {
+        return const Center(child: BookLoading());
+      }
+    }
     if (session == null ||
         _shownRows == null ||
         (tocAsync.isLoading && !tocAsync.hasValue)) {
@@ -231,7 +257,11 @@ class _TocTabState extends ConsumerState<TocTab> {
 
   Widget _orderBar(BuildContext context, int chapterCount, BookFormat format) {
     final pdf = format == BookFormat.pdf;
+    final source = ref
+        .read(chapterContentRepositoryProvider)
+        .session(widget.bookId);
     final colors = context.gtColors;
+    final scanning = source?.current.phase == ContentPhase.preparing;
     return Padding(
       padding: EdgeInsets.fromLTRB(
         GtSpacing.s5,
@@ -242,14 +272,29 @@ class _TocTabState extends ConsumerState<TocTab> {
       ),
       child: Row(
         children: [
+          if (scanning) ...[
+            const SizedBox.square(
+              dimension: 12,
+              child: CircularProgressIndicator(strokeWidth: 1.5),
+            ),
+            const SizedBox(width: GtSpacing.s2),
+          ],
           Expanded(
             child: Text(
               pdf || format.isImageArchive
                   ? '共$chapterCount项'
+                  : scanning || source?.current.error != null
+                  ? '$chapterCount章'
                   : '共$chapterCount章',
               style: GtText.caption(colors.textMuted).copyWith(fontSize: 12),
             ),
           ),
+          if (source != null && source.current.error != null)
+            GtButton(
+              style: GtButton.compactStyle,
+              onPressed: source.prepareIndex,
+              child: const Text('重试'),
+            ),
           if (widget.leadingAction != null) widget.leadingAction!,
           GtButton(
             key: const Key('toc-order-button'),
@@ -475,7 +520,9 @@ class _TocTabState extends ConsumerState<TocTab> {
     final titleButton = GtButton.raw(
       onPressed: () async {
         final onJumped = widget.onJumped;
-        if (onJumped == null) ref.read(readerProvider.notifier).closePanel(collapseControls: true);
+        if (onJumped == null) {
+          ref.read(readerProvider.notifier).closePanel(collapseControls: true);
+        }
         await notifier.goToChapterFromToc(
           chapter.chapterId,
           title: chapter.title,

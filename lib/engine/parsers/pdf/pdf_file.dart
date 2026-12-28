@@ -39,6 +39,27 @@ class PdfFile {
   }
 
   static Future<void>? _initializing;
+
+  /// PDFium 在后台按文件偏移索取数据，沿用本地的逐页测量和绘制队列。
+  static Future<PdfFile> openRemote(
+    String identity,
+    int length,
+    Future<int> Function(Uint8List, int, int) read,
+  ) async {
+    await (_initializing ??= pdfrxInitialize(
+      tmpPath: Directory.systemTemp.path,
+    ));
+    return PdfFile._(
+      await PdfDocument.openCustom(
+        sourceName: identity,
+        fileSize: length,
+        read: read,
+        maxSizeToCacheOnMemory: 0,
+        useProgressiveLoading: true,
+      ),
+    );
+  }
+
   static Future<PdfFile> open(String path, {bool progressive = false}) async {
     // Android后台isolate没有HOME环境变量；显式使用系统临时目录，且不复制源书。
     await traceReaderWork(

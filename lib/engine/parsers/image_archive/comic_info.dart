@@ -16,7 +16,18 @@ class ComicInfo {
     final path = zip.metadata;
     if (path == null) return info;
     try {
-      final source = decodeTextBytes(zip.read(path, limit: 1024 * 1024));
+      return parse(
+        decodeTextBytes(zip.read(path, limit: 1024 * 1024)),
+        zip.images.length,
+      );
+    } catch (_) {
+      return info;
+    }
+  }
+
+  static ComicInfo parse(String source, int imageCount) {
+    final info = ComicInfo();
+    try {
       if (source.contains('<!DOCTYPE')) return info;
       final root = XmlDocument.parse(source).rootElement;
       if (root.name.local != 'ComicInfo') return info;
@@ -30,7 +41,7 @@ class ComicInfo {
       if (pages != null) {
         for (final page in pages.findElements('Page')) {
           final index = int.tryParse(page.getAttribute('Image') ?? '');
-          if (index == null || index < 0 || index >= zip.images.length) {
+          if (index == null || index < 0 || index >= imageCount) {
             continue;
           }
           if (page.getAttribute('Type') == 'FrontCover') info.cover ??= index;

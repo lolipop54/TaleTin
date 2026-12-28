@@ -15,6 +15,13 @@ extension _PageTurnInput on _PageTurnAreaState {
   /// 甩动判定速度（像素/秒）。
   static const double _flingVelocity = 420;
 
+  // 只在已有画面的动画交接期接受接续动作。等待数据和排版时不累计点击。
+  bool get _canContinueAnimation =>
+      _controller.isAnimating &&
+      (_fold != null ||
+          _neighbour != null ||
+          _direction != null && _adjacentWidget(_direction!) != null);
+
   String? _inputBlockReason() {
     if (_finishingInput) return 'finishing';
     if (_committing) return 'committing';
@@ -97,7 +104,8 @@ extension _PageTurnInput on _PageTurnAreaState {
         _ignorePointer = true;
         return;
       }
-      if (blockReason != null &&
+      if (_canContinueAnimation &&
+          blockReason != null &&
           blockReason != 'pageNotReady' &&
           event.buttons == kPrimaryButton &&
           _rapidEnabled &&
@@ -181,6 +189,13 @@ extension _PageTurnInput on _PageTurnAreaState {
     child: ReaderDragDetector(
       onTapUp: (details) {
         _stallEvent('gesture.tap');
+        // 网络等待时只响应中央菜单。按下时还不能翻页的手势不会在稍后重放。
+        if (_ignorePointer && _followingPointer == null) {
+          if (_tapDirection(details.localPosition.dx, width) == null) {
+            widget.onCenterTap();
+          }
+          return;
+        }
         if (_followingPointer case final following?) {
           _followingPointer = null;
           final direction = _tapDirection(details.localPosition.dx, width);
@@ -338,7 +353,9 @@ extension _PageTurnInput on _PageTurnAreaState {
     if (followUp && !_rapidEnabled) return;
     final direction = _tapDirection(details.localPosition.dx, width);
     if (direction != null) {
-      if (widget.canTurnToward?.call(_readingDirection(direction)) == false) return;
+      if (widget.canTurnToward?.call(_readingDirection(direction)) == false) {
+        return;
+      }
       if (!followUp && (widget.inputAllowed?.call() ?? true)) {
         _rememberTurnInput();
       }
@@ -468,8 +485,7 @@ extension _PageTurnInput on _PageTurnAreaState {
           : PageTurnDirection.backward;
       // 相邻页可能还没排好：这时不推移画面，手势照常走完，
       // 松手按累计位移与甩动判定是否翻页（章首往回拖不会再没反应）
-      _neighbour =
-          neighbour ?? _adjacentWidget(_direction!);
+      _neighbour = neighbour ?? _adjacentWidget(_direction!);
       if (!widget.spread && !forward && widget.effect == PageTurnEffect.curl) {
         // 单页回翻从纸边中部展开。双页由绘制层镜像左页，沿用起手时的书角或纸边。
         _edgeCurl = true;

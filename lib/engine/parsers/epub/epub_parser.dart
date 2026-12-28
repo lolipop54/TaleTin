@@ -72,6 +72,8 @@ class EpubParser {
     Future<String>? pendingDigest,
     Map<String, String> publicationDigests = const {},
     EpubArchive? entryArchive,
+    // 只生成在线索引时不预写全书分节，正文按实际阅读章节准备。
+    bool prepareReadingSections = true,
     Map<String, Object> mobiIndex = const {},
     int? tocRevision,
   }) async {
@@ -92,7 +94,13 @@ class EpubParser {
     timing?.mark('zip_open');
     try {
       final opfPath = EpubPackage.readOpfPath(archive);
-      final package = EpubPackage.parse(archive, opfPath);
+      final package = EpubPackage.parse(
+        archive,
+        opfPath,
+        allowBitmapSpine:
+            request.format == BookFormat.epub &&
+            !request.preserveLegacyChapterBoundaries,
+      );
       final workDir = request.workDir;
       final resourceDir = p.join(workDir, 'res');
 
@@ -109,16 +117,18 @@ class EpubParser {
       };
       timing?.mark('package_metadata');
       final imageCache = <String, ResolvedImage>{};
-      final remotePictures = request.format == BookFormat.epub ? <String>{} : null;
+      final imagePages = <String>{};
+      final remotePictures = request.format == BookFormat.epub
+          ? <String>{}
+          : null;
       var deferredImageBytes = 0;
 
       ResolvedImage? resolveImage(String entryPath) {
         final cached = imageCache[entryPath];
         if (cached != null) return cached;
         final mediaType = mediaTypes[entryPath];
-        if (mediaType != null &&
-            !mediaType.startsWith('image/') &&
-            !entryPath.toLowerCase().endsWith('.svg')) {
+        if (!publicationImageEntry(entryPath, mediaType) &&
+            !imagePages.contains(entryPath)) {
           return null;
         }
         if (!archive.contains(entryPath)) return null;
@@ -185,28 +195,14 @@ class EpubParser {
       final tocRecovery = TocTargetRecovery(rawToc);
       if (rawToc.isEmpty) warnings.add(warningNoToc);
 
-      final tocFragments = <String, List<String>>{};
-      void collectFragments(List<RawTocEntry> nodes) {
-        for (final node in nodes) {
-          if (node.href != null) {
-            tocFragments
-                .putIfAbsent(node.href!, () => [])
-                .add(node.fragment ?? '');
-          }
-          collectFragments(node.children);
-        }
-      }
-
-      collectFragments(rawToc);
       // 单条目录也可能指向章中。沿用统计正文时已经打开的文档，
       // 避免首次开书时再逐章解析。核验旧版 Kindle 备份仍使用旧规则。
       final prepareSingleAnchors =
           request.format == BookFormat.epub ||
           (request.format.isMobi && revision >= kKindleSingleAnchorRevision);
-      tocFragments.removeWhere(
-        (_, fragments) =>
-            (!prepareSingleAnchors && fragments.length < 2) ||
-            fragments.every((fragment) => fragment.isEmpty),
+      final tocFragments = publicationTocFragments(
+        rawToc,
+        includeSingle: prepareSingleAnchors,
       );
       final tocPositions = <String, Map<String, double?>>{};
       final tocHeadings = <String, Map<String, double>>{};
@@ -235,12 +231,13 @@ class EpubParser {
       final coverPaths = <String>{};
       final coverEntries = package.coverEntries;
       final verticalOpening = request.format == BookFormat.epub
-          ? verticalOpeningCount(archive, package) : null;
+          ? verticalOpeningCount(archive, package)
+          : null;
       final sources = <String, List<Object>>{};
       final spineHrefs = <String, String>{};
       final total = package.spine.length;
       var shownPercent = -1;
-      var batchStart = 0;
+      var nextStatistic = 0;
       var preparedStatistics = <XhtmlBlocks>[];
       // 只有新建 Kindle 直接读取索引才带 mobiIndex。备份核验和旧书不暂存正文。
       final sectionSources =
@@ -272,9 +269,18 @@ class EpubParser {
         );
         timing?.mark('chapter_setup');
         final XhtmlBlocks result;
-        if (request.indexedContent) {
-          if (index == batchStart + preparedStatistics.length) {
-            batchStart = index;
+        if (!item.isXhtml) {
+          // OPF 已核对条目存在。和正文插图一样只登记来源，阅读时再取原图。
+          imagePages.add(item.entryPath);
+          final image = resolveImage(item.entryPath)!;
+          result = XhtmlBlocks(
+            blocks: [image.pageBlock()],
+            headingTitle: null,
+            warnings: const {},
+          );
+        } else if (request.indexedContent) {
+          if (nextStatistic == preparedStatistics.length) {
+            nextStatistic = 0;
             final texts = <String>[], paths = <String>[];
             final rawSources = <Uint8List>[];
             final rawHtml = ProcessingFeatures.rawHtml;
@@ -284,6 +290,8 @@ class EpubParser {
             // 小批并行，避免把所有章节及 DOM 同时保留在内存里。
             // 单个较大的章节照常解析，其余每批最多 16 章／约 512 Ki 字符。
             for (var at = index; at < total && paths.length < 16; at++) {
+              // 批次只统计 XHTML。图片在外层依次交付，不切断文字批次，也不占用统计结果。
+              if (!package.spine[at].isXhtml) continue;
               final path = package.spine[at].entryPath;
               // MOBI在同一小批中并行整理HTML；原书单章读取入口保持原样。
               // 批量阶段先按来源声明大小限量，真实输出仍由归档逐项核对。
@@ -365,7 +373,7 @@ class EpubParser {
               }
             }
           }
-          result = preparedStatistics[index - batchStart];
+          result = preparedStatistics[nextStatistic++];
         } else {
           final source =
               navigationDocuments.remove(item.entryPath) ??
@@ -378,7 +386,7 @@ class EpubParser {
         warnings.addAll(result.warnings);
         if (result.singleImagePath != null) coverPaths.add(item.entryPath);
 
-        final title = _chapterTitle(
+        final title = chapterTitle(
           tocTitles[item.entryPath],
           result,
           package.coverItem?.entryPath,
@@ -451,7 +459,7 @@ class EpubParser {
       }
 
       rawToc = tocRecovery.recover(rawToc);
-      var tocNodes = _buildToc(
+      var tocNodes = buildToc(
         rawToc,
         spineHrefs,
         chapters,
@@ -474,6 +482,7 @@ class EpubParser {
         final finalTitles = collectTocTitles(tocNodes);
         for (final MapEntry(key: path, value: chapterId)
             in spineHrefs.entries) {
+          if (imagePages.contains(path)) continue;
           final titles = finalTitles[chapterId];
           if (titles == null || (!prepareSingleAnchors && titles.length < 2)) {
             continue;
@@ -539,7 +548,9 @@ class EpubParser {
           isCancelled: isCancelled,
         );
       }
-      if (sourceDigest != null && !package.fixedLayout) {
+      if (prepareReadingSections &&
+          sourceDigest != null &&
+          !package.fixedLayout) {
         await preparePublicationReadingSections(
           archive,
           workDir,
@@ -554,6 +565,7 @@ class EpubParser {
           resolveImage,
           isCancelled,
           sectionSources: sectionSources,
+          imagePages: imagePages,
         );
         timing?.mark('epub_reading_sections');
       }
@@ -584,6 +596,7 @@ class EpubParser {
                   await File(request.sourcePath).stat(),
                 ),
                 chapters: sources,
+                imagePages: imagePages,
                 verticalOpeningCount: verticalOpening,
                 coverEntries: request.format.code == 'epub'
                     ? coverEntries
@@ -620,7 +633,7 @@ class EpubParser {
   }
 
   /// 无标题页不编造章号；只在正文确实使用封面资源时标为封面。
-  static String _chapterTitle(
+  static String chapterTitle(
     String? tocTitle,
     XhtmlBlocks result,
     String? coverPath,
@@ -670,7 +683,7 @@ class EpubParser {
                   navigationDocuments.remove(item.entryPath) ??
                       archive.readText(item.entryPath),
                 );
-            return _chapterTitle(
+            return chapterTitle(
               titles[item.entryPath],
               result,
               package.coverItem?.entryPath,
@@ -733,7 +746,7 @@ class EpubParser {
       final id = idsByHref[item.href];
       if (id != null) hrefs[item.entryPath] = id;
     }
-    final nodes = const EpubParser()._buildToc(
+    final nodes = const EpubParser().buildToc(
       raw,
       hrefs,
       chapters,

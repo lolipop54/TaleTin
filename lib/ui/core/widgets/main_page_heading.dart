@@ -27,7 +27,7 @@ class TaleTinWordmark extends StatelessWidget {
       width: sidebarWidth ?? 96 * scale,
       height: sidebar ? 32 : titleSize * GtSize.mainTitleLineHeight * scale,
       fit: sidebar ? BoxFit.contain : BoxFit.fitWidth,
-      color: context.gtColors.textPrimary,
+      color: context.gtColors.home.title,
       colorBlendMode: BlendMode.srcIn,
     );
     // 手机按字标的实际笔画对齐原来的文字起点和基线，侧栏保留图片留白。
@@ -112,7 +112,7 @@ class MainPageHeading extends StatelessWidget {
         alignment: Alignment.topLeft,
         child: Text(
           title,
-          style: GtText.mainPageTitle(context.gtColors.textPrimary),
+          style: GtText.mainPageTitle(context.gtColors.home.title),
         ),
       ),
     ),

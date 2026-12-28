@@ -120,6 +120,7 @@ Future<StorageUsage> _scan(
           parts.first == 'original_prepared' ||
           ({'original', 'mobi', 'reading'}.contains(parts.first) &&
               parts.length > 2 &&
+              (parts.first == 'original' || parts[1] != '.pins') &&
               !protected.contains(parts[1]))) {
         clearable += length;
       }

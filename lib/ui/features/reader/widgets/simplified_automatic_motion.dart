@@ -56,10 +56,9 @@ mixin _SimplifiedAutomaticMotion on ConsumerState<SimplifiedScrollArea>, TickerP
     final end = math.max(0.0, _window.height - position.viewportDimension);
     final target = math.min(end, _window.controller.offset + delta);
     _automatic.reportAdvancing(target != _window.controller.offset);
-    if (target >= end &&
-        _window.entries.last.index == widget.session.chapters.length - 1) {
-      _window.controller.jumpTo(target);
-      _automatic.finish('已到全书末尾');
+    if (target >= end && _window.reachesBookEnd) {
+      if (target != _window.controller.offset) _window.controller.jumpTo(target);
+      if (_session.confirmsEnd(widget.session)) _automatic.finish('已到全书末尾');
       return;
     }
     _window.controller.jumpTo(target);

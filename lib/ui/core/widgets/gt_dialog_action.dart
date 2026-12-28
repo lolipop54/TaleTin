@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/gt_tokens.dart';
 import 'gt_button.dart';
+import 'gt_press_surface.dart';
 import 'gt_dialog_art.dart';
 
 export 'gt_dialog_art.dart' show GtDialogKind;
@@ -83,22 +84,25 @@ class GtDialogAction extends StatelessWidget {
       borderRadius: BorderRadius.circular(GtRadius.pill),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 40),
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: GtPressSurface(
+          enabled: onPressed != null,
           decoration: BoxDecoration(
             color: fill,
             borderRadius: BorderRadius.circular(GtRadius.pill),
           ),
-          child: Text(
-            label,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: foreground,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              height: 1.35,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 40),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: foreground,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
             ),
           ),
         ),

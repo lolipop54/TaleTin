@@ -17,6 +17,8 @@ import '../../../core/widgets/decorations.dart';
 import '../view_models/bookshelf_view_model.dart';
 import '../../../core/widgets/gt_button.dart';
 import '../../../core/widgets/gt_icon.dart';
+import '../../../core/widgets/gt_liquid_tabs.dart';
+import '../../../core/widgets/gt_press_surface.dart';
 import '../../../../domain/models/book.dart';
 import '../../../../platform/channels/system_toast.dart';
 import 'invalid_book_dialog.dart';
@@ -136,7 +138,7 @@ class BookTile extends ConsumerWidget {
     Widget buildTile(BuildContext context, double w) {
       final scaler = MediaQuery.textScalerOf(context);
       final titleStyle = GtText.bookTitle(
-        selected ? colors.actionPrimary : colors.textPrimary,
+        selected ? colors.actionPrimary : colors.home.title,
         family: Theme.of(context).textTheme.bodyMedium?.fontFamily,
       ).copyWith(fontSize: titleFontSize, height: titleLineHeight);
       return shelfBookAction(
@@ -178,6 +180,7 @@ class BookTile extends ConsumerWidget {
                       bound: true,
                       bookId: book.id,
                       format: book.format,
+                      online: book.isOnline,
                       pinned: book.isPinned,
                       title: book.title,
                       author: book.author,
@@ -232,7 +235,7 @@ class BookTile extends ConsumerWidget {
                     book.authorLabel,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GtText.caption(colors.textMuted).copyWith(
+                    style: GtText.caption(colors.home.muted).copyWith(
                       fontSize: authorFontSize,
                       height: authorLineHeight,
                     ),
@@ -322,33 +325,26 @@ class ShelfFilterBar extends ConsumerWidget {
     final font = MediaQuery.textScalerOf(context).scale(13);
     final height = math.max(windows ? 30.0 : 28.0, (font * 1.25).ceil() + 10.0);
     final radius = BorderRadius.circular(GtRadius.pill);
-    Widget tab(
-      Key key,
-      String label,
-      bool selected,
-      VoidCallback onTap, {
-      bool showLock = false,
-    }) {
-      final chip = GtPalette.shelfChip(dark: dark, selected: selected);
-      return GtButton.raw(
-        key: key,
-        borderRadius: radius,
-        onPressed: onTap,
-        selected: selected,
-        child: Container(
+    final visible = groups.where((g) => !g.hidden).toList(growable: false);
+    final groupIndex = visible.indexWhere((g) => g.id == state.groupId);
+    final selectedIndex = state.groupId == null
+        ? tabs.indexWhere((t) => t.key == state.filter)
+        : groupIndex < 0
+        ? -1
+        : tabs.length + groupIndex;
+    final selectedColor = GtPalette.shelfChip(dark: dark, selected: true);
+
+    // 两层的文字字重与间距一致，只用选中颜色覆盖液面经过的部分。
+    Widget labelBody(String label, bool selected, bool showLock, Color color) =>
+        Container(
           alignment: Alignment.center,
           height: height,
           padding: EdgeInsets.symmetric(horizontal: windows ? 13 : 9),
-          decoration: BoxDecoration(borderRadius: radius, color: chip.fill),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (showLock) ...[
-                GtIcon(
-                  GtIcons.shelfGroupLock,
-                  size: font * 1.25,
-                  color: chip.label,
-                ),
+                GtIcon(GtIcons.shelfGroupLock, size: font * 1.25, color: color),
                 const SizedBox(width: 3),
               ],
               Text(
@@ -356,12 +352,33 @@ class ShelfFilterBar extends ConsumerWidget {
                 maxLines: 1,
                 softWrap: false,
                 style: GtText.body(
-                  chip.label,
+                  color,
                   weight: selected ? FontWeight.w600 : FontWeight.w500,
                 ).copyWith(fontSize: 13, height: 1.25),
               ),
             ],
           ),
+        );
+    Widget tab(
+      Key key,
+      String label,
+      bool selected,
+      bool moving,
+      VoidCallback onTap, {
+      bool showLock = false,
+    }) {
+      final chip = GtPalette.shelfChip(
+        dark: dark,
+        selected: selected && !moving,
+      );
+      return GtButton.raw(
+        key: key,
+        borderRadius: radius,
+        onPressed: onTap,
+        selected: selected,
+        child: DecoratedBox(
+          decoration: BoxDecoration(borderRadius: radius, color: chip.fill),
+          child: labelBody(label, selected, showLock, chip.label),
         ),
       );
     }
@@ -371,60 +388,91 @@ class ShelfFilterBar extends ConsumerWidget {
       // 吞掉长按，避免松手被识别成一次筛选。读屏只提供点击操作。
       excludeFromSemantics: true,
       onLongPress: () {},
-      child: Row(
-        spacing: windows ? 8 : 6,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final item in tabs)
-            tab(
-              ValueKey('shelf-tab-${item.value}'),
-              item.value,
-              state.groupId == null && state.filter == item.key,
-              () => vm.setFilter(item.key),
-            ),
-          for (final group in groups.where((g) => !g.hidden))
-            tab(
-              ValueKey('shelf-group-${group.id}'),
-              group.name,
-              state.groupId == group.id,
-              () async {
-                if (!group.isPrivate) {
-                  vm.setGroup(group.id);
-                  return;
-                }
-                if (!state.isPrivate &&
-                    await verifyPrivate(context, ref, group.name) &&
-                    context.mounted) {
-                  vm.enterPrivate();
-                }
-              },
-              showLock: group.isPrivate && !group.hideTabIcon,
-            ),
-          Semantics(
-            label: '编辑分组',
-            child: GtButton.raw(
-              key: const ValueKey('shelf-edit-groups'),
-              customBorder: const CircleBorder(),
-              onPressed: editGroups,
-              child: Container(
-                width: height,
-                height: height,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: dark
-                      ? GtPalette.roundActionDark
-                      : GtPalette.roundAction,
-                ),
-                alignment: Alignment.center,
-                child: GtIcon(
-                  GtIcons.shelfPencil,
-                  size: 16,
-                  color: GtPalette.shelfChip(dark: dark, selected: false).label,
+      child: GtLiquidTabs(
+        index: selectedIndex,
+        fill: selectedColor.fill,
+        selectedLabels: () => Row(
+          spacing: windows ? 8 : 6,
+          children: [
+            for (final item in tabs)
+              labelBody(
+                item.value,
+                state.groupId == null && state.filter == item.key,
+                false,
+                selectedColor.label,
+              ),
+            for (final group in visible)
+              labelBody(
+                group.name,
+                state.groupId == group.id,
+                group.isPrivate && !group.hideTabIcon,
+                selectedColor.label,
+              ),
+            SizedBox.square(dimension: height),
+          ],
+        ),
+        row: (moving) => Row(
+          spacing: windows ? 8 : 6,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final item in tabs)
+              tab(
+                ValueKey('shelf-tab-${item.value}'),
+                item.value,
+                state.groupId == null && state.filter == item.key,
+                moving,
+                () => vm.setFilter(item.key),
+              ),
+            for (final group in visible)
+              tab(
+                ValueKey('shelf-group-${group.id}'),
+                group.name,
+                state.groupId == group.id,
+                moving,
+                () async {
+                  if (!group.isPrivate) {
+                    vm.setGroup(group.id);
+                    return;
+                  }
+                  if (!state.isPrivate &&
+                      await verifyPrivate(context, ref, group.name) &&
+                      context.mounted) {
+                    vm.enterPrivate();
+                  }
+                },
+                showLock: group.isPrivate && !group.hideTabIcon,
+              ),
+            Semantics(
+              label: '编辑分组',
+              child: GtButton.raw(
+                key: const ValueKey('shelf-edit-groups'),
+                customBorder: const CircleBorder(),
+                onPressed: editGroups,
+                child: GtPressSurface(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: dark
+                        ? GtPalette.roundActionDark
+                        : GtPalette.roundAction,
+                  ),
+                  child: Container(
+                    width: height,
+                    height: height,
+                    alignment: Alignment.center,
+                    child: GtIcon(
+                      GtIcons.shelfPencil,
+                      size: 16,
+                      color: GtPalette.shelfChip(
+                        dark: dark,
+                        selected: false,
+                      ).label,
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
     return Padding(

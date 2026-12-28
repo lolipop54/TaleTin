@@ -49,6 +49,24 @@ List<String> declaredPublicationSpreadStarts(ChapterContent body) {
   return [for (final index in starts) body.blocks[index].id];
 }
 
+/// 固定版式声明一直保存在导入清单里。打开单图章节时补给排版，
+/// 旧书及命中的旧章节缓存也能直接使用原图和原来的定位。
+ChapterContent withFixedImagePage(ChapterContent content) {
+  if (content.blocks.length != 1 ||
+      content.blocks.single.kind != BlockKind.image ||
+      content.displaySourceJson?['fixedImagePage'] == true) {
+    return content;
+  }
+  return ChapterContent(
+    chapterId: content.chapterId,
+    blocks: content.blocks,
+    tables: content.tables,
+    epubDetailsRevision: content.epubDetailsRevision,
+    stylesJson: content.stylesJson,
+    displaySourceJson: {...?content.displaySourceJson, 'fixedImagePage': true},
+  );
+}
+
 /// 原书标记和目录核实过的篇首。单页、双页、滚动共用这些原文位置。
 Set<int> publicationStartIndices(Map<String, Object?>? source) => {
   for (final row in source?['spreadChapters'] as List? ?? const [])
@@ -146,7 +164,9 @@ ChapterContent withPublicationSpreadChapters(
   List<TocTitleRef> titles, {
   Map<String, double?>? positions,
   bool continuation = false,
+  bool fixedLayout = false,
 }) {
+  if (fixedLayout) content = withFixedImagePage(content);
   final source = content.displaySourceJson;
   if (source?['coverPage'] == true || content.pdfPage != null) {
     return content;

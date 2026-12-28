@@ -63,7 +63,23 @@ mixin _ReaderSpeechFollow
       log('sessionSkip', {'reason': 'noSession'});
       return;
     }
-    final index = session.chapters.indexWhere((c) => c.id == locator.chapterId);
+    var index = session.chapters.indexWhere((c) => c.id == locator.chapterId);
+    if (index < 0) {
+      // 正式章表可能先于朗读队列到达。只在旧章号消失时按原句换算位置。
+      final input = ref.read(chapterContentRepositoryProvider).session(bookId);
+      if (input != null) {
+        final mapped = await input.resolve(locator);
+        if (!ref.mounted ||
+            request != _speechRequest ||
+            !identical(state.value?.chapters, session.chapters)) {
+          return;
+        }
+        if (mapped != null) {
+          locator = mapped;
+          index = session.chapters.indexWhere((c) => c.id == locator.chapterId);
+        }
+      }
+    }
     if (index < 0) {
       log('sessionSkip', {'reason': 'unknownChapter'});
       return;
@@ -173,6 +189,7 @@ mixin _ReaderSpeechFollow
                 ?.settings
                 .pageTurnEffect ==
             PageTurnEffect.scroll;
+    if (!identical(state.value?.chapters, session.chapters)) return;
     if (page == null ||
         (!strip && layout == session.layout && page == session.pageIndex)) {
       log('sessionSkip', {

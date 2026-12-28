@@ -27,6 +27,7 @@ import 'legacy_publication_svg.dart';
 import 'publication_cache.dart';
 
 part 'chapter_content_worker_txt.dart';
+part 'chapter_content_worker_publication.dart';
 part 'pdf_content_worker.dart';
 
 typedef _LongTxtBody = ({
@@ -40,37 +41,6 @@ typedef _TxtCacheRoom = ({int chapters, int units, int blocks});
 /// 共用后台任务负责索引核验、ZIP 和磁盘缓存，超长 TXT 正文单独解码。
 /// 正文仓库合并重复请求，清缓存或换源时等待在途读取结束。
 class ChapterContentWorker {
-  Future<List<SpreadChapterStart>?> indexedSpreadStarts(
-    String bookId,
-    Chapter chapter,
-  ) async =>
-      await _request('indexedSpreadStarts', (bookId, chapter))
-          as List<SpreadChapterStart>?;
-
-  Future<PublicationSectionPlan?> publicationPlan(
-    String bookId,
-    Chapter chapter, {
-    bool prioritizeLayout = false,
-  }) async =>
-      await _request('publicationPlan', (bookId, chapter, prioritizeLayout))
-          as PublicationSectionPlan?;
-
-  Future<ChapterContent> publicationSection(
-    String bookId,
-    Chapter chapter,
-    int section, {
-    bool prioritizeLayout = false,
-    bool countOnly = false,
-  }) async => await _request('publicationSection', (
-    bookId,
-    chapter,
-    section,
-    prioritizeLayout,
-    countOnly,
-  )) as ChapterContent;
-
-  Future<bool> savePublicationDraft(String bookId, Chapter chapter) async =>
-      await _request('savePublicationDraft', (bookId, chapter)) as bool;
   ChapterContentWorker._(this.preparation, this._libraryRoot, this._cacheRoot);
   final TextPreparationService? preparation;
   final String _libraryRoot;
@@ -329,6 +299,12 @@ class ChapterContentWorker {
   Future<void> invalidate([String? bookId]) async {
     _discardRecentTxt(bookId);
     await _request('invalidate', bookId);
+  }
+
+  Future<void> retireBook(String bookId) async {
+    _discardRecentTxt(bookId);
+    // 带 bookId 的 clear 只驱逐工作线程的内存数据，不遍历磁盘。
+    await _request('clear', bookId);
   }
 
   void _discardRecentTxt(String? bookId) {
@@ -606,6 +582,11 @@ Future<void> _run(
             'paragraphs': content.blocks.length,
           });
           result = content;
+        case 'bodyAnchors':
+          final (bookId, chapter, keys) =
+              argument as (String, Chapter, Set<String>);
+          final reader = await readerFor(bookId, chapter);
+          result = await reader.readBodyAnchors(chapter, decode, keys);
         case 'publicationPlan':
           final (bookId, chapter, prioritizeLayout) =
               argument as (String, Chapter, bool);

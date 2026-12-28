@@ -97,6 +97,14 @@ int tocEntryIndexAt(
       if (entries[i].progress <= position) hit = i;
     }
   }
+  // 章内的第一个锚点尚在当前页之后，文件开头仍属于前一章。
+  if (hit < 0 &&
+      firstInChapter > 0 &&
+      entries[firstInChapter].anchorId?.isNotEmpty == true &&
+      entries[firstInChapter].progress >
+          position + (allowAnchorTolerance ? kTocProgressEpsilon : 0)) {
+    hit = firstInChapter - 1;
+  }
   if (hit < 0) hit = firstInChapter < 0 ? 0 : firstInChapter;
   if (remembered != null &&
       remembered >= 0 &&

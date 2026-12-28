@@ -11,6 +11,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../../../domain/models/import_job.dart';
+import '../../../../data/cloud/cloud_covers.dart';
+import '../../cloud/cloud_model.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -65,6 +67,14 @@ class _BookshelfViewState extends ConsumerState<BookshelfView>
   @override
   void initState() {
     super.initState();
+    // 只观察书库列表。滚动、切换书架样式和封面控件重建不发网络请求。
+    ref.listenManual(libraryBooksProvider, (_, value) {
+      final books = value.value;
+      if (books == null || !books.any(CloudCovers.missing)) return;
+      ref.read(cloudProvider.future).then((model) {
+        if (mounted) model.covers?.restore(books);
+      }).ignore();
+    }, fireImmediately: true);
     // 只有应用尚未发出首帧时挂载的书架才有资格播放。普通路由重建、
     // 恢复备份重建主页或从阅读页回来，都不能重新取得这次机会。
     if (!WidgetsBinding.instance.sendFramesToEngine &&
@@ -564,6 +574,7 @@ class _ListRow extends ConsumerWidget {
                   bookId: book.id,
                   displayWidth: _coverWidth,
                   format: book.format,
+                  online: book.isOnline,
                   pinned: book.isPinned,
                   title: book.title,
                   author: book.author,
@@ -586,7 +597,7 @@ class _ListRow extends ConsumerWidget {
                   maxLines: BookTile.titleMaxLines,
                   overflow: TextOverflow.ellipsis,
                   style: GtText.bookTitle(
-                    selected ? colors.actionPrimary : colors.textPrimary,
+                    selected ? colors.actionPrimary : colors.home.title,
                   ),
                 ),
                 const SizedBox(height: GtSpacing.s1),
@@ -594,7 +605,7 @@ class _ListRow extends ConsumerWidget {
                   book.authorLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GtText.caption(colors.textMuted),
+                  style: GtText.caption(colors.home.muted),
                 ),
               ],
             ),

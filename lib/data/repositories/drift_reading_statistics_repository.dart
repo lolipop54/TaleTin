@@ -64,7 +64,7 @@ class DriftReadingStatisticsRepository implements ReadingStatisticsRepository {
           [id, id],
         );
       }
-      await _rebuildDays(segments.map((s) => s.localDate).toSet());
+      await rebuildDays(segments.map((s) => s.localDate).toSet());
     });
     db.notifyUpdates({const TableUpdate('reading_segments')});
   }
@@ -87,11 +87,11 @@ class DriftReadingStatisticsRepository implements ReadingStatisticsRepository {
       );
       // Completed history already has transactional daily summaries; only the
       // unfinished sessions can need startup repair. Preserve unrelated days.
-      await _rebuildDays(days.map((r) => r.read<String>('local_date')));
+      await rebuildDays(days.map((r) => r.read<String>('local_date')));
     });
   }
 
-  Future<void> _rebuildDays(Iterable<String> dates) async {
+  Future<void> rebuildDays(Iterable<String> dates) async {
     for (final date in dates) {
       final rows = await db
           .customSelect(
@@ -133,7 +133,7 @@ class DriftReadingStatisticsRepository implements ReadingStatisticsRepository {
     await db.customStatement('DELETE FROM reading_sessions WHERE book_id=?', [
       bookId,
     ]);
-    await _rebuildDays(days.map((row) => row.read<String>('local_date')));
+    await rebuildDays(days.map((row) => row.read<String>('local_date')));
     db.notifyUpdates({const TableUpdate('reading_segments')});
   }
 

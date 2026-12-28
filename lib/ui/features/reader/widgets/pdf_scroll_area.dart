@@ -74,15 +74,18 @@ class _PdfScrollState extends ConsumerState<_PdfScroll>
   List<double>? _ratios;
   void _loadRatios() {
     final book = widget.book;
-    book.pageRatios.then((value) {
-      if (mounted && identical(book, widget.book)) {
-        setState(() => _ratios = value);
-      }
-    }, onError: (Object error, StackTrace stack) {
-      if (mounted && identical(book, widget.book)) {
-        setState(() => _error = error);
-      }
-    });
+    book.pageRatios.then(
+      (value) {
+        if (mounted && identical(book, widget.book)) {
+          setState(() => _ratios = value);
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        if (mounted && identical(book, widget.book)) {
+          setState(() => _error = error);
+        }
+      },
+    );
   }
 
   @override
@@ -507,7 +510,7 @@ class _PdfScrollState extends ConsumerState<_PdfScroll>
                 },
                 child: GestureDetector(
                   onTap: () {
-                    if (_canScroll) _automatic.centerTap();
+                    _automatic.centerTap();
                   },
                   child: ClipRect(
                     child: Transform(

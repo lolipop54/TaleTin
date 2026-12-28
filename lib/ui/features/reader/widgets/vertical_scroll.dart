@@ -280,10 +280,10 @@ extension _VerticalScroll on _ReaderSpreadAreaState {
     if (forward && pair.right == null) {
       _strip.value = limit;
       _saveStrip();
-      if (automatic) {
-        ref
-            .read(automaticReadingProvider(widget.bookId).notifier)
-            .finish('已到全书末尾');
+      if (!_reader.confirmsEnd(widget.session)) {
+        if (!automatic) _reader.retryScan();
+      } else if (automatic && !_waitingForPair) {
+        ref.read(automaticReadingProvider(widget.bookId).notifier).finish('已到全书末尾');
       }
       return;
     }
@@ -726,7 +726,7 @@ class _StripMotionState extends State<_StripMotion>
     final distance = _clock.next(
       elapsed,
       _speed,
-      waiting: !owner.isReady || owner._strip.loading,
+      waiting: !owner.isReady || owner._strip.loading || owner._atPendingTail,
     );
     _automatic.reportAdvancing(distance > 0);
     if (distance > 0) unawaited(owner.scrollBy(distance, automatic: true));

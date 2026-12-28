@@ -1,6 +1,20 @@
 part of 'reader_session_view_model.dart';
 
 extension _OpeningPosition on ReaderSessionNotifier {
+  /// 从目录选中一张图片时直达该页。已有正式阅读进度时优先使用内容锚点。
+  int _openingChapter(int index, int? selected, int? legacyChapter) {
+    if (selected != null) {
+      _pendingAnchor = null;
+      _visualRestore = null;
+      _pendingOriginalFraction = 0;
+      return selected;
+    }
+    if (_pendingAnchor == null && legacyChapter != null && legacyChapter > 0) {
+      return legacyChapter;
+    }
+    return index;
+  }
+
   Future<int> _restoreOpeningProgress(
     Book book,
     List<Chapter> chapters,
@@ -18,13 +32,25 @@ extension _OpeningPosition on ReaderSessionNotifier {
         : await _sessionRef
               .read(sourcePositionResolverProvider)
               .resolve(saved!.locator, chapters);
+    if (saved != null &&
+        locator == null &&
+        _sessionRef.read(chapterContentRepositoryProvider).session(bookId) !=
+            null) {
+      throw const ReaderFailure('暂时无法恢复原文位置，阅读记录已保留');
+    }
     if (locator != null && locator.contentVersion == book.contentVersion) {
-      final index = chapters.indexWhere((c) => c.id == locator.chapterId);
+      final current = _sessionRef
+          .read(chapterContentRepositoryProvider)
+          .session(bookId);
+      final resolved = current?.current.value?.chapters ?? chapters;
+      final index = resolved.indexWhere((c) => c.id == locator.chapterId);
       if (index >= 0) {
         chapterIndex = index;
         _pendingAnchor = locator;
         final relocated =
-            saved!.locator.needsRelocation ||
+            saved!.locator.chapterId != locator.chapterId ||
+            current?.current.complete == false ||
+            saved.locator.needsRelocation ||
             saved.locator.contentVersion != locator.contentVersion;
         // 只有原文未变的旧视觉记录保留其旧比例。来源更新后已经找到新坐标，
         // 首次确认显示应保存这个新版本，不能再次写回更新前的 Locator 和比例。
@@ -52,7 +78,7 @@ extension _OpeningPosition on ReaderSessionNotifier {
             ? null
             : ReaderSession.chapterFractionOf(
                 saved.progress,
-                chapters,
+                resolved,
                 book,
                 index,
               );

@@ -344,6 +344,8 @@ class ReaderSession {
       readingProgressAt(chapterIndex, chapterProgress);
 
   ReaderSession copyWith({
+    Book? book,
+    List<Chapter>? chapters,
     int? chapterIndex,
     ChapterContent? content,
     ChapterLayout? layout,
@@ -363,8 +365,8 @@ class ReaderSession {
     int? scrollSectionOffset,
     bool? pdfAtEnd,
   }) => ReaderSession(
-    book: book,
-    chapters: chapters,
+    book: book ?? this.book,
+    chapters: chapters ?? this.chapters,
     pictures: pictures ?? this.pictures,
     chapterIndex: chapterIndex ?? this.chapterIndex,
     scrolling: scrolling ?? this.scrolling,

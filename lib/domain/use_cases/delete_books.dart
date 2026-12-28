@@ -56,10 +56,12 @@ class DeleteBooks {
     required this._books,
     required this._storage,
     this.prepareContentChange,
+    this.forgetBook,
     this.fileGate,
     this.covers,
   });
   final PrepareBookContentChange? prepareContentChange;
+  final Future<void> Function(String id)? forgetBook;
   final LibraryFileGate? fileGate;
   final BookCoverRepository? covers;
 
@@ -133,6 +135,7 @@ class DeleteBooks {
       await _each(ready.where((id) => !rejected.contains(id)), (id) async {
         deleted++;
         try {
+          await forgetBook?.call(id);
           final dir = await _storage.bookDirectoryPath(id);
           final result = await _storage.deleteRecursivelyWithSize(dir);
           freed += result.freedBytes;

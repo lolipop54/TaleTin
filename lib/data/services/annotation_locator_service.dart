@@ -63,10 +63,22 @@ class AnnotationLocatorService {
     if (note.start.bookId != book.id || note.end?.bookId != book.id) {
       throw const AnnotationLocationFailure('这条笔记的位置不完整，无法准确定位');
     }
-    final chapters = await books.chaptersOf(book.id);
+    // 同版文件也可能刚补齐章节边界。先转换选区两端，再按原有摘录校验。
+    final active = contents.session(book.id);
+    if (active != null) {
+      final a = await active.resolve(note.start),
+          b = await active.resolve(note.end!);
+      if (a != null && b != null) note = note.copyWith(start: a, end: b);
+    }
+    var chapters =
+        active?.current.value?.chapters ?? await books.chaptersOf(book.id);
     var start = await _stable(book, chapters, note.start);
     var end = await _stable(book, chapters, note.end!);
     if (start == null || end == null) {
+      if (active != null) {
+        await active.indexed();
+        chapters = active.current.value?.chapters ?? chapters;
+      }
       final matcher = SourcePositionMatcher([
         if (start == null) note.start,
         if (end == null) note.end!,

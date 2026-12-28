@@ -240,7 +240,7 @@ class _AchievementsPageState extends State<_AchievementsPage> {
           trend,
         ],
         const SizedBox(height: GtSpacing.s5),
-        Divider(height: 1, color: colors.borderSubtle),
+        Divider(height: 1, color: colors.home.divider),
         const SizedBox(height: GtSpacing.s4),
       ],
     );

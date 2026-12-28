@@ -5,9 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/widgets/gt_expandable_search.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/gt_tokens.dart';
-import '../../../core/widgets/gt_icon.dart';
+import 'shelf_import_menu.dart';
 import '../view_models/bookshelf_view_model.dart';
-import '../../../core/widgets/gt_round_action_button.dart';
 import '../../../core/widgets/main_page_heading.dart';
 import 'shelf_more_menu.dart';
 
@@ -81,7 +80,7 @@ class _ShelfHeaderState extends ConsumerState<ShelfHeader>
                     ? Text(
                         '书架',
                         style: GtText.mainPageTitle(
-                          context.gtColors.textPrimary,
+                          context.gtColors.home.title,
                         ),
                       )
                     : const TaleTinWordmark(),
@@ -105,12 +104,7 @@ class _ShelfHeaderState extends ConsumerState<ShelfHeader>
     children: [
       buildSearchButton(),
       const SizedBox(width: GtSpacing.s2),
-      GtRoundActionButton(
-        key: const ValueKey('shelf-import'),
-        tooltip: '导入书籍',
-        icon: GtIcons.folderPlus,
-        onPressed: widget.onImport,
-      ),
+      ShelfImportMenu(onLocal: widget.onImport),
       const SizedBox(width: GtSpacing.s2),
       const ShelfMoreMenu(),
     ],

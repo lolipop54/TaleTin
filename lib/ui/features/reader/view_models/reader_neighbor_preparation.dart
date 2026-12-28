@@ -19,12 +19,150 @@ typedef _NeighborKey = (
   int,
   String,
   String, {
+  (int, String)? text,
   bool atEnd,
   bool full,
   bool probe,
 });
 
 extension _NeighborPreparation on _ReaderLayoutCoordinator {
+  /// 预取下一章：让章末翻页不需要等待排版（界面上的「下一章首页」也用它）
+  void _prefetchNext(int chapterIndex, LayoutOptions options) {
+    final session = _visibleSession;
+    if (session == null) return;
+    final nextIndex = chapterIndex + 1;
+    traceTurn('prefetch next requested chapter=$nextIndex');
+    if (nextIndex >= session.chapters.length) {
+      _nextChapterLayout = null;
+      return;
+    }
+    if (!_canPrefetchChapter(session, nextIndex)) return;
+    final signature = options.layoutSignature;
+    final version = _tokenVersion;
+    unawaited(() async {
+      try {
+        final layout = await _prepareNeighborChapter(
+          session,
+          nextIndex,
+          options,
+          pauseNeighbor: _singlePublication(session) ? _pauseAdjacent : null,
+        );
+        // 参数或书变了就丢弃这份预取
+        final latest = _visibleSession;
+        if (_tokenVersion != version ||
+            latest == null ||
+            latest.viewportSignature != signature ||
+            latest.chapterIndex != chapterIndex) {
+          return;
+        }
+        _nextChapterLayout = layout;
+        traceTurn(
+          'prefetch next ready chapter=$nextIndex pages=${layout.pageCount}',
+        );
+        // 通知一次界面：下一章的首页可以参与翻页过渡了（prefetch 不在 state 里，
+        // 但拖动过渡要用到它）
+        final current = _visibleSession;
+        if (current != null) _notifyNeighbor(current);
+      } on LayoutCancelled {
+        // 参数变化导致作废，忽略
+      } on Object catch (error) {
+        if (_sessionRef.mounted && isSourceChange(error)) {
+          _sessionRef
+              .read(readerSourceChangeProvider(bookId).notifier)
+              .markChanged();
+        }
+        // 预取失败不影响当前阅读，真正翻页时会再试一次
+      }
+    }());
+  }
+
+  /// 预取上一章：章首往回拖动时能直接滑出上一章的最后一页。
+  ///
+  /// 跨章往回翻时上一章刚排过，通常直接命中排版缓存，代价可以忽略；
+  /// 从目录跳到中间某章时则要排一次完整的上一章，和下一章预取同量级。
+  void _prefetchPrevious(
+    int chapterIndex,
+    LayoutOptions options, {
+    bool nearStart = false,
+  }) {
+    final session = _visibleSession;
+    if (session == null) return;
+    // 双列自行准备相邻页；直接跳进多页章时不提前排完整个前章。
+    if (options.settings.spreadEnabled) return;
+    final previousIndex = chapterIndex - 1;
+    traceTurn('prefetch previous requested chapter=$previousIndex');
+    if (previousIndex < 0) {
+      _previousChapterLayout = null;
+      return;
+    }
+    if (!_canPrefetchChapter(session, previousIndex)) return;
+    ChapterLayout? preparedPrevious() => _matchingChapterLayout(
+      _previousChapterLayout,
+      session,
+      previousIndex,
+      options,
+    );
+    if (preparedPrevious() case final previous?) {
+      // 跳到第一页时已取到上一章。若它只有一页，下一次回翻仍需要更前一章。
+      if (nearStart) {
+        unawaited(
+          _prepareBeforeSinglePage(session, previousIndex, previous, options),
+        );
+      }
+      return;
+    }
+    final signature = options.layoutSignature;
+    final version = _tokenVersion;
+    unawaited(() async {
+      try {
+        // 横排单页的手势也请求末页，预取用同一个键，避免按整章再排一遍。
+        final share = _singlePublication(session);
+        final layout = await _prepareNeighborChapter(
+          session,
+          previousIndex,
+          options,
+          atEnd: true,
+          full: !share && session.book.format != BookFormat.pdf,
+          pauseNeighbor: share ? _pauseAdjacent : null,
+        );
+        // 参数或书变了就丢弃这份预取
+        final latest = _visibleSession;
+        if (_tokenVersion != version ||
+            latest == null ||
+            latest.viewportSignature != signature ||
+            latest.chapterIndex != chapterIndex) {
+          return;
+        }
+        // 手势可能已经准备了上一页；迟到的预取不能把动画的页片段换掉。
+        if (preparedPrevious() != null) return;
+        _previousChapterLayout = layout;
+        if (share && nearStart) {
+          unawaited(
+            _prepareBeforeSinglePage(session, previousIndex, layout, options),
+          );
+        }
+        traceTurn(
+          'prefetch previous ready chapter=$previousIndex pages=${layout.pageCount}',
+        );
+        // 简化横排单页仍在章内时，上一页只来自本章。预取结果已经可用，
+        // 无需重建拖动中的画面。期间若已回到章首，仍要通知界面接入上一章。
+        final current = _visibleSession;
+        if (current != null && (!share || current.pageIndex == 0)) {
+          _notifyNeighbor(current);
+        }
+      } on LayoutCancelled {
+        // 参数变化导致作废，忽略
+      } on Object catch (error) {
+        if (_sessionRef.mounted && isSourceChange(error)) {
+          _sessionRef
+              .read(readerSourceChangeProvider(bookId).notifier)
+              .markChanged();
+        }
+        // 预取失败不影响当前阅读，真正翻页时会再排一次
+      }
+    }());
+  }
+
   bool _singlePublication(ReaderSession session) =>
       _singleTextPage(session) && !session.layout!.rightToLeft;
 
@@ -130,6 +268,9 @@ extension _NeighborPreparation on _ReaderLayoutCoordinator {
     _tokenVersion,
     session.chapters[index].id,
     options.layoutSignature,
+    text: session.book.format == BookFormat.txt
+        ? (session.chapters[index].textLength, session.chapters[index].title)
+        : null,
     atEnd: atEnd,
     full: full,
     probe: probe,

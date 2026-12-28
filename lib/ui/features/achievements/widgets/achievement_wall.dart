@@ -133,7 +133,7 @@ class AchievementWall extends StatelessWidget {
             '${achievementRules.where((r) => data.unlock(r.id) != null).length}/${achievementRules.length}',
             style: TextStyle(
               fontSize: 12,
-              color: context.gtColors.textSecondary,
+              color: context.gtColors.home.secondary,
             ),
           ),
         ],
@@ -145,7 +145,7 @@ class AchievementWall extends StatelessWidget {
           style: TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w600,
-            color: context.gtColors.textPrimary,
+            color: context.gtColors.home.title,
           ),
         ),
         const SizedBox(height: 12),
@@ -184,7 +184,7 @@ class AchievementWall extends StatelessWidget {
                               rule.title,
                               textAlign: TextAlign.center,
                               style: TextStyle(
-                                color: context.gtColors.textPrimary,
+                                color: context.gtColors.home.title,
                                 fontWeight: FontWeight.w600,
                                 fontSize: 13,
                               ),
@@ -193,7 +193,7 @@ class AchievementWall extends StatelessWidget {
                             Text(
                               data.unlock(rule.id) != null ? '已解锁' : '未解锁',
                               style: TextStyle(
-                                color: context.gtColors.textSecondary,
+                                color: context.gtColors.home.secondary,
                                 fontSize: 11,
                               ),
                             ),
@@ -223,7 +223,7 @@ class AchievementWall extends StatelessWidget {
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 11,
-                                color: context.gtColors.textSecondary,
+                                color: context.gtColors.home.secondary,
                               ),
                             ),
                           ],

@@ -2,6 +2,30 @@ import 'package:html/parser.dart' as html;
 
 import 'epub_package.dart';
 
+/// 单条目录也可能指向章中。随正文统计一起计算，避免按目录逐章回读。
+Map<String, List<String>> publicationTocFragments(
+  List<RawTocEntry> entries, {
+  bool includeSingle = true,
+}) {
+  final result = <String, List<String>>{};
+  void collect(List<RawTocEntry> nodes) {
+    for (final node in nodes) {
+      if (node.href case final path?) {
+        (result[path] ??= []).add(node.fragment ?? '');
+      }
+      collect(node.children);
+    }
+  }
+
+  collect(entries);
+  result.removeWhere(
+    (_, fragments) =>
+        (!includeSingle && fragments.length < 2) ||
+        fragments.every((fragment) => fragment.isEmpty),
+  );
+  return result;
+}
+
 /// 部分转换书把多个章题写成同一个无锚点地址。仅对这类冲突核对文档标题，
 /// 不用正文中偶然出现的章名猜位置，也不改有效的章内锚点。
 class TocTargetRecovery {
@@ -28,6 +52,15 @@ class TocTargetRecovery {
   final _headings = <String, Set<String>>{};
   final _headingIds = <String, Map<String, List<String>>>{};
   bool get needed => conflicts.isNotEmpty;
+
+  /// 只预查实际可能被 recover 采用的唯一标题。最终目录确定后丢弃未采用项。
+  Iterable<String> possibleFragments(String path) sync* {
+    final ids = _headingIds[path];
+    if (ids == null) return;
+    for (final candidates in ids.values) {
+      if (candidates.length == 1) yield candidates.single;
+    }
+  }
 
   void record(String path, String source) {
     if (!needed) return;

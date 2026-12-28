@@ -610,9 +610,17 @@ static MOBI_RET mobi_build_ncx_mode(MOBIRawml *rawml, const OPF *opf,
                 return MOBI_MALLOC_FAILED;
             }
             if (titles) {
-                /* A title-only read keeps the saved targets, so it needs no
-                 * KF8 fragment or decompressed body records. */
+                /* Do not dereference the target here: a partial publication has
+                 * the NCX but may not have the body yet. Older title repairs
+                 * still use their saved target and consume only the label. */
+                uint32_t fid, off;
                 target[0] = '\0';
+                if (mobi_get_indxentry_tagvalue(&fid, ncx_entry, INDX_TAG_NCX_POSFID) == MOBI_SUCCESS &&
+                    mobi_get_indxentry_tagvalue(&off, ncx_entry, INDX_TAG_NCX_POSOFF) == MOBI_SUCCESS) {
+                    snprintf(target, MOBI_ATTRNAME_MAXSIZE + 1, "fid/%u/%u", fid, off);
+                } else if (mobi_get_indxentry_tagvalue(&off, ncx_entry, INDX_TAG_NCX_FILEPOS) == MOBI_SUCCESS) {
+                    snprintf(target, MOBI_ATTRNAME_MAXSIZE + 1, "pos/%u", off);
+                }
             } else if (mobi_is_rawml_kf8(rawml)) {
                 uint32_t posfid;
                 ret = mobi_get_indxentry_tagvalue(&posfid, ncx_entry, INDX_TAG_NCX_POSFID);

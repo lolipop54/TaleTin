@@ -8,6 +8,8 @@ library;
 
 import 'dart:typed_data';
 
+import '../services/content_session.dart';
+export '../services/content_session.dart';
 import '../models/book_document.dart';
 import '../models/picture_reading.dart';
 import '../models/locator.dart';
@@ -47,7 +49,42 @@ class ContentFailure implements Exception {
   String toString() => 'ContentFailure(${code.name}: $detail)';
 }
 
+extension ContentAccess on ChapterContentRepository {
+  ContentSession? session(String id) {
+    final access = this;
+    return access is ContentSessions
+        ? (access as ContentSessions).active(id)
+        : null;
+  }
+
+  /// 返回实际正文中的段落和段内位置。null 表示旧书没有位置表，仍可用原文解析。
+  Future<Map<String, BodyAnchor>?> chapterAnchors(
+    String bookId,
+    Chapter chapter,
+    Set<String> fragments,
+  ) async {
+    final active = session(bookId);
+    if (active != null) {
+      return active.positionsFor(chapter, fragment: fragments.singleOrNull);
+    }
+    return indexedAnchors(bookId, chapter, fragments);
+  }
+
+  Future<ContentLease?> acquireBook(Book book) async {
+    final access = this;
+    return access is ContentSessions
+        ? (access as ContentSessions).acquire(book)
+        : null;
+  }
+}
+
 abstract class ChapterContentRepository {
+  Future<Map<String, BodyAnchor>?> indexedAnchors(
+    String bookId,
+    Chapter chapter,
+    Set<String> fragments,
+  ) async => null;
+
   Future<PictureIndex?> pictureIndex(String bookId, int contentVersion) async =>
       null;
 

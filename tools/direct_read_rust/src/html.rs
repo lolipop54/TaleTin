@@ -99,6 +99,8 @@ mod tables;
 mod text;
 #[path = "html_text_helpers.rs"]
 mod text_helpers;
+#[path = "html_note_pairs.rs"]
+mod note_pairs;
 #[path = "html_walk.rs"]
 mod walk;
 #[path = "html_style_sources.rs"]
@@ -121,6 +123,9 @@ impl Html {
     }
     fn build(&self, metadata: Value, flags: u32, toc_query: bool) -> Builder {
         let mut build = Builder::new(metadata, flags | if self.optimized { 4 } else { 0 });
+        if !build.stats && build.metadata["links"].as_object().is_some_and(|m| !m.is_empty()) {
+            build.note_targets = note_pairs::resolve(&self.dom, &build.metadata);
+        }
         build.positions_only = toc_query && !build.source.enabled && build.engine.is_none();
         if let Some(body) = find(&self.dom.document, "body") {
             build.source.set_root_node(body.id);
@@ -386,6 +391,7 @@ struct PendingInlineBox {
 }
 struct Builder {
     metadata: Value,
+    note_targets: std::collections::HashMap<usize, String>,
     stats: bool,
     optimized: bool,
     map: bool,
@@ -587,6 +593,7 @@ impl Builder {
         let engine = crate::css::Engine::from_metadata(&metadata);
         Self {
             metadata,
+            note_targets: Default::default(),
             stats: flags & 1 != 0,
             optimized: flags & 4 != 0,
             map: flags & 2 != 0,

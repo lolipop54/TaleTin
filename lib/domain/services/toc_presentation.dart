@@ -166,6 +166,15 @@ List<TocVolume> _buildAnchorVolumes(
   final sectionParents = <String>{};
   Iterable<TocEntry> entriesOf(TocNode node, int depth) sync* {
     final id = node.chapterId;
+    final embeddedSections =
+        id != null &&
+        node.fragment?.startsWith('gt-txt:') == true &&
+        node.children.isNotEmpty &&
+        node.children.every(
+          (c) =>
+              c.chapterId != null &&
+              TxtChapterSections.blockOfAnchor(c.fragment) != null,
+        );
     final target = node.fragment?.isNotEmpty == true
         ? node.fragment!
         : node.title;
@@ -183,11 +192,22 @@ List<TocVolume> _buildAnchorVolumes(
         chapterId: id,
         anchorId: node.fragment,
         depth: depth < 0 ? 0 : depth,
-        sections: txtSections.containsKey(id) && sectionParents.add(id)
+        sections: embeddedSections
+            ? [
+                for (final point in node.children)
+                  TocEntry(
+                    title: point.title,
+                    chapterId: point.chapterId!,
+                    anchorId: point.fragment,
+                    depth: depth < 0 ? 1 : depth + 1,
+                  ),
+              ]
+            : txtSections.containsKey(id) && sectionParents.add(id)
             ? _sectionEntries(id, depth < 0 ? 1 : depth + 1, txtSections[id])
             : const [],
       );
     }
+    if (embeddedSections) return;
     for (final child in node.children) {
       yield* entriesOf(child, depth + 1);
     }

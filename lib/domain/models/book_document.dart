@@ -645,18 +645,19 @@ class Chapter {
     required this.title,
     required this.contentPath,
     required this.textLength,
+    this.estimatedLength = false,
     this.href,
   });
 
-  final String id;
+  final String id, title;
 
   /// 阅读顺序，从 0 开始
   final int ordinal;
-  final String title;
 
   /// 相对书籍目录的章节文件路径，形如 `content/1/ch001-ab12.json`
   final String contentPath;
   final int textLength;
+  final bool estimatedLength; // 未解出全文时，textLength 只用于分配进度占比。
 
   /// EPUB 原始 href，仅供调试与内部链接定位，不作为进度依据
   final String? href;

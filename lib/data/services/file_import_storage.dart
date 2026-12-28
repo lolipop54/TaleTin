@@ -94,24 +94,44 @@ class FileImportStorage implements ImportStorage {
 
   @override
   Future<int> directorySize(String path) async {
-    final images = await _bookPictureDirectory(path);
+    final roots = await _bookDirectories(path);
     return Isolate.run(
-      () =>
-          _directorySize(path) + (images == null ? 0 : _directorySize(images)),
+      () => roots.fold<int>(0, (size, dir) => size + _directorySize(dir)),
     );
   }
 
-  Future<String?> _bookPictureDirectory(String path) async {
+  /// 预估和实删共用边界。只扩展书库直属目录，不扩展中转目录或跟随缓存链接。
+  Future<List<String>> _bookDirectories(String path) async {
     final root = await libraryRoot();
-    if (!p.equals(p.dirname(path), root.path)) return null;
+    final id = p.basename(path);
+    if (!p.equals(p.dirname(path), root.path) ||
+        id.startsWith('.') ||
+        id.isEmpty) {
+      return [path];
+    }
     final cache = _cacheOverride ?? await getApplicationCacheDirectory();
-    return p.join(cache.path, 'remote-pictures', p.basename(path));
+    final dirs = <String>[];
+    for (final name in [
+      'remote-pictures',
+      'reading',
+      'original',
+      'mobi',
+      'toc-progress',
+    ]) {
+      final parent = p.join(cache.path, name);
+      if (await FileSystemEntity.type(parent, followLinks: false) ==
+          FileSystemEntityType.directory) {
+        dirs.add(p.join(parent, name == 'toc-progress' ? '$id.json' : id));
+      }
+    }
+    return [...dirs, path];
   }
 
   static int _directorySize(String path) {
     final dir = Directory(path);
-    if (FileSystemEntity.typeSync(path, followLinks: false) !=
-        FileSystemEntityType.directory) {
+    final type = FileSystemEntity.typeSync(path, followLinks: false);
+    if (type == FileSystemEntityType.file) return File(path).lengthSync();
+    if (type != FileSystemEntityType.directory) {
       return 0;
     }
     var total = 0;
@@ -128,18 +148,17 @@ class FileImportStorage implements ImportStorage {
 
   @override
   Future<StorageDeletion> deleteRecursivelyWithSize(String path) async {
-    final images = await _bookPictureDirectory(path);
-    if (images == null) {
-      return Isolate.run(() => _deleteAndCount(path));
-    }
+    final roots = await _bookDirectories(path);
     return Isolate.run(() {
-      final pictures = _deleteAndCount(images);
-      if (pictures.failed) return pictures;
-      final book = _deleteAndCount(path);
-      return StorageDeletion(
-        freedBytes: pictures.freedBytes + book.freedBytes,
-        failed: book.failed,
-      );
+      var bytes = 0;
+      for (final dir in roots) {
+        final result = _deleteAndCount(dir);
+        bytes += result.freedBytes;
+        if (result.failed) {
+          return StorageDeletion(freedBytes: bytes, failed: true);
+        }
+      }
+      return StorageDeletion(freedBytes: bytes, failed: false);
     });
   }
 

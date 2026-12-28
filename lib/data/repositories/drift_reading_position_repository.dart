@@ -30,9 +30,17 @@ class DriftReadingPositionRepository implements ReadingPositionRepository {
       return null;
     }
     if (decoded is! Map<String, Object?>) return null;
-    final locator = Locator.fromJson(decoded);
-    // 章节与块都空的记录没有恢复价值
-    if (locator.chapterId.isEmpty || locator.blockId.isEmpty) return null;
+    final Locator locator;
+    try {
+      locator = Locator.fromJson(decoded);
+    } on TypeError {
+      // JSON 能解析，字段类型却不对时也按损坏的进度处理。
+      return null;
+    }
+    if (locator.chapterId.isEmpty) return null;
+    if (locator.blockId.isEmpty && !_isChapterStart(decoded, locator, bookId)) {
+      return null;
+    }
     return ReadingPosition(
       locator: locator,
       progressBasis: decoded['progressBasis'] == 'content'
@@ -44,6 +52,27 @@ class DriftReadingPositionRepository implements ReadingPositionRepository {
       progress: (row.progress ?? 0).clamp(0.0, 1.0),
     );
   }
+
+  // 没有正文块的整页图用空块号和零偏移表示章首。缺字段时 fromJson
+  // 也会补出相同的默认值，必须核对实际写入的字段，不能把残缺的选段当成章首。
+  bool _isChapterStart(
+    Map<String, Object?> raw,
+    Locator point,
+    String bookId,
+  ) =>
+      raw['blockId'] == '' &&
+      raw['utf16Offset'] == 0 &&
+      raw['contentVersion'] is int &&
+      point.bookId == bookId &&
+      (raw['source'] == null || raw['source'] == 'visual') &&
+      !point.needsRelocation &&
+      point.exact.isEmpty &&
+      point.prefix.isEmpty &&
+      point.suffix.isEmpty &&
+      point.imageResource == null &&
+      point.imageY == null &&
+      point.imageSide == null &&
+      point.pdfY == null;
 
   @override
   Future<void> save(ReadingPosition position) async {

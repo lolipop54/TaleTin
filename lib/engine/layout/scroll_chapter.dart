@@ -28,6 +28,7 @@ import 'parallel_flow_layout.dart';
 
 part 'scroll_cell.dart';
 part 'scroll_chapter_paper.dart';
+part 'scroll_viewport_position.dart';
 
 /// 只测量一个章节；超长段以小段测量并保留末行，下一批接着排，避免截断行。
 class ScrollChapter {
@@ -52,45 +53,11 @@ class ScrollChapter {
       ? null
       : '${options!.readingGeometrySignature}|${options!.publicationFonts.identity}';
 
-  String _viewportKey(double y) {
-    final index = cellAt(y), cell = cells[index];
-    // 换版后即使旧分页缓存全部作废，只要重新测出的可见单元位置和尺寸一致，
-    // 仍可恢复图内的原处。浮动框或前文实际改变时才回到原文字位。
-    return '$_viewportLayout|${cell.block.id}|${starts[index]}|${cell.height}|${cell.textTop}';
-  }
+  Locator withViewport(Locator point, double y) => _withViewport(point, y);
 
-  Locator withViewport(Locator point, double y) {
-    if (_viewportLayout == null || cells.isEmpty) return point;
-    return point.copyWith(scrollViewport: (layout: _viewportKey(y), y: y));
-  }
+  double viewportOffsetOf(Locator point, {bool chapterOpening = false}) =>
+      _viewportOffsetOf(point, chapterOpening: chapterOpening);
 
-  /// 一张高图或段间空白可以占半屏，单靠块号和字位只能回到其上沿。
-  /// 用原文再核对一次，同一排版且仍是这个落点才重用格内的像素位置。
-  double viewportOffsetOf(Locator point, {bool chapterOpening = false}) {
-    if (chapterOpening && point.utf16Offset == 0) {
-      final opening = publicationArtworkHeading(content, point.blockId);
-      if (opening != null && opening.heading.id == point.blockId) {
-        return offsetOf(point.copyWith(blockId: opening.image.id));
-      }
-    }
-    final saved = point.scrollViewport;
-    if (saved != null &&
-        _viewportLayout != null &&
-        cells.isNotEmpty &&
-        saved.y >= 0 &&
-        saved.y <= height &&
-        saved.layout == _viewportKey(saved.y)) {
-      final mapper = LocatorMapper(
-        bookId: point.bookId,
-        contentVersion: point.contentVersion,
-        chapterId: content.chapterId,
-      );
-      if (anchorAt(saved.y, mapper, landing: point).samePosition(point)) {
-        return saved.y;
-      }
-    }
-    return offsetOf(point);
-  }
   final ChapterContent content;
   final List<ScrollCell> cells;
   final List<double> starts;
@@ -137,10 +104,18 @@ class ScrollChapter {
       // 使相邻扫描页首尾相接，点图也使用同一套坐标。
       final scan = content.pdfPage != null;
       final top = scan ? options.paperInset.dy : 0.0;
-      final paperSpace = !bookEnd && chapterEnd && chapterBackground(content, options) != null
-          ? (options.scrollPaperHeight ?? options.contentHeight) - options.contentHeight : 0.0;
+      final paperSpace =
+          !bookEnd && chapterEnd && chapterBackground(content, options) != null
+          ? (options.scrollPaperHeight ?? options.contentHeight) -
+                options.contentHeight
+          : 0.0;
       final cell = ScrollCell(
-        image, measurer.measure(image), 0, 0, 0, top,
+        image,
+        measurer.measure(image),
+        0,
+        0,
+        0,
+        top,
         endGap: scan ? (options.paperBottomInset ?? top) : paperSpace,
       );
       setup?.finish();
@@ -167,6 +142,7 @@ class ScrollChapter {
               block,
               baseline: initial,
               intervening: intervening,
+              viewportExtent: options.contentHeight,
             )
           : measurer.gapBefore(before, block, intervening: intervening);
       final placement = gap + carriedOverlap;
@@ -253,7 +229,13 @@ class ScrollChapter {
           options.contentHeight,
         )) {
           final gap = from == 0 ? firstGap : 0.0;
-          final fragments = tableFragments(group, from, end, gap, includeLeadingOverflow: from == 0);
+          final fragments = tableFragments(
+            group,
+            from,
+            end,
+            gap,
+            includeLeadingOverflow: from == 0,
+          );
           add(
             ScrollCell(
               anchor,
@@ -325,9 +307,14 @@ class ScrollChapter {
       );
     }
     // 定位图可能覆盖前文，整章底图、表格和跨段留白仍等全章。纯底色可直接画。
-    final publish = onPrefix != null && pageImages.isEmpty && sizing == null &&
-        tables.isEmpty && measurer.displayTree!.emptyGrids.isEmpty &&
-        parallel.groups.isEmpty && chapterBackgroundPath(content) == null;
+    final publish =
+        onPrefix != null &&
+        pageImages.isEmpty &&
+        sizing == null &&
+        tables.isEmpty &&
+        measurer.displayTree!.emptyGrids.isEmpty &&
+        parallel.groups.isEmpty &&
+        chapterBackgroundPath(content) == null;
     var threshold = options.contentHeight * 3;
     for (final (blockIndex, block) in content.blocks.indexed) {
       if (due()) await pause();
@@ -390,7 +377,13 @@ class ScrollChapter {
               ? to
               : math.min(total, from + measured.first.tableUnit);
           final gap = from == 0 ? firstGap : carriedOverlap;
-          final fragments = tableFragments(measured, from, end, gap, includeLeadingOverflow: from == 0);
+          final fragments = tableFragments(
+            measured,
+            from,
+            end,
+            gap,
+            includeLeadingOverflow: from == 0,
+          );
           if (fragments.isEmpty) {
             from = end;
             continue;
@@ -428,11 +421,16 @@ class ScrollChapter {
         continue;
       }
       // 等下一段有了内容才交付前文，留住末格，章末补留白时不会替换已显示的格子。
-      final boundary = publish && height >= threshold && carriedOverlap == 0 &&
-          intervening == null && block.parentBox == null &&
-          (block.boxId == null || block.boxId != previous?.boxId) &&
-          previous?.containerBoxes.any((frame) => !frame.last) != true
-          ? cells.length : 0;
+      final boundary =
+          publish &&
+              height >= threshold &&
+              carriedOverlap == 0 &&
+              intervening == null &&
+              block.parentBox == null &&
+              (block.boxId == null || block.boxId != previous?.boxId) &&
+              previous?.containerBoxes.any((frame) => !frame.last) != true
+          ? cells.length
+          : 0;
       final text = blockTextOf(block);
       var offset = 0;
       var first = true;
@@ -453,15 +451,15 @@ class ScrollChapter {
           piece,
           breaks: breaks,
           sourceOffset: offset,
-          withIndent:
-              first &&
-              options.readerIndents(block.kind),
+          withIndent: first && options.readerIndents(block.kind),
           asChapterTitle: contentTitle && block == content.blocks.first,
         );
         var measured = pending is MeasuredBlock ? pending : await pending;
         if (clock != null && clock.elapsedMicroseconds >= 2000) {
           trace!.event('scroll.measureBlock', [
-            clock.elapsedMicroseconds, end - offset, measured.lines.length,
+            clock.elapsedMicroseconds,
+            end - offset,
+            measured.lines.length,
           ]);
         }
         if (measured.boxId != null && measured.box != null) {
@@ -471,11 +469,13 @@ class ScrollChapter {
             first:
                 first &&
                 (blockIndex == 0 ||
-                    containerOf(content.blocks[blockIndex - 1]) != measured.boxId),
+                    containerOf(content.blocks[blockIndex - 1]) !=
+                        measured.boxId),
             last:
                 end == text.length &&
                 (blockIndex + 1 == content.blocks.length ||
-                    containerOf(content.blocks[blockIndex + 1]) != measured.boxId),
+                    containerOf(content.blocks[blockIndex + 1]) !=
+                        measured.boxId),
           );
         }
         // 最后一行可能还没满，交给下一批与后续文字一起测量。
@@ -532,10 +532,16 @@ class ScrollChapter {
       } while (offset < text.length);
       if (boundary > 0 && cells.length > boundary && cells[boundary].gap >= 0) {
         final end = starts[boundary];
-        await onPrefix!(ScrollChapter(
-          content, cells.sublist(0, boundary), starts.sublist(0, boundary), end,
-          options: options, isComplete: false,
-        ));
+        await onPrefix!(
+          ScrollChapter(
+            content,
+            cells.sublist(0, boundary),
+            starts.sublist(0, boundary),
+            end,
+            options: options,
+            isComplete: false,
+          ),
+        );
         if (cancelled()) throw const ScrollPreparationCancelled();
         // 每次累计高度翻倍，避免长章每排几段就复制整份列表。
         threshold = end * 2;
@@ -568,8 +574,10 @@ class ScrollChapter {
     final rootPaper = chapterEnd ? chapterBackground(content, options) : null;
     if (chapterEnd && rootPaper == null && cells.isNotEmpty) {
       final last = cells.last;
-      final gap = options.textScaler.scale(options.settings.fontSize.toDouble()) *
-          options.settings.lineHeight * 2;
+      final gap =
+          options.textScaler.scale(options.settings.fontSize.toDouble()) *
+          options.settings.lineHeight *
+          2;
       cells.last = last.withEndGap(gap);
       height += cells.last.height - last.height;
     }
@@ -579,7 +587,9 @@ class ScrollChapter {
           ContentBlock(id: '', kind: BlockKind.paragraph),
       content.blocks.length,
     );
-    final paper = chapterStart && chapterEnd ? fullPageBackground(content) : null;
+    final paper = chapterStart && chapterEnd
+        ? fullPageBackground(content)
+        : null;
     final paperHeight = options.scrollPaperHeight ?? options.contentHeight;
     final paged = rootPaper == null || cells.isEmpty || prepareLastPage == null
         ? null
@@ -592,9 +602,11 @@ class ScrollChapter {
             '100% 100%') {
       // 只含标题的卷首页也可能用定位把部分标题放到首屏以下。
       final titleOnly = chapterIsHeading(content, measurer.displayTree!.source);
-      if ((height <= paperHeight && (paged?.pageCount ?? 1) <= 1) || titleOnly == true) {
+      if ((height <= paperHeight && (paged?.pageCount ?? 1) <= 1) ||
+          titleOnly == true) {
         final imageHeight = await preparePaperHeight(
-          paper.imageUrl!, options.paperWidth,
+          paper.imageUrl!,
+          options.paperWidth,
         );
         if (imageHeight != null && imageHeight > paperHeight) {
           artHeight = imageHeight;
@@ -615,7 +627,9 @@ class ScrollChapter {
             kind: BlockKind.paragraph,
             isDecoration: true,
             // 纸面已有页眉页脚，最后统一算章高时只需填充中间的正文区。
-            height: (artHeight ?? paperHeight) - (paperHeight - options.contentHeight),
+            height:
+                (artHeight ?? paperHeight) -
+                (paperHeight - options.contentHeight),
           ),
         );
       }
@@ -634,14 +648,23 @@ class ScrollChapter {
     }
     if (rootPaper != null && cells.isNotEmpty) {
       final flow = ScrollChapter(content, cells, starts, height);
-      final extent = flow._paperExtent(options, paged, artHeight, bookEnd: bookEnd);
+      final extent = flow._paperExtent(
+        options,
+        paged,
+        artHeight,
+        bookEnd: bookEnd,
+      );
       final last = cells.last;
       cells.last = last.withEndGap(last.endGap + extent - height);
       height += cells.last.height - last.height;
     }
     return ScrollChapter(
-      content, cells, starts, height,
-      options: options, paperImageHeight: artHeight,
+      content,
+      cells,
+      starts,
+      height,
+      options: options,
+      paperImageHeight: artHeight,
     );
   }
 
@@ -686,7 +709,9 @@ class ScrollChapter {
     // 跳到行中某个字与跳到该行开头的屏幕高度相同。仅在原落点保留
     // 书签字位，读者开始滚动后继续按当前可见行记录进度。
     final start = cell.offsetAt(line);
-    final end = cell.offset + cell.measured.lines[line].end -
+    final end =
+        cell.offset +
+        cell.measured.lines[line].end -
         cell.measured.displayPrefixLength;
     if (landing != null &&
         landing.chapterId == mapper.chapterId &&
@@ -716,7 +741,8 @@ class ScrollChapter {
     return (lo - 1).clamp(0, starts.length - 1);
   }
 
-  double? paintedOffsetOf(Locator anchor) => _cellOffset(anchor, paintedTop: true);
+  double? paintedOffsetOf(Locator anchor) =>
+      _cellOffset(anchor, paintedTop: true);
 
   double offsetOf(Locator anchor) {
     final y = _cellOffset(anchor);
@@ -738,7 +764,6 @@ class ScrollChapter {
   }
 
   DisplayTree? _locatorDisplayTree;
-
 }
 
 class ScrollPreparationCancelled implements Exception {

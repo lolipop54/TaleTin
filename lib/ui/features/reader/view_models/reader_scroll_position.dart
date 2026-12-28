@@ -131,14 +131,9 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
   /// XHTML 内的目录锚点与书内链接共用净化正文对照，不按重复标题猜位置。
   Future<Locator?> scrollLinkAnchor(int index, String fragment) async {
     final session = state.value!;
-    final key = (session.book.contentVersion, index);
-    final held = _scrollAnchors.remove(key);
-    if (held != null) {
-      _scrollAnchors[key] = held;
-      return held.locatorOfAnchor(fragment);
-    }
+    final repository = ref.read(chapterContentRepositoryProvider);
+    final chapter = session.chapters[index];
     if (!_mode.isOriginal && session.book.format.usesOriginalWebView) {
-      final chapter = session.chapters[index];
       final indexed = await ref
           .read(chapterContentRepositoryProvider)
           .chapterSections(bookId, chapter, session.book.format);
@@ -157,17 +152,62 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
         }
       }
     }
-    final source = await ref
-        .read(epubSourceRepositoryProvider)
-        .open(
-          bookId: bookId,
-          contentVersion: session.book.contentVersion,
-          chapters: session.chapters,
-        );
+    final prepared = await repository.chapterAnchors(bookId, chapter, {
+      fragment,
+    });
+    if (!ref.mounted) return null;
+    if (prepared != null) {
+      final point = prepared[fragment];
+      if (point == null) return null;
+      // 读取期间可能刚好换了分段。锚点所属章节以交付它的目录为准。
+      final file = point.chapterId == chapter.id
+          ? chapter
+          : session.chapters
+                    .where((c) => c.id == point.chapterId)
+                    .firstOrNull ??
+                repository
+                    .session(bookId)
+                    ?.current
+                    .value
+                    ?.chapters
+                    .where((c) => c.id == point.chapterId)
+                    .firstOrNull;
+      if (file == null) return null;
+      final body = await repository.chapter(bookId, file, textOnly: true);
+      final block = body.blocks.where((b) => b.id == point.blockId).firstOrNull;
+      if (block == null || !ref.mounted) return null;
+      return LocatorMapper(
+        bookId: bookId,
+        contentVersion: session.book.contentVersion,
+        chapterId: file.id,
+      ).at(block, point.offset);
+    }
+    if (chapter.href == null) return null;
+    // 同一文件可能兼有旧式正文链接和可直接定位的目录锚点。仅在没有精确位置时复用旧映射。
+    final key = (session.book.contentVersion, index);
+    final held = _scrollAnchors.remove(key);
+    if (held != null) {
+      _scrollAnchors[key] = held;
+      return held.locatorOfAnchor(fragment);
+    }
+    final docs = activeDocuments(
+      ref.read(chapterContentRepositoryProvider),
+      bookId,
+    );
+    final source = docs != null
+        ? null
+        : await ref
+              .read(epubSourceRepositoryProvider)
+              .open(
+                bookId: bookId,
+                contentVersion: session.book.contentVersion,
+                chapters: session.chapters,
+              );
     try {
-      final html = await source.chapterDocument(index);
+      final html =
+          await (docs?.document(chapter.href!) ??
+              source!.chapterDocument(index));
       if (html == null || !ref.mounted) return null;
-      final chapter = session.chapters[index];
       final map = ChapterAnchorMap.parse(
         sanitizedHtml: html,
         resourceHref: chapter.href!,
@@ -181,7 +221,7 @@ mixin _ReaderScrollPosition on AsyncNotifier<ReaderSession> {
       }
       return map.locatorOfAnchor(fragment);
     } finally {
-      await source.close();
+      await source?.close();
     }
   }
 

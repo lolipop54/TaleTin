@@ -294,7 +294,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
     final scrolling =
         ref.watch(readerSessionProvider(bookId)).value?.scrolling == true;
     // 在阅读期间准备并保留索引，避免每次唤出面板先显示文件名再换成章名。
-    final progressTitles = ref.watch(progressTitlesProvider(bookId));
+    ref.watch(progressTitlesProvider(bookId));
     final settingsAsync = ref.watch(readerSettingsProvider(bookId));
     final loaded = settingsAsync.value;
     final session = ref.watch(readerSessionProvider(bookId)).value;
@@ -522,8 +522,7 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
                                   (desktop ||
                                       controlsState?.panel ==
                                           ReaderPanel.none) &&
-                                  state.controlsVisible &&
-                                  !progressTitles.isLoading,
+                                  state.controlsVisible,
                             ),
                           ),
                         ),
@@ -563,14 +562,14 @@ class _ReaderBodyState extends ConsumerState<_ReaderBody> {
                               ? (panel) => unawaited(_openDesktopPanel(panel))
                               : null,
                         ),
-                      if (!progressTitles.isLoading)
-                        _BottomControls(
-                          key: const ValueKey('reader-bottom-controls'),
-                          visible: state.controlsVisible,
-                          state: controlsState,
-                          theme: theme,
-                          bookId: bookId,
-                        ),
+                      // 目录扫描和跨章定位只更新内容。卸载底栏会打断手势并重播入场动画。
+                      _BottomControls(
+                        key: const ValueKey('reader-bottom-controls'),
+                        visible: state.controlsVisible,
+                        state: controlsState,
+                        theme: theme,
+                        bookId: bookId,
+                      ),
                     ],
                     // 笔记面板：贴在键盘上方的一层，选区留着方便对照着写
                     if (state.note != null) ...[

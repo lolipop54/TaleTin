@@ -5,7 +5,15 @@ import 'package:ffi/ffi.dart';
 import 'package:pdfium_flutter/pdfium_flutter.dart' as native;
 import 'package:pdfrx_engine/pdfrx_engine.dart';
 
+import '../../../domain/models/book_document.dart';
 import 'pdf_page_preparation.dart';
+
+/// 范围读取时一次只占用原生队列一页。逐字矩形留在工作线程，返回排好的段落。
+ChapterContent readPdfPageContent((int, int) request) {
+  final (address, index) = request;
+  final page = readPdfImportBatch((address, index, index + 1, '')).single;
+  return buildPdfPageContent(page).$1;
+}
 
 /// 在 pdfrx 自己的 PDFium 工作线程上执行。用同一个打开的页读取尺寸、文字和插图。
 /// 每批限制页数与时间，让原页显示和取消导入都有机会在批次之间执行。

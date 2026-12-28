@@ -1,4 +1,33 @@
+import 'package:path/path.dart' as p;
+
 import '../../../domain/models/book_document.dart';
+import 'comic_info.dart';
+
+/// 同一份 ComicInfo、文件夹和封面规则用于所有已建索引的图片书。
+Chapter pictureEntry({
+  required String id,
+  required int index,
+  required String path,
+  required ComicInfo info,
+  required int? cover,
+  required String contentPath,
+}) {
+  final parent = p.posix.dirname(path);
+  return Chapter(
+    id: id,
+    ordinal: index,
+    href: path,
+    textLength: 1,
+    contentPath: contentPath,
+    title:
+        info.bookmarks[index] ??
+        (index == cover
+            ? '封面'
+            : parent == '.'
+            ? p.posix.basenameWithoutExtension(path)
+            : p.posix.basename(parent)),
+  );
+}
 
 /// 卷和话只用于显示。每个叶子指向这一组的第一张图，实际翻页仍按全书图片序号。
 List<TocNode> pictureToc(

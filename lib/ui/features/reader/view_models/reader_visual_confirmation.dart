@@ -57,6 +57,8 @@ extension _ReaderVisualConfirmation on ReaderSessionNotifier {
       layout.task?.prepareNextSection(layout, page);
     }
     final key = latest.visualPageKey;
+    final catalogOnly = key == _catalogPage;
+    _catalogPage = null;
     final anchor = latest.currentAnchor;
     if (_confirmedPage == key &&
         (latest.spreadTarget == null ||
@@ -93,7 +95,7 @@ extension _ReaderVisualConfirmation on ReaderSessionNotifier {
           );
     }
     trace?.mark('position');
-    unawaited(persist());
+    if (!catalogOnly) unawaited(persist());
     trace?.finish();
   }
 }

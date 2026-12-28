@@ -35,8 +35,20 @@ extension ReaderScanCommit on ReaderSessionNotifier {
     final chapter = session.chapter.id == next.chapterId
         ? session.chapterIndex
         : session.chapters.indexWhere((c) => c.id == next.chapterId);
+    if (chapter < 0) return;
     _clearRestoredPosition();
     if (chapter != session.chapterIndex) {
+      if (session.book.format == BookFormat.txt &&
+          !_matchesTextChapter(next, session.chapters[chapter])) {
+        // 读者翻页期间恰好补全了临时尾章。保持动画目标的原文位置，用新正文落页。
+        await _layoutChapter(
+          chapterIndex: chapter,
+          options: next.options,
+          anchor: next.beginLocatorOf(next.page(nextPage)),
+          targetFirst: true,
+        );
+        return;
+      }
       _invalidateLayoutRequests();
       _previousChapterLayout = current;
     }

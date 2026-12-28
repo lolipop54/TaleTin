@@ -44,6 +44,7 @@ Future<bool> handleRemotePicture(
       if (status != PictureStatus.queued) book.retry(key);
     } else {
       if (book.host(key) == null) throw const FormatException();
+      final displayedHosts = book.sources.toSet();
       final all = await showDialog<bool>(
         context: context,
         builder: (context) => GtDialog(
@@ -51,7 +52,7 @@ Future<bool> handleRemotePicture(
           title: const Text('加载网络插图'),
           content: Text(
             '此图来自 ${book.host(key)}。加载后，来源网站可以看到你的 IP 和请求时间。'
-            '${book.sources.length > 1 ? '\n全书图片来源：${book.sources.join('、')}' : ''}',
+            '${displayedHosts.length > 1 ? '\n全书图片来源：${displayedHosts.join('、')}' : ''}',
           ),
           actions: [
             GtDialogAction(
@@ -66,7 +67,9 @@ Future<bool> handleRemotePicture(
           ],
         ),
       );
-      if (all != null) await book.allow(key, all: all);
+      if (all != null) {
+        await book.allow(key, all: all, displayedHosts: displayedHosts);
+      }
     }
   } catch (_) {
     if (context.mounted) {

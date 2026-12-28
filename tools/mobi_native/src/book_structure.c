@@ -35,11 +35,11 @@ static int load_index(gt_mobi_session *s, MOBIIndx **target, uint32_t *index, bo
     return 0;
 }
 
-int gt_mobi_navigation_titles(gt_mobi_session *s) {
+static int read_navigation(gt_mobi_session *s, bool multiple_only) {
     if (!s) return 1;
     MOBIIndx *index = NULL;
     const MOBIMobiHeader *header = s->m->mh;
-    int status = header ? load_index(s, &index, header->ncx_index, true) : 0;
+    int status = header ? load_index(s, &index, header->ncx_index, multiple_only) : 0;
     if (status) return status;
     free(s->result);
     s->result = NULL;
@@ -48,6 +48,15 @@ int gt_mobi_navigation_titles(gt_mobi_session *s) {
     MOBI_RET result = mobi_ncx_title_xml(index, &s->result, &s->result_size);
     mobi_free_indx(index);
     return result == MOBI_SUCCESS ? 0 : 1;
+}
+
+int gt_mobi_navigation_titles(gt_mobi_session *s) {
+    return read_navigation(s, true);
+}
+
+/* A range-backed directory contains only the original header and NCX records. */
+GT_EXPORT int gt_mobi_navigation_ranges(gt_mobi_session *s) {
+    return read_navigation(s, false);
 }
 
 static GTEntry *entry_add(gt_mobi_book *b, MOBIPart *part, int kind, const char *prefix) {
@@ -174,6 +183,107 @@ static int build_resources(gt_mobi_book *b) {
         if (!entry_add(b, part, 2, "resource")) return 4;
     }
     return 0;
+}
+
+/* The remote session has the PDB directory, dictionaries and INDX records,
+ * but no body or image bytes. Resolve KF8 fragments using the same insertion
+ * rules as the local reader, without scanning text or enumerating resources.
+ * The result contains counts, flow ranges and the ordered spans of each part. */
+GT_EXPORT int gt_mobi_cloud_plan(gt_mobi_session *s) {
+    if (!s || s->book || !s->m->rh || gt_mobi_scan(s, 0)) return 1;
+    gt_mobi_book *b = s->book;
+    MOBIRawml *raw = b->raw = mobi_init_rawml(s->m);
+    if (!raw || !(b->entries = calloc(20000, sizeof(GTEntry)))) return 5;
+    const MOBIMobiHeader *h = s->m->mh;
+    if (h && raw->version >= 8) {
+        int status = load_index(s, &raw->skel, h->skeleton_index, false);
+        if (!status) status = load_index(s, &raw->frag, h->fragment_index, false);
+        if (status) return status;
+        if (mobi_exists_fdst(s->m) && h->fdst_section_count && *h->fdst_section_count > 1) {
+            if (gt_load(s, mobi_get_fdst_record_number(s->m)) ||
+                mobi_parse_fdst(s->m, raw) != MOBI_SUCCESS) return 1;
+        }
+    }
+    uint32_t length = s->m->rh->text_length;
+    uint32_t flows = raw->fdst ? raw->fdst->fdst_section_count : 1;
+    if (!flows || flows > 20000 || !length) return 1;
+    raw->flow = calloc(1, sizeof(MOBIPart));
+    if (!raw->flow) return 5;
+    raw->flow->size = length;
+    if (raw->fdst) {
+        for (uint32_t i = 0; i < flows; i++) {
+            uint32_t start = raw->fdst->fdst_section_starts[i];
+            uint32_t end = raw->fdst->fdst_section_ends[i];
+            /* KF8 may store only the first flow length in the PalmDOC
+             * header. CSS and SVG flows follow it in the same text records. */
+            uint64_t bound = (uint64_t)s->text_count * mobi_get_textrecord_maxsize(s->m);
+            if (start > end || end > bound) return 1;
+        }
+        raw->flow->size = raw->fdst->fdst_section_ends[0] - raw->fdst->fdst_section_starts[0];
+    }
+    int status = build_markup(b);
+    if (status) return status;
+    size_t words = 2 + 2 * flows;
+    for (uint32_t i = 0; i < b->entry_count; i++) {
+        words += 1 + 2 * (size_t)b->entries[i].span_count;
+        if (words > 4000000) return 4;
+    }
+    /* Only offsets are needed to resolve kindle:pos:fid links on demand. */
+    size_t fragments = raw->frag ? raw->frag->entries_count : 0;
+    if (fragments > 4000000 - words) return 4;
+    words += fragments;
+    uint32_t *out = malloc(words * sizeof(uint32_t));
+    if (!out) return 5;
+    free(s->result);
+    s->result = (unsigned char *)out;
+    s->result_size = words * sizeof(uint32_t);
+    *out++ = flows;
+    *out++ = b->entry_count;
+    for (uint32_t i = 0; i < flows; i++) {
+        uint32_t start = raw->fdst ? raw->fdst->fdst_section_starts[i] : 0;
+        *out++ = start;
+        *out++ = (raw->fdst ? raw->fdst->fdst_section_ends[i] : length) - start;
+    }
+    for (uint32_t i = 0; i < b->entry_count; i++) {
+        const GTEntry *e = &b->entries[i];
+        *out++ = e->span_count;
+        for (uint32_t j = 0; j < e->span_count; j++) {
+            *out++ = e->spans[j].offset;
+            *out++ = e->spans[j].length;
+        }
+    }
+    for (size_t i = 0; i < fragments; i++) {
+        const char *label = raw->frag->entries[i].label;
+        if (!label) return 1;
+        *out++ = (uint32_t)strtoul(label, NULL, 10);
+    }
+    return 0;
+}
+
+/* Borrow only the requested record for the duration of the synchronous
+ * decoder. The miniature metadata file and the worker keep no body copy. */
+static int cloud_record(gt_mobi_session *s, uint32_t number,
+                        unsigned char *input, size_t size, int mode) {
+    if (!s || number >= s->count || !input || !size || size > 50u*1024*1024) return 1;
+    MOBIPdbRecord *record = s->records[number];
+    if (record->data) return 1;
+    size_t previous = record->size;
+    record->data = input;
+    record->size = size;
+    int status = gt_mobi_record(s, number, mode);
+    record->data = NULL;
+    record->size = previous;
+    return status;
+}
+
+GT_EXPORT int gt_mobi_cloud_decode(gt_mobi_session *s, uint32_t number,
+                                   unsigned char *input, size_t size) {
+    return cloud_record(s, number, input, size, 1);
+}
+
+GT_EXPORT int gt_mobi_cloud_resource(gt_mobi_session *s, uint32_t number,
+                                     unsigned char *input, size_t size) {
+    return cloud_record(s, number, input, size, 2);
 }
 
 int gt_book_structure(gt_mobi_book *b) {

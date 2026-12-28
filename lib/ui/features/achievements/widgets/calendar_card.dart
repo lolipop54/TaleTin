@@ -88,7 +88,7 @@ class _CalendarCardState extends State<CalendarCard> {
       year: _year,
       anchor: selected.year == _year ? selected : widget.today,
       wide: widget.wide,
-      dayBuilder: (day) => _dayCell(day, colors, heatColors),
+      dayBuilder: (day) => _dayCell(day, heatColors),
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -106,7 +106,7 @@ class _CalendarCardState extends State<CalendarCard> {
                     child: Text(
                       '$_year年',
                       textAlign: TextAlign.center,
-                      style: GtText.sectionTitle(colors.textPrimary)
+                      style: GtText.sectionTitle(colors.home.title)
                           .copyWith(fontSize: 16),
                     ),
                   ),
@@ -157,9 +157,10 @@ class _CalendarCardState extends State<CalendarCard> {
     );
   }
 
-  Widget _dayCell(DateTime day, GtColors colors, List<Color> heatColors) {
+  Widget _dayCell(DateTime day, List<Color> heatColors) {
     final date = readingDate(day);
     final duration = _daysByDate[date]?.totalMs ?? 0;
+    final fill = heatColors[_heatLevel(duration ~/ 60000)];
     final isToday = date == readingDate(widget.today);
     final selected = _selected == date;
     final radius = BorderRadius.circular(3);
@@ -174,9 +175,11 @@ class _CalendarCardState extends State<CalendarCard> {
         child: Container(
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: heatColors[_heatLevel(duration ~/ 60000)],
+            color: fill,
             borderRadius: radius,
-            border: selected ? Border.all(color: colors.actionPrimary) : null,
+            border: selected
+                ? Border.all(color: GtPalette.calendarSelectionBorder(fill))
+                : null,
           ),
         ),
       ),
@@ -190,7 +193,7 @@ class _CalendarCardState extends State<CalendarCard> {
     children: [
       Text(
         '分钟',
-        style: GtText.caption(colors.textSecondary).copyWith(fontSize: 11),
+        style: GtText.caption(colors.home.secondary).copyWith(fontSize: 11),
       ),
       for (final (index, label) in [
         '0',
@@ -209,14 +212,14 @@ class _CalendarCardState extends State<CalendarCard> {
                 color: heatColors[index],
                 borderRadius: BorderRadius.circular(3),
                 border: index == 0
-                    ? Border.all(color: colors.borderSubtle)
+                    ? Border.all(color: colors.home.divider)
                     : null,
               ),
             ),
             const SizedBox(width: 3),
             Text(
               label,
-              style: GtText.caption(colors.textSecondary)
+              style: GtText.caption(colors.home.secondary)
                   .copyWith(fontSize: 11),
             ),
           ],

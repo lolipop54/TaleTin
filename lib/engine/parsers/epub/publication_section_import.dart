@@ -9,16 +9,13 @@ import '../../../domain/models/book_document.dart';
 import '../../../domain/services/toc_entry_index.dart';
 import '../../normalization/text_decoding.dart';
 import 'epub_archive.dart';
+import 'prepared_publication.dart';
 import 'publication_section_slices.dart';
 import 'publication_section_store.dart';
 import 'publication_spread_chapters.dart';
 import 'publication_style_tree.dart';
 import '../../styles/chapter_styler.dart';
 import 'xhtml_blocks.dart';
-
-bool _needsSections(int textLength, int htmlBytes) =>
-    textLength >= publicationSectionMinText ||
-    htmlBytes >= publicationSectionMinHtml;
 
 /// 只在一本 Kindle 新书导入期间使用。保存已校验并改写好链接的长章，
 /// 避免写分段时再次从原书解出记录、拼接 HTML 和改写链接。
@@ -27,7 +24,7 @@ final class KindleSectionSources {
   int _remaining = 12 * 1024 * 1024;
 
   void retain(String path, Uint8List bytes, int textLength, int htmlBytes) {
-    if (!_needsSections(textLength, htmlBytes) ||
+    if (!needsPublicationSections(textLength, htmlBytes) ||
         bytes.length > 512 * 1024 ||
         bytes.length > _remaining ||
         _sources.containsKey(path)) {
@@ -58,6 +55,7 @@ Future<void> preparePublicationReadingSections(
   ImageResolver images,
   bool Function() cancelled, {
   KindleSectionSources? sectionSources,
+  Set<String> imagePages = const {},
 }) async {
   final titles = collectTocTitles(toc);
   final styleBook =
@@ -71,8 +69,10 @@ Future<void> preparePublicationReadingSections(
     for (final chapter in chapters) {
       if (cancelled()) throw const ImportFailure(ImportErrorCode.cancelled);
       final path = sources[chapter.id]!.single as String;
+      // 图片字节可能远超长章阈值，不能交给 HTML 切分器。
+      if (imagePages.contains(path)) continue;
       final size = archive.find(path)!.size;
-      if (!_needsSections(chapter.textLength, size)) {
+      if (!needsPublicationSections(chapter.textLength, size)) {
         continue;
       }
       if (previous != null && size > parallelLimit) {
@@ -81,33 +81,23 @@ Future<void> preparePublicationReadingSections(
       }
       archive.resetTotalBudget();
       final raw = sectionSources?.take(path) ?? archive.readBytes(path);
-      final parsed = XhtmlBlockBuilder(
+      final result = readPublicationChapter(
+        chapterId: chapter.id,
+        source: raw,
+        title: chapter.title,
+        ordinal: chapter.ordinal,
+        coverEntries: cover,
         allowRemoteImages: cover != null,
         legacyMobi: archive.legacyMobi,
-        basePath: path,
-        buildTextMap: false,
+        path: path,
         containsResource: archive.contains,
         styleTextResolver: css,
         styleBook: styleBook ? digest : null,
         resolveImage: images,
-      ).convertBytes(raw);
-      if (parsed.textLength != chapter.textLength) continue;
+      );
+      if (result.parsed.textLength != chapter.textLength) continue;
       final body = withPublicationSpreadChapters(
-        ChapterContent(
-          chapterId: chapter.id,
-          blocks: parsed.blocks,
-          tables: parsed.tables,
-          epubDetailsRevision: kEpubDetailsRevision,
-          stylesJson: parsed.stylesJson,
-          displaySourceJson: cover == null
-              ? parsed.displaySourceJson
-              : parsed.displayWithCover(
-                  cover,
-                  path,
-                  first: chapter.ordinal == 0,
-                  title: chapter.title,
-                ),
-        ),
+        result.content,
         titles[chapter.id] ?? const [],
         positions: positions[path],
         continuation: cover == null && isKindleContinuation(path),

@@ -53,6 +53,18 @@ class TxtImportChoice {
   final String? charset;
   final String? chapterPattern;
   final bool forceSectionFallback;
+
+  factory TxtImportChoice.fromJson(Map value) => TxtImportChoice(
+    charset: value['charset'] as String?,
+    chapterPattern: value['chapterPattern'] as String?,
+    forceSectionFallback: value['forceSectionFallback'] == true,
+  );
+
+  Map<String,Object?> toJson() => {
+    'charset': charset,
+    'chapterPattern': chapterPattern,
+    'forceSectionFallback': forceSectionFallback,
+  };
 }
 
 typedef ImportProgressCallback = void Function(ImportProgress progress);
@@ -457,11 +469,7 @@ class ImportBooksUseCase {
         await _storage.writeBytes(
           p.join(contentStaging, 'txt.options'),
           utf8.encode(
-            jsonEncode({
-              'charset': txtChoice?.charset,
-              'chapterPattern': txtChoice?.chapterPattern,
-              'forceSectionFallback': txtChoice?.forceSectionFallback ?? false,
-            }),
+            jsonEncode((txtChoice ?? const TxtImportChoice()).toJson()),
           ),
         );
       }

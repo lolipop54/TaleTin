@@ -73,13 +73,16 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
 
   final _gallery = PictureGalleryOpener();
   final _tiles = <PictureBand, _Tile>{};
+  StreamSubscription<int>? _upgrades;
+  final _retired = <ui.Image>{};
   final _files = <int, (ChapterContent, String)>{};
   PictureStrip? _strip;
   bool _reflowFailed = false;
   ({int page, ImageSide side})? _rememberedSide;
   Size _size = Size.zero;
   int? _token;
-  bool _loading = false, _moving = false, _ready = false, _save = false;
+  final _pending = <PictureBand>{};
+  bool _moving = false, _ready = false, _save = false;
   int _revision = 0;
   Timer? _reportTimer;
   bool get isReady => _ready && _token == widget.session.scrollJump?.token;
@@ -90,6 +93,18 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
   void initState() {
     super.initState();
     _controller.addListener(_refresh);
+    if (widget.settings.pictures!.index.incomplete) {
+      _upgrades = widget.settings.pictures!.index.upgraded.listen((page) {
+        if (!mounted) return;
+        _files.remove(page);
+        _tiles.removeWhere((band, tile) {
+          if (band.page != page) return false;
+          if (tile.image case final image?) _retired.add(image);
+          return true;
+        });
+        _refresh();
+      });
+    }
     _ticker = createTicker((elapsed) {
       final delta = _clock.next(
         elapsed,
@@ -128,6 +143,10 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
       SchedulerBinding.instance.cancelFrameCallbackWithId(frame);
     }
     _reportTimer?.cancel();
+    _upgrades?.cancel();
+    for (final image in _retired) {
+      image.dispose();
+    }
     _auto.detach(_backend);
     _ticker.dispose();
     _controller.dispose();
@@ -210,7 +229,11 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
     final revision = ++_revision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || revision != _revision || !_controller.hasClients) return;
-      _controller.jumpTo(offset);
+      // 预览变清晰或下方图片更新尺寸时，保持正在进行的拖动和惯性。
+      if (!widget.settings.pictures!.index.incomplete ||
+          (_controller.offset - offset).abs() > .5) {
+        _controller.jumpTo(offset);
+      }
       _pendingY = null;
       _moving = false;
       _refresh();
@@ -302,48 +325,6 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
     }
   }
 
-  _Visible _place(PictureBand band, _Tile tile, double y, int slot) {
-    final strip = _strip!;
-    final top = strip.start(slot) - y;
-    final crop = strip.crop(slot);
-    final scale = strip.width / crop.columns;
-    final image = tile.image;
-    return (
-      image: image,
-      source: image == null
-          ? null
-          : crop.source(Size(image.width.toDouble(), image.height.toDouble())),
-      chapterId: tile.content.chapterId,
-      rect: Rect.fromLTRB(
-        _left,
-        top + band.top * scale,
-        _left + strip.width,
-        top + band.bottom * scale,
-      ),
-    );
-  }
-
-  // 同一条原图分块可以在两处绘制。只向当前帧提交真正露出的部分。
-  bool _placeVisible(
-    PictureBand band,
-    _Tile tile,
-    double y,
-    Rect view, [
-    List<_Visible>? visible,
-  ]) {
-    final strip = _strip!;
-    final start = strip.slotFor(band.page);
-    final end = start + (strip.crop(start).side == null ? 1 : 2);
-    var shown = false;
-    for (var slot = start; slot < end; slot++) {
-      final item = _place(band, tile, y, slot);
-      if (!item.rect.overlaps(view)) continue;
-      shown = true;
-      visible?.add(item);
-    }
-    return shown;
-  }
-
   // 旧图也按新倍率、焦点和原图行来画。前后预读的页同样参与，页间距不缩放。
   void _preview() {
     final y = _pendingY ?? _y;
@@ -373,7 +354,12 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
       });
       _files.removeWhere((page, _) => !_tiles.keys.any((b) => b.page == page));
     }
-    if (!_pinching || _loading || _gesturePixels == null) return;
+    if (!_pinching ||
+        strip.outdated ||
+        _pending.isNotEmpty ||
+        _gesturePixels == null) {
+      return;
+    }
     // 放大时不追着倍率解码。缩小时只为新露出的区域补图。
     final pixels = math.min(
       _gesturePixels!,
@@ -394,7 +380,7 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
     }
   }
 
-  Future<_Tile> _read(PictureBand band) async {
+  Future<_Tile?> _read(PictureBand band) async {
     final repo = ref.read(chapterContentRepositoryProvider);
     final chapter = widget.session.chapters[band.page];
     final page = _strip!.index.pages[band.page];
@@ -409,6 +395,8 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
       );
       file = _files[band.page] = (content, path);
     }
+    // 读网络时宽高可能从估算值变为真实尺寸，先重新计算范围再解码。
+    if (_strip!.outdated) return null;
     final (content, path) = file;
     try {
       final raster = PictureRaster(
@@ -440,6 +428,11 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
       return;
     }
     final strip = _strip!;
+    if (strip.outdated && !_pinching) {
+      // 沿用上一帧原图序号和页内位置，重新计算每个分块对应的原图行。
+      if (!_reflowFailed) setState(() => _reflowFailed = true);
+      return;
+    }
     final y = _y, h = _size.height;
     final ratio = strip.rasterWidth(_size.width, h, _ratio) / strip.width;
     final visible = strip.bands(y, y + h, ratio).toSet();
@@ -497,10 +490,16 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
       });
       _files.removeWhere((p, _) => !needed.any((b) => b.page == p));
     }
-    final missing = needed
-        .where((band) => !_tiles.containsKey(band))
-        .firstOrNull;
-    if (visible.every(_tiles.containsKey) && visible.isNotEmpty) {
+    final complete = visible.isNotEmpty && visible.every(_tiles.containsKey);
+    final incomplete = strip.index.incomplete;
+    // 顶部图片可见时就跟随手势更新位置，不让屏幕底部未到的照片卡住整屏。
+    // 跳到尚无内容的位置时继续保留上一帧，等目标图片到达再报告进度。
+    final canScroll =
+        incomplete &&
+        visible.isNotEmpty &&
+        _tiles.containsKey(visible.first) &&
+        !_zoomPending;
+    if (complete || canScroll) {
       final opening = !_ready && !zoomPending;
       final zoomed = _zoomPending;
       _zoomPending = false;
@@ -508,12 +507,14 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
       // 预读完成时可见内容通常没有变，不要再提交一次同样的画面。
       final next = <_Visible>[];
       for (final band in visible) {
+        if (!_tiles.containsKey(band)) break;
         _placeVisible(band, _tiles[band]!, y, Offset.zero & _size, next);
       }
       final changed = !listEquals(_frame.value, next);
       if (changed) _frame.value = next;
       _files.removeWhere((p, _) => !needed.any((b) => b.page == p));
-      final released = <ui.Image>[];
+      final released = _retired.toList();
+      _retired.clear();
       _tiles.removeWhere((band, tile) {
         if (needed.contains(band)) return false;
         if (tile.image case final image?) released.add(image);
@@ -534,11 +535,15 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
           if (mounted && isReady) _report();
         });
       }
-    } else {
+    } else if (!incomplete || _frame.value.isEmpty) {
       _ready = false;
     }
-    if (_loading || missing == null) return;
-    _load(missing);
+    // 当前视口优先，慢的旧分块不能串行挡住跳转后的新图片。
+    final limit = incomplete && !complete ? 3 : 1;
+    for (final band in complete ? needed : visible) {
+      if (_pending.length >= limit) break;
+      if (!_tiles.containsKey(band) && !_pending.contains(band)) _load(band);
+    }
   }
 
   void _acceptTile(PictureBand band, _Tile tile) {
@@ -558,19 +563,23 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
   }
 
   void _load(PictureBand missing) {
-    _loading = true;
+    if (!_pending.add(missing)) return;
     _read(missing).then(
       (tile) {
         if (!mounted) {
-          tile.image?.dispose();
+          tile?.image?.dispose();
           return;
         }
-        _loading = false;
+        _pending.remove(missing);
+        if (tile == null) {
+          _refresh();
+          return;
+        }
         _acceptTile(missing, tile);
       },
       onError: (Object error, StackTrace stack) {
         if (!mounted) return;
-        _loading = false;
+        _pending.remove(missing);
         if (isSourceChange(error)) {
           ref.read(readerSourceChangeProvider(id).notifier).markChanged();
           return;
@@ -634,7 +643,12 @@ class PictureScrollAreaState extends ConsumerState<PictureScrollArea>
       if (!hold) _auto.centerTap();
       return;
     }
-    if (!isReady || _moving || _pinching) return;
+    if (!isReady || _moving || _pinching) {
+      if (!hold && !_pinching) {
+        _auto.centerTap();
+      }
+      return;
+    }
     final view =
         hold ||
         (ref.read(archiveImageViewingGestureProvider) ==

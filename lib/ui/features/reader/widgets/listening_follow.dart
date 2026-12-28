@@ -29,6 +29,7 @@ class _ListeningFollowState extends ConsumerState<ListeningFollow> {
   bool _scheduled = false;
   Locator? _requested;
   Object? _layout;
+  Object? _chapters;
   final _diagnostics = ListeningFollowDiagnostics('standard');
 
   Map<String, Object?> _snapshot() {
@@ -125,8 +126,10 @@ class _ListeningFollowState extends ConsumerState<ListeningFollow> {
       return;
     }
     final layout = session.layout;
-    if (_layout != layout?.identity) {
+    if (_layout != layout?.identity ||
+        !identical(_chapters, session.chapters)) {
       _layout = layout?.identity;
+      _chapters = session.chapters;
       _requested = null;
     }
     // 跟随只需要当前朗读位置。不要在每次落页后枚举整章页首，

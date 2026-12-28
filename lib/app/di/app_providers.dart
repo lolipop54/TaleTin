@@ -3,6 +3,7 @@
 /// 这里是唯一的组合入口；Repository 与 Use Case 都通过构造函数注入依赖，
 /// 不接收 `Ref`。数据库实例由 `bootstrap` 创建后 override，便于测试替换。
 library;
+
 import 'remote_picture_providers.dart';
 
 import '../../domain/repositories/book_cover_repository.dart';
@@ -11,6 +12,10 @@ import '../../ui/core/widgets/book_cover_resources.dart';
 import '../../core/diagnostics/app_errors.dart';
 
 import 'dart:async';
+
+import '../../data/cloud/reader_contents.dart';
+import '../../data/services/publication_documents.dart';
+
 import 'dart:io' show File, FileSystemEntityType, Platform;
 
 import '../../core/io/source_fingerprint.dart';
@@ -96,6 +101,9 @@ final bookRepositoryProvider = Provider<BookRepository>(
   (ref) => DriftBookRepository(
     ref.watch(appDatabaseProvider),
     libraryRoot: ref.watch(libraryRootPathProvider),
+    catalog: (id) => ref.exists(chapterContentRepositoryProvider)
+        ? ref.read(chapterContentRepositoryProvider).session(id)?.current.value
+        : null,
   ),
 );
 
@@ -248,7 +256,7 @@ final cacheRootPathProvider = Provider<String>(
   (ref) => throw StateError('cacheRootPathProvider 必须在 ProviderScope 中注入'),
 );
 
-/// 原书排版模式的内容服务（读 source.epub，见 docs/原书排版260929-261016/原书排版模式实现计划.md）。
+/// 原书排版模式的内容服务（读 source.epub）。
 final epubSourceRepositoryProvider = Provider<EpubSourceRepository>(
   (ref) => EpubSourceRepository(
     libraryRoot: ref.watch(libraryRootPathProvider),
@@ -256,13 +264,25 @@ final epubSourceRepositoryProvider = Provider<EpubSourceRepository>(
   ),
 );
 
+/// 借用已经打开的出版物。没有持有文档时由调用者按需打开归档。
+PublicationDocuments? activeDocuments(
+  ChapterContentRepository? repo,
+  String id,
+) {
+  return repo is PublicationResources
+      ? (repo as PublicationResources).documentsOf(id)
+      : null;
+}
+
 final publicationFontLoaderProvider = Provider<PublicationFontLoader>((ref) {
   final books = ref.watch(bookRepositoryProvider);
   return PublicationFontLoader(
     (bookId) async {
       final sources = ref.read(epubSourceRepositoryProvider);
       final book = await books.findById(bookId);
-      if (book == null || !book.format.usesOriginalWebView) return null;
+      if (book == null || book.isOnline || !book.format.usesOriginalWebView) {
+        return null;
+      }
       return sources.open(
         bookId: bookId,
         contentVersion: book.contentVersion,
@@ -270,9 +290,16 @@ final publicationFontLoaderProvider = Provider<PublicationFontLoader>((ref) {
         fontsOnly: true,
       );
     },
+    activeResources: (bookId) {
+      if (!ref.exists(chapterContentRepositoryProvider)) return null;
+      final repo = ref.read(chapterContentRepositoryProvider);
+      return repo is PublicationResources
+          ? (repo as PublicationResources).fontsOf(bookId)
+          : null;
+    },
     sourceIdentity: (bookId, readingBook) async {
       final book = readingBook ?? await books.findById(bookId);
-      if (book == null) return null;
+      if (book == null || book.isOnline) return null;
       final path = bookSourcePath(
         p.join(ref.read(libraryRootPathProvider), bookId),
         book.format.code,
@@ -289,7 +316,8 @@ final publicationFontLoaderProvider = Provider<PublicationFontLoader>((ref) {
 final chapterContentRepositoryProvider = Provider<ChapterContentRepository>((
   ref,
 ) {
-  final contents = FileChapterContentRepository(
+  final contents = ReaderContents(
+    database: ref.watch(appDatabaseProvider),
     libraryRoot: ref.watch(libraryRootPathProvider),
     textPreparation: ref.watch(textPreparationProvider),
     cacheRoot: ref.watch(cacheRootPathProvider),
@@ -324,8 +352,12 @@ final bookCoverFileProvider = Provider<String? Function(Book)>((ref) {
 /// 删除书籍用例（长按多选删除）。
 final deleteBooksProvider = Provider<DeleteBooks>(
   (ref) => DeleteBooks(
+    forgetBook: (id) async {
+      final contents = ref.read(chapterContentRepositoryProvider);
+      if (contents is ReaderContents) await contents.forgetBook(id);
+    },
     fileGate: ref.watch(libraryFileGateProvider),
-    prepareContentChange: ref.watch(bookContentChangeProvider),
+    prepareContentChange: _prepareBookChange(ref, deleting: true),
     books: ref.watch(bookRepositoryProvider),
     storage: ref.watch(importStorageProvider),
     covers: ref.watch(bookCoverRepositoryProvider),
@@ -389,7 +421,11 @@ final prepareSearchContentProvider = Provider<PrepareBookContentChange>(
       (bookId) =>
           ref.read(bookSearchRepositoryProvider).prepareContentChange(bookId),
 );
-final bookContentChangeProvider = Provider<PrepareBookContentChange>((ref) {
+final bookContentChangeProvider = Provider<PrepareBookContentChange>(
+  (ref) => _prepareBookChange(ref, deleting: false),
+);
+
+PrepareBookContentChange _prepareBookChange(Ref ref, {required bool deleting}) {
   final prepare = ref.watch(prepareListeningContentProvider);
   final prepareSearch = ref.watch(prepareSearchContentProvider);
   final contents = ref.watch(chapterContentRepositoryProvider);
@@ -433,11 +469,14 @@ final bookContentChangeProvider = Provider<PrepareBookContentChange>((ref) {
           ref.read(libraryRootPathProvider),
           bookId,
         );
-        releaseReader = await contents.prepareContentChange(bookId);
+        releaseReader = await contents.prepareContentChange(
+          bookId,
+          deleting: deleting,
+        );
       }
       releaseOriginal = await ref
           .read(epubSourceRepositoryProvider)
-          .prepareContentChange(bookId);
+          .prepareContentChange(bookId, deleting: deleting);
       engine.invalidateLayout(bookId: bookId);
       await ref.read(layoutCheckpointStoreProvider)?.clear(bookId);
     } catch (_) {
@@ -461,7 +500,7 @@ final bookContentChangeProvider = Provider<PrepareBookContentChange>((ref) {
       releaseAutomatic();
     };
   };
-});
+}
 
 final flushListeningPositionProvider = Provider<Future<void> Function()>(
   (_) => () async {},

@@ -8,6 +8,7 @@ import '../../../core/theme/gt_tokens.dart';
 import '../../../core/theme/reading_theme.dart';
 import '../../../core/theme/app_theme.dart';
 import '../view_models/book_search_controller.dart';
+import '../view_models/reader_note_title.dart';
 import '../view_models/book_search_navigation.dart';
 import 'contents/contents_scroll_area.dart';
 import 'reader_list_card.dart';
@@ -191,7 +192,7 @@ class _PanelSearchState extends ConsumerState<PanelSearch> {
   }
 }
 
-class _SearchHit extends StatelessWidget {
+class _SearchHit extends ConsumerWidget {
   const _SearchHit({
     required this.index,
     required this.hit,
@@ -203,7 +204,9 @@ class _SearchHit extends StatelessWidget {
   final VoidCallback? onJump;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final title =
+        ref.watch(locationTitleProvider(hit.range.start)) ?? hit.chapterTitle;
     final colors = context.gtColors;
     return Align(
       alignment: Alignment.topCenter,
@@ -214,7 +217,7 @@ class _SearchHit extends StatelessWidget {
           child: ReaderListCard(
             key: ValueKey('book-search-hit-$index'),
             onJump: onJump,
-            chapter: hit.chapterTitle.isEmpty ? '正文' : hit.chapterTitle,
+            chapter: title.isEmpty ? '正文' : title,
             child: Text.rich(
               TextSpan(
                 children: [

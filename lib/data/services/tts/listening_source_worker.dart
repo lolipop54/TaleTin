@@ -3,6 +3,7 @@ import 'dart:isolate';
 import '../../../domain/models/book_document.dart';
 import '../../../domain/models/speech_unit.dart';
 import '../../../domain/services/logical_chapter_index.dart';
+import '../../../domain/services/content_session.dart';
 import '../../../engine/normalization/speech_unit_builder.dart';
 import '../epub_source_repository.dart';
 import 'listening_chapter_targets.dart';
@@ -17,6 +18,8 @@ Future<List<ListeningTarget>> loadListeningTargets({
   required ChapterContent content,
   required List<LogicalChapter> entries,
   required EpubSourceRepository? originals,
+  Map<String, BodyAnchor>? points,
+  String? preparedHtml,
 }) => _loadTargetsInWorker(
   bookId: bookId,
   version: version,
@@ -24,6 +27,8 @@ Future<List<ListeningTarget>> loadListeningTargets({
   file: file,
   content: content,
   entries: entries,
+  points: points,
+  preparedHtml: preparedHtml,
   libraryRoot: originals?.libraryRoot,
   cacheRoot: originals?.cacheRoot,
 );
@@ -36,13 +41,19 @@ Future<List<ListeningTarget>> _loadTargetsInWorker({
   required Chapter file,
   required ChapterContent content,
   required List<LogicalChapter> entries,
+  required Map<String, BodyAnchor>? points,
+  required String? preparedHtml,
   required String? libraryRoot,
   required String? cacheRoot,
 }) => Isolate.run(() async {
-  String? html;
-  if (entries.any(
-    (e) => e.fragment != null && !e.fragment!.startsWith('gt-txt:'),
-  )) {
+  String? html = preparedHtml;
+  if (html == null &&
+      entries.any(
+        (e) =>
+            e.fragment != null &&
+            !e.fragment!.startsWith('gt-txt:') &&
+            points?.containsKey(e.fragment) != true,
+      )) {
     if (libraryRoot == null || cacheRoot == null) {
       throw StateError('没有原书锚点读取入口');
     }
@@ -72,6 +83,7 @@ Future<List<ListeningTarget>> _loadTargetsInWorker({
     file: file,
     content: content,
     entries: entries,
+    points: points,
     html: html,
   );
 });
@@ -83,6 +95,7 @@ Future<List<SpeechUnit>> buildListeningUnits({
   required List<ListeningTarget> targets,
   required String initialChapterId,
   required int maxLength,
+  bool includeTitles = true,
 }) => Isolate.run(() {
   final index = buildSpeechUnits(
     bookId: bookId,
@@ -97,5 +110,7 @@ Future<List<SpeechUnit>> buildListeningUnits({
     targets,
     initialChapterId,
   );
-  return addListeningTitles(units, content, targets, maxLength);
+  return includeTitles
+      ? addListeningTitles(units, content, targets, maxLength)
+      : units;
 });

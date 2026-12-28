@@ -40,7 +40,7 @@ class CalendarYearHeatmap extends StatelessWidget {
     final scale = _labelScale(MediaQuery.textScalerOf(context));
     final weekdayWidth = _weekdayColumnWidth * scale;
     final headerHeight = 18.0 * scale;
-    final weekdayStyle = GtText.caption(context.gtColors.textSecondary)
+    final weekdayStyle = GtText.caption(context.gtColors.home.secondary)
         .copyWith(fontSize: _labelSize);
     final first = _weeks(1, wide ? 7 : 13);
     final second = wide ? _weeks(7, 13) : null;

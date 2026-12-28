@@ -57,6 +57,7 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
   }
 
   double? _dragProgress;
+  String? _lastTitle;
   ReaderSession? _lastPositionedSession;
   int _seekVersion = 0;
   bool _openingPanel = false;
@@ -147,6 +148,11 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
       );
       final next = current + delta;
       if (next < 0 || next >= entries.length) {
+        final reader = ref.read(readerSessionProvider(widget.bookId).notifier);
+        if (delta > 0 && !reader.confirmsEnd(session)) {
+          reader.retryScan();
+          return;
+        }
         ref
             .read(readerProvider.notifier)
             .showNotice(delta > 0 ? '已经是最后一章了' : '已经是第一章了');
@@ -229,6 +235,8 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
   );
 
   Future<void> _seek(double value) async {
+    final notifier = ref.read(readerSessionProvider(widget.bookId).notifier);
+    if (notifier.progressLocked) return;
     final version = ++_seekVersion;
     // 直接记录真实滑块提交，不用自动化入口的耗时替代用户操作。
     final current = readerWorkTraceEnabled
@@ -255,7 +263,6 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
           });
     var status = 'ok';
     try {
-      final notifier = ref.read(readerSessionProvider(widget.bookId).notifier);
       final hold =
           notifier.usesOriginalWebView &&
               ref.read(readerSessionProvider(widget.bookId)).value?.scrolling !=
@@ -266,7 +273,9 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
                 ?.holdPageDuringJump
           : null;
       Future<void> jump() async {
-        if (!mounted || version != _seekVersion) return;
+        if (!mounted || version != _seekVersion || notifier.progressLocked) {
+          return;
+        }
         _lastNavEntry = null;
         await notifier.goToProgress(value, waitForOriginal: true);
       }
@@ -294,33 +303,68 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
     }
   }
 
-  Widget _progressSlider(double progress, {required bool ready}) =>
-      SettingsSlider(
-        trackThickness: GtSliderSize.trackThicknessSmall,
-        thumbRadius: GtSliderSize.thumbRadiusSmall,
-        label: '',
-        compact: true,
-        showNumber: false,
-        disableWhileSaving: false,
-        backgroundColor: widget.theme.background,
-        value: progress.clamp(0.0, 1.0),
-        min: 0,
-        max: 1,
-        divisions: 10000,
-        format: (v) => '${(v * 100).toStringAsFixed(2)}%',
-        onPreview: (v) {
-          if (v != null) {
-            ref
-                .read(readerProgressReturnProvider(widget.bookId).notifier)
-                .beginSlider();
-            setState(() {
-              _seekVersion++;
-              _dragProgress = v;
-            });
-          }
-        },
-        save: ready ? _seek : null,
-      );
+  Widget _progressSlider(double progress, {required bool ready}) {
+    final reader = ref.read(readerSessionProvider(widget.bookId).notifier);
+    Widget slider() => SettingsSlider(
+      trackThickness: GtSliderSize.trackThicknessSmall,
+      thumbRadius: GtSliderSize.thumbRadiusSmall,
+      label: '',
+      compact: true,
+      showNumber: false,
+      disableWhileSaving: false,
+      backgroundColor: widget.theme.background,
+      value: progress.clamp(0.0, 1.0),
+      min: 0,
+      max: 1,
+      divisions: 10000,
+      format: (v) => '${(v * 100).toStringAsFixed(2)}%',
+      onPreview: (v) {
+        if (v != null && !reader.progressLocked) {
+          ref
+              .read(readerProgressReturnProvider(widget.bookId).notifier)
+              .beginSlider();
+          setState(() {
+            _seekVersion++;
+            _dragProgress = v;
+          });
+        }
+      },
+      save: ready ? _seek : null,
+    );
+    final scan = reader.scanProgress;
+    if (scan == null) return slider();
+    return ValueListenableBuilder<ReaderScanProgress?>(
+      valueListenable: scan,
+      builder: (context, value, _) {
+        if (value == null) return slider();
+        // 扫描期间不创建 Slider，键盘、读屏和点击都没有调整阅读位置的入口。
+        return Semantics(
+          label: value.canRetry ? '重新扫描' : '扫描进度',
+          value: '${(value.fraction * 100).floor()}%',
+          child: GestureDetector(
+            key: const ValueKey('reader-scan-progress'),
+            behavior: HitTestBehavior.opaque,
+            onTap: value.canRetry ? reader.retryScan : null,
+            child: SizedBox(
+              height: SettingsSliderTrack.heightFor(
+                GtSliderSize.thumbRadiusSmall,
+              ),
+              child: Center(
+                child: SizedBox(
+                  height: GtSliderSize.trackThicknessSmall,
+                  child: SettingsSliderTrack(
+                    thickness: GtSliderSize.trackThicknessSmall,
+                    backgroundColor: widget.theme.background,
+                    fraction: value.fraction,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -366,7 +410,7 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
     final position = _dragProgress ?? session?.tocContentProgress ?? 0;
     final titles = ref.watch(progressTitlesProvider(bookId));
     final entries = titles.value;
-    final title = entries == null || entries.isEmpty
+    final resolvedTitle = entries == null || entries.isEmpty
         ? session?.chapter.title ?? ''
         : entries[_titleIndex(
                 entries,
@@ -374,7 +418,13 @@ class _BottomControlsState extends ConsumerState<_BottomControls> {
                 chapterId: _dragProgress == null ? session?.chapter.id : null,
               )]
               .title;
-    final progressReady = session != null && !titles.isLoading;
+    // 进度条可按章节权重跳转，目录标题后到时不能让手指失去滑块。
+    final title =
+        titles.isLoading && _lastTitle != null && _dragProgress == null
+        ? _lastTitle!
+        : resolvedTitle;
+    if (!titles.isLoading && _dragProgress == null) _lastTitle = resolvedTitle;
+    final progressReady = session != null && session.chapters.isNotEmpty;
     final showReturn = returnState.fromSlider && returnState.origin != null;
     final returnButton = showReturn
         ? ProgressReturnButton(

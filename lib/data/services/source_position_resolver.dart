@@ -22,7 +22,10 @@ class SourcePositionResolver {
   final _cache = <String, (String, Map<String, Locator?>)>{};
 
   Future<Locator?> resolve(Locator old, List<Chapter> chapters) async {
-    if (!old.needsRelocation) return old;
+    if (!old.needsRelocation) {
+      final active = contents.session(old.bookId);
+      return active == null ? old : active.resolve(old);
+    }
     return (await resolveMany([old], chapters)).single;
   }
 
@@ -32,6 +35,14 @@ class SourcePositionResolver {
     List<Chapter> chapters,
   ) async {
     if (old.isEmpty) return [];
+    final active = contents.session(old.first.bookId);
+    if (active != null && old.every((p) => !p.needsRelocation)) {
+      return [for (final point in old) await active.resolve(point)];
+    }
+    if (active != null) {
+      await active.indexed();
+      chapters = active.current.value?.chapters ?? chapters;
+    }
     final version = await sourceSignature?.call(old.first.bookId, chapters);
     final stored = version != null && _cache[old.first.bookId]?.$1 == version
         ? _cache[old.first.bookId]!.$2
@@ -80,7 +91,11 @@ class SourcePositionResolver {
     }
     return [
       for (final point in old)
-        point.needsRelocation ? stored[jsonEncode(point.toJson())] : point,
+        point.needsRelocation
+            ? stored[jsonEncode(point.toJson())]
+            : active == null
+            ? point
+            : await active.resolve(point),
     ];
   }
 }

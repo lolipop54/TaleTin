@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:forui/forui.dart';
 
-import 'gt_button_tap_area.dart';
+import 'gt_press_surface.dart';
 
 /// 保留项目原有按钮尺寸和样式，点击、焦点与禁用行为交给 Forui。
 /// ButtonStyle 只作为旧页面已有颜色/圆角的输入，不再创建 Material 按钮。
@@ -289,13 +289,12 @@ class GtButton extends StatelessWidget {
     );
     // 外层负责完整触摸范围，内层保留原按钮实际绘制高度和圆角。
     // 用 Forui 当前交互状态绘制内层底色，不改变按钮绘制尺寸。
-    final content = GtButtonTapArea(
-      minimumSize: minSize,
-      child: Builder(
-        builder: (context) => DecoratedBox(
-          decoration: decorations.resolve(FButtonData.of(context).variants),
-          child: surface,
-        ),
+    final content = Builder(
+      builder: (context) => GtPressSurface(
+        enabled: onPressed != null,
+        minimumSize: minSize,
+        decoration: decorations.resolve(FButtonData.of(context).variants),
+        child: surface,
       ),
     );
     return _tappable(content, const FVariants.all(BoxDecoration()));

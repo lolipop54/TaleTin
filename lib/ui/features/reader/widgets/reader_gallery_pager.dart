@@ -11,20 +11,22 @@ class ReaderGalleryPager extends StatefulWidget {
     super.key,
     required this.first,
     this.reverseReading = false,
+    this.pending,
     required this.initialIndex,
     required this.count,
     required this.load,
     required this.onChanged,
-    required this.onBusy,
+    this.closing = false,
     required this.onError,
     required this.onBlankTap,
   });
   final bool reverseReading;
+  final bool Function(int)? pending;
   final ReaderGalleryFrame first;
   final int initialIndex, count;
   final Future<ReaderGalleryFrame> Function(int, BuildContext) load;
   final ValueChanged<int> onChanged;
-  final ValueChanged<bool> onBusy;
+  final bool closing;
   final VoidCallback onError;
   final VoidCallback onBlankTap;
   @override
@@ -33,7 +35,8 @@ class ReaderGalleryPager extends StatefulWidget {
 
 class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
     with SingleTickerProviderStateMixin {
-  late int _index = widget.initialIndex;
+  // 以首次打开的图片为零点。向前补图时，正在解码和手势中的编号不变。
+  int _index = 0;
   late final _frames = <int, ReaderGalleryFrame>{_index: widget.first};
   final _pending = <int, Future<ReaderGalleryFrame?>>{};
   final _transform = TransformationController();
@@ -60,15 +63,6 @@ class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
         oldWidget.initialIndex == widget.initialIndex) {
       return;
     }
-    // 首图打开时只有自己；后台找到前面的图片后只移动编号，不重建首图或缩放状态。
-    final shift = widget.initialIndex - oldWidget.initialIndex;
-    _index += shift;
-    final shifted = {
-      for (final entry in _frames.entries) entry.key + shift: entry.value,
-    };
-    _frames
-      ..clear()
-      ..addAll(shifted);
     _prefetch();
   }
 
@@ -78,11 +72,12 @@ class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
   }
 
   Future<ReaderGalleryFrame?> _load(int index) {
-    if (index < 0 || index >= widget.count) return Future.value();
+    final slot = index + widget.initialIndex;
+    if (slot < 0 || slot >= widget.count) return Future.value();
     if (_frames[index] case final ready?) return Future.value(ready);
     return _pending.putIfAbsent(index, () async {
       try {
-        final frame = await widget.load(index, context);
+        final frame = await widget.load(slot, context);
         if (!mounted) {
           frame.dispose();
           return null;
@@ -146,7 +141,6 @@ class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
       return;
     }
     _settling = true;
-    widget.onBusy(true);
     final delta = _dragged,
         velocity = _velocity?.getVelocity().pixelsPerSecond.dx ?? 0;
     final direction = delta < 0 ? 1 : -1;
@@ -154,23 +148,40 @@ class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
     _start = null;
     final commit =
         !cancelled &&
-        target >= 0 &&
-        target < widget.count &&
+        target + widget.initialIndex >= 0 &&
+        target + widget.initialIndex < widget.count &&
         (delta.abs() > _width * .25 ||
             (delta.abs() > kTouchSlop && velocity * direction < -420));
     try {
+      // 图片还没解码好时只继续准备，不把本次滑动挂在网络请求上。
+      // 这时仍可缩放、反向滑动或退出，不会在请求回来后自行翻图。
+      if (commit &&
+          !_frames.containsKey(target) &&
+          widget.pending?.call(target + widget.initialIndex) == true) {
+        final from = _index;
+        _load(target).then((frame) {
+          if (frame == null && mounted && !widget.closing && _index == from) {
+            widget.onError();
+          }
+        });
+        return;
+      }
       final next = commit ? await _load(target) : null;
-      if (!mounted) return;
+      if (!mounted || widget.closing) return;
       if (commit && next == null) widget.onError();
       await _animate(next == null ? 0 : -direction * _width);
       if (!mounted) return;
+      if (widget.closing) {
+        setState(() => _offset = 0);
+        return;
+      }
       if (next != null) {
         setState(() {
           _index = target;
           _offset = 0;
           _transform.value = Matrix4.identity();
         });
-        widget.onChanged(_index);
+        widget.onChanged(_index + widget.initialIndex);
         final stale = _frames.keys
             .where((i) => (i - _index).abs() > 1)
             .toList();
@@ -183,7 +194,6 @@ class _ReaderGalleryPagerState extends State<ReaderGalleryPager>
     } finally {
       _settling = false;
       _dragged = 0;
-      if (mounted) widget.onBusy(false);
     }
   }
 

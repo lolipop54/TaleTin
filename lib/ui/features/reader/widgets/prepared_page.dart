@@ -44,6 +44,7 @@ class PreparedPage {
   PreparedPage._(
     this.page,
     this._images, {
+    this.previewKey,
     Map<String, File>? pictureFiles,
     ui.Image? background,
     Color? backdrop,
@@ -68,6 +69,10 @@ class PreparedPage {
   Object? _edgeKey;
 
   final Map<String, File> _pictureFiles;
+  final (String, String)? previewKey;
+  bool get originalAvailable =>
+      previewKey != null &&
+      page.resolveResource(previewKey!.$1) != previewKey!.$2;
   final PageCanvas page;
   final Map<String, ImageInfo?> _images;
   ui.Image? get archiveFrame => _images.values.singleOrNull?.image;
@@ -107,6 +112,7 @@ class PreparedPage {
     page,
     _cloneLocalImages(),
     pictureFiles: Map.of(_pictureFiles),
+    previewKey: previewKey,
     background: backgroundImage?.clone(),
     backdrop: backdrop,
   );
@@ -116,6 +122,7 @@ class PreparedPage {
     appearance,
     _cloneLocalImages(),
     pictureFiles: Map.of(_pictureFiles),
+    previewKey: previewKey,
     backdrop: appearance.cssBackground?.backgroundImage == null
         ? null
         : backdrop,

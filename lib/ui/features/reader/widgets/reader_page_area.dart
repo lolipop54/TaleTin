@@ -88,7 +88,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
     _presenter?.detachVisualPresenter(_presentationOwner);
     _textPreparationTimer?.cancel();
     LayoutWorkGate.release(_pointerWorkOwner);
-    LayoutWorkGate.release(_motionWorkOwner);
+    _finishTurn();
     _pageMaterials.dispose();
     _currentMaterial?.dispose();
     unawaited(
@@ -118,6 +118,7 @@ class _PageAreaState extends ConsumerState<_PageArea> {
 
   /// 翻页期间暂停菜单与静止手柄的触摸；手柄外观始终随书页移动。
   bool _pageTurning = false;
+  ReaderSessionNotifier? _turnSession;
   bool? _draggedSelectionEnd;
   Future<bool>? _startingSelection;
   int _selectionRequest = 0;
@@ -141,11 +142,13 @@ class _PageAreaState extends ConsumerState<_PageArea> {
     if (oldWidget.session.layout != null && widget.session.layout == null) {
       _submitted = null;
     }
-    // 页码/章节变了说明动画已经提交、新页上屏：可以把手柄画出来了
+    // 正式章节可能仍是同一章序。与 PageTurnArea 一样以章节标识和页码核对。
     if (oldWidget.session.pageIndex != widget.session.pageIndex ||
+        oldWidget.session.layout?.chapterId !=
+            widget.session.layout?.chapterId ||
         oldWidget.session.chapterIndex != widget.session.chapterIndex) {
       // 成功提交不经过取消手势回调，也必须释放这次动画的后台暂停标记。
-      if (_pageTurning) LayoutWorkGate.release(_motionWorkOwner);
+      if (_pageTurning) _finishTurn();
       _pageTurning = false;
     }
   }
@@ -370,7 +373,20 @@ class _PageAreaState extends ConsumerState<_PageArea> {
     });
   }
 
+  void _finishTurn() {
+    LayoutWorkGate.release(_motionWorkOwner);
+    _turnSession?.setTurnInProgress(false);
+    _turnSession = null;
+  }
+
   void _setPageTurning(bool turning) {
+    if (turning) {
+      LayoutWorkGate.hold(_motionWorkOwner);
+      _turnSession ??= ref.read(readerSessionProvider(widget.bookId).notifier);
+      _turnSession!.setTurnInProgress(true);
+    } else {
+      _finishTurn();
+    }
     if (_pageTurning != turning) setState(() => _pageTurning = turning);
   }
 }

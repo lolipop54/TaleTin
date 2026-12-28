@@ -19,7 +19,7 @@ class StatisticsOverview extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.gtColors;
     final android = defaultTargetPlatform == TargetPlatform.android;
-    final labelStyle = GtText.caption(colors.textSecondary)
+    final labelStyle = GtText.caption(colors.home.secondary)
         .copyWith(fontSize: 13);
     final valueStyle = TextStyle(
       fontSize: android ? 16 : 18,

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../domain/models/reading_settings.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_button.dart';
+import '../../../core/widgets/gt_press_surface.dart';
 import 'reader_sheet.dart';
 
 class ReaderMarginControls extends StatelessWidget {
@@ -49,19 +50,22 @@ class ReaderMarginControls extends StatelessWidget {
                 alignment: delta > 0
                     ? Alignment.centerRight
                     : Alignment.centerLeft,
-                child: Container(
-                  width: 29,
-                  height: 29,
-                  alignment: Alignment.center,
+                child: GtPressSurface(
+                  enabled: enabled,
                   decoration: BoxDecoration(
                     color: buttonFill,
                     shape: BoxShape.circle,
                   ),
-                  child: Icon(
-                    delta > 0 ? Icons.add : Icons.remove,
-                    size: 18,
-                    semanticLabel: '$action$label',
-                    color: enabled ? colors.textPrimary : colors.textMuted,
+                  child: Container(
+                    width: 29,
+                    height: 29,
+                    alignment: Alignment.center,
+                    child: Icon(
+                      delta > 0 ? Icons.add : Icons.remove,
+                      size: 18,
+                      semanticLabel: '$action$label',
+                      color: enabled ? colors.textPrimary : colors.textMuted,
+                    ),
                   ),
                 ),
               ),

@@ -1,6 +1,6 @@
 part of 'epub_parser.dart';
 
-extension _EpubParserToc on EpubParser {
+extension EpubParserToc on EpubParser {
   /// 读取目录：优先 EPUB3 nav，其次 NCX；同时收集 href→标题。
   (List<RawTocEntry>, bool) _readRawToc(
     EpubArchive archive,
@@ -40,7 +40,7 @@ extension _EpubParserToc on EpubParser {
       if (available.isNotEmpty) entries = available;
     }
     // 读章使用原有标题来源，目录升级不改变章节元数据和旧备份口径。
-    _collectTitles(entries, titles);
+    collectTitles(entries, titles);
     final indented = restoreKindleIndent
         ? kindleIndentToc(
             archive,
@@ -52,16 +52,16 @@ extension _EpubParserToc on EpubParser {
     return (indented ?? entries, indented != null);
   }
 
-  void _collectTitles(List<RawTocEntry> entries, Map<String, String> titles) {
+  void collectTitles(List<RawTocEntry> entries, Map<String, String> titles) {
     for (final entry in entries) {
       final href = entry.href;
       if (href != null) titles.putIfAbsent(href, () => entry.title);
-      _collectTitles(entry.children, titles);
+      collectTitles(entry.children, titles);
     }
   }
 
   /// 保留书内明确给出的目录层级；读取文件数较多不能证明目录只列了卷名。
-  List<TocNode> _buildToc(
+  List<TocNode> buildToc(
     List<RawTocEntry> raw,
     Map<String, String> spineHrefs,
     List<Chapter> chapters, {

@@ -446,11 +446,9 @@ extension _ReaderPageContent on _PageAreaState {
       traceLabel: 'simplified',
       onSettling: (direction) {
         _rasterBackward = direction == PageTurnDirection.backward;
-        LayoutWorkGate.hold(_motionWorkOwner);
         _setPageTurning(true);
       },
       onGestureFinished: () {
-        LayoutWorkGate.release(_motionWorkOwner);
         _setPageTurning(false);
       },
       turnId: '${layout.chapterId}#${session.pageIndex}',
@@ -499,6 +497,9 @@ extension _ReaderPageContent on _PageAreaState {
     final size = pageSize;
     return AutomaticScanArea(
       bookId: bookId,
+      catalog: session.chapters,
+      canFinish: () =>
+          ref.read(readerSessionProvider(bookId).notifier).confirmsEnd(session),
       page: (
         bookId: bookId,
         contentVersion: version,

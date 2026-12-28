@@ -3,6 +3,9 @@ use super::*;
 impl Builder {
     /// `<a href>` 的落点：`章节路径#锚点`（只认书内条目）。
     pub(super) fn link_of(&self, node: &Handle) -> Option<(String, bool)> {
+        if let Some(target) = self.note_targets.get(&node.id) {
+            return Some((target.clone(), true));
+        }
         let href = attr(node, "href")?;
         let fragment = href.split_once('#').map_or("", |(_, fragment)| fragment);
         // 链接表按原始 href 建键；只有锚点时值就是本章路径

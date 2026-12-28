@@ -158,9 +158,12 @@ class PublicationChapterSections implements ChapterSections {
 
 /// 分段可重建。文件先完整写入，最后发布清单，读者只接收同一来源的完整结果。
 class PublicationSectionStore {
-  PublicationSectionStore(String root, String chapterId, this.sourceDigest)
-    : directory = p.join(root, folder, chapterId),
-      chapterId = chapterId;
+  PublicationSectionStore(
+    String root,
+    this.chapterId,
+    this.sourceDigest, {
+    String? storageKey,
+  }) : directory = p.join(root, folder, storageKey ?? chapterId);
 
   // 旧书保留已导入的章节和块号，首次访问该章时仅补建新的分段。
   static const folder = 'publication-sections-v11';
@@ -286,6 +289,7 @@ class PublicationSectionStore {
     List<int> cuts,
     Map<String, (String, int)> anchors, {
     bool importing = false,
+    void Function(int bytes)? onWrite,
   }) {
     final rows = <PublicationSectionRow>[];
     final source = body.displaySourceJson;
@@ -308,6 +312,7 @@ class PublicationSectionStore {
             },
           }),
         ),
+        onWrite,
       );
       var offset = 0;
       for (final part in slicePublication(body, cuts)) {
@@ -320,12 +325,13 @@ class PublicationSectionStore {
         if (fresh) {
           try {
             file.writeAsBytesSync(bytes);
+            onWrite?.call(bytes.length);
           } on FileSystemException {
             if (file.existsSync()) file.deleteSync();
             rethrow;
           }
         } else {
-          _write(file, bytes);
+          _write(file, bytes, onWrite);
         }
         rows.add((
           blockId: part.blocks.first.id,
@@ -354,6 +360,7 @@ class PublicationSectionStore {
           'headings': headingIds,
         }),
       ),
+      onWrite,
     );
     return PublicationSectionPlan(
       rows,
@@ -364,14 +371,15 @@ class PublicationSectionStore {
     );
   }
 
-  void _write(File file, List<int> bytes) {
+  void _write(File file, List<int> bytes, void Function(int)? onWrite) {
     file.parent.createSync(recursive: true);
     final pending = File(
-      '${file.path}.$pid.${DateTime.now().microsecondsSinceEpoch}-${++_nonce}.next',
+      '${file.path}.$pid.${DateTime.now().microsecondsSinceEpoch}-${++_nonce}.pending',
     );
     try {
       pending.writeAsBytesSync(bytes);
       pending.renameSync(file.path);
+      onWrite?.call(bytes.length);
     } finally {
       if (pending.existsSync()) pending.deleteSync();
     }

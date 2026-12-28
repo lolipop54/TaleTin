@@ -20,6 +20,7 @@ import 'book_source_path.dart';
 import 'indexed_chapter_reader.dart';
 import 'migrate_mobi_storage.dart';
 import 'prepare_epub_toc_metadata.dart';
+import 'publication_cache.dart';
 
 /// 首次升级时核对旧章；清单原子切换成功后，JSON 才成为可删除的重复数据。
 /// 只改来源索引，数据库、目录、阅读位置和笔记全部保留。
@@ -220,7 +221,14 @@ class SourceContentMigration {
     final messages = ReceivePort();
     final worker = await Isolate.spawn(
       _verifyWorker,
-      (messages.sendPort, directory, candidate, content, chapters),
+      (
+        messages.sendPort,
+        directory,
+        candidate,
+        content,
+        chapters,
+        PublicationCache.processEpoch,
+      ),
       onError: messages.sendPort,
       onExit: messages.sendPort,
     );
@@ -263,12 +271,13 @@ bool _sameChapters(List<Chapter> old, List<Chapter> next) {
 }
 
 Future<void> _verifyWorker(
-  (SendPort, String, String, String, List<Chapter>) args,
+  (SendPort, String, String, String, List<Chapter>, String) args,
 ) async {
-  final (reply, directory, candidate, content, chapters) = args;
+  final (reply, directory, candidate, content, chapters, epoch) = args;
   IndexedChapterReader? reader;
+  var verified = false;
   try {
-    reader = IndexedChapterReader.open(directory, candidate);
+    reader = IndexedChapterReader.open(directory, candidate, cacheEpoch: epoch);
     await reader.verifySource();
     for (final chapter in chapters) {
       final generated = await reader.read(chapter, (bytes, charset) async {
@@ -288,11 +297,10 @@ Future<void> _verifyWorker(
         ) as Map).cast<String, Object?>(),
       );
       // 规则完成标记与批次 C 新增的样式传输字段不是正文；其余字段必须逐项相同。
-        // 迁移核对只看正文口径：文字、块号、权重、图片与表格；样式由样式表保证。
-        List<Object?> body(ChapterContent c) =>
+      // 迁移核对只看正文口径：文字、块号、权重、图片与表格；样式由样式表保证。
+      List<Object?> body(ChapterContent c) =>
           ContentFingerprint.bodyProjection(c);
       if (jsonEncode(body(old)) != jsonEncode(body(generated))) {
-        reply.send(false);
         return;
       }
     }
@@ -305,17 +313,19 @@ Future<void> _verifyWorker(
       if (!b.existsSync() ||
           sha256.convert(a.readAsBytesSync()) !=
               sha256.convert(b.readAsBytesSync())) {
-        reply.send(false);
         return;
       }
     }
     // 全书核对可能持续数秒，再确认外部源文件没有在核对期间被改写。
     await reader.verifySource();
-    reply.send(true);
+    verified = true;
   } catch (_) {
-    reply.send(false);
+    verified = false;
   } finally {
+    // 核对图片时也可能写入共享缓存。主线程收到结果即终止本任务，
+    // 必须先提交增量并释放文件保护与互斥锁。
     await reader?.close();
+    reply.send(verified);
   }
 }
 

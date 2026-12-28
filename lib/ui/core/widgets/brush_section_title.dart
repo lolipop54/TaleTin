@@ -51,7 +51,7 @@ class BrushSectionTitle extends StatelessWidget {
             fontSize: 17,
             height: 1.35,
             fontWeight: FontWeight.w700,
-            color: colors.textPrimary,
+            color: colors.home.title,
           ),
         ),
       ],

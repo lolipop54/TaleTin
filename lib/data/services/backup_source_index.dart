@@ -153,6 +153,10 @@ Future<Set<String>> validateBackupSourceIndexes(
           location.single is! String ||
           !_validPublicationPath(location.single as String)) {
         throw const FormatException('EPUB 章节路径无效');
+      } else if (index.imagePages.contains(location.single) &&
+          (chapter.textLength != 1 ||
+              !index.images.containsKey(location.single))) {
+        throw const FormatException('EPUB 独立图片页索引不完整');
       }
       if (mobi &&
           !(index.directMobi

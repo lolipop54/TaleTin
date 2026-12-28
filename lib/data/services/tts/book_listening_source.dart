@@ -31,30 +31,48 @@ class BookListeningSource implements ListeningSource {
         book.contentVersion != contentVersion) {
       throw StateError('书籍或正文版本已变化，请重新打开');
     }
-    final chapters = await books.chaptersOf(bookId);
-    final toc = await contents.toc(bookId, contentVersion);
-    final entries = LogicalChapterIndex.build(
-      bookChapters: chapters,
-      toc: toc,
-    ).chapters.toList();
-    entries.sort(
-      (a, b) => chapters
-          .indexWhere((c) => c.id == a.chapterId)
-          .compareTo(chapters.indexWhere((c) => c.id == b.chapterId)),
-    );
-    return RepositoryListeningBook(
-      bookId: bookId,
-      version: contentVersion,
-      title: book.title,
-      files: chapters,
-      contents: contents,
-      entries: entries,
-      originals: originals,
-    );
+    final lease = await contents.acquireBook(book);
+    try {
+      final session = contents.session(book.id);
+      final loaded = await contents.toc(bookId, contentVersion);
+      final toc = session?.current.value?.toc ?? loaded;
+      final chapters =
+          session?.current.value?.chapters ?? await books.chaptersOf(bookId);
+      final entries = LogicalChapterIndex.build(
+        bookChapters: chapters,
+        toc: toc,
+      ).chapters.toList();
+      {
+        final order = {for (final (i, file) in chapters.indexed) file.id: i};
+        // 同一文件内按目录的原始出现顺序，首次读取后再按真实锚点校正。
+        final grouped = <int, List<LogicalChapter>>{};
+        for (final entry in entries) {
+          (grouped[order[entry.chapterId] ?? -1] ??= []).add(entry);
+        }
+        entries
+          ..clear()
+          ..addAll((grouped.keys.toList()..sort()).expand((i) => grouped[i]!));
+      }
+      return RepositoryListeningBook(
+        bookId: bookId,
+        version: contentVersion,
+        title: book.title,
+        files: chapters,
+        contents: contents,
+        entries: entries,
+        originals: originals,
+        lease: lease,
+        session: session,
+      );
+    } catch (_) {
+      await lease?.release();
+      rethrow;
+    }
   }
 }
 
-class RepositoryListeningBook implements ListeningBook {
+class RepositoryListeningBook
+    implements ListeningBook, UpdatingListeningChapters {
   RepositoryListeningBook({
     required this.bookId,
     required this.version,
@@ -62,6 +80,8 @@ class RepositoryListeningBook implements ListeningBook {
     required this.files,
     required this.contents,
     List<LogicalChapter>? entries,
+    this.lease,
+    this.session,
     this.originals,
   }) : _entries =
            entries ??
@@ -78,10 +98,47 @@ class RepositoryListeningBook implements ListeningBook {
   final int version;
   @override
   final String title;
-  final List<Chapter> files;
+  List<Chapter> files;
   final ChapterContentRepository contents;
   final EpubSourceRepository? originals;
-  final List<LogicalChapter> _entries;
+  final ContentLease? lease;
+  final ContentSession? session;
+  late int _revision = session?.current.revision ?? 0;
+  List<LogicalChapter> _entries;
+  late var _order = {for (final (i, file) in files.indexed) file.id: i};
+
+  @override
+  String? chapterIdAt(Locator locator) {
+    _checkIndex();
+    if (session == null) return null;
+    final matches = _entries.where((e) => e.chapterId == locator.chapterId);
+    return matches.length == 1 ? matches.first.id : null;
+  }
+
+  @override
+  bool get scanningChapters => session?.current.phase == ContentPhase.preparing;
+
+  void _checkIndex() {
+    final snapshot = session?.current;
+    final catalog = snapshot?.value;
+    if (snapshot == null ||
+        catalog == null ||
+        (_revision == snapshot.revision &&
+            identical(files, catalog.chapters))) {
+      return;
+    }
+    _revision = snapshot.revision;
+    if (identical(files, catalog.chapters)) return;
+    files = catalog.chapters;
+    _order = {for (final c in files) c.id: c.ordinal};
+    _entries = LogicalChapterIndex.build(
+      bookChapters: files,
+      toc: catalog.toc,
+    ).chapters.toList();
+    _targets.clear();
+    _index = null;
+  }
+
   final _targets = <String, Future<List<ListeningTarget>>>{};
   List<SpeechUnit>? _index;
   ChapterContent? _content;
@@ -92,7 +149,10 @@ class RepositoryListeningBook implements ListeningBook {
   bool _closed = false;
 
   @override
-  List<LogicalChapter> get chapters => List.unmodifiable(_entries);
+  List<LogicalChapter> get chapters {
+    _checkIndex();
+    return List.unmodifiable(_entries);
+  }
 
   LocatorMapper mapper(String chapterId) => LocatorMapper(
     bookId: bookId,
@@ -102,8 +162,21 @@ class RepositoryListeningBook implements ListeningBook {
 
   @override
   Future<Locator> chapterStart(String logicalChapterId) async {
+    _checkIndex();
     final entry = _entries.firstWhere((entry) => entry.id == logicalChapterId);
-    final file = files.firstWhere((file) => file.id == entry.chapterId);
+    var file = files.firstWhere((file) => file.id == entry.chapterId);
+    final fragment = entry.fragment;
+    if (fragment != null && !fragment.startsWith('gt-txt:')) {
+      final points = await contents.chapterAnchors(bookId, file, {fragment});
+      final point = points?[fragment];
+      if (point != null) {
+        _checkIndex();
+        file = files.firstWhere((f) => f.id == point.chapterId);
+        final body = await contents.chapter(bookId, file, textOnly: true);
+        final block = body.blocks.firstWhere((b) => b.id == point.blockId);
+        return mapper(file.id).at(block, point.offset);
+      }
+    }
     final content = await contents.chapter(bookId, file, textOnly: true);
     final targets = await _targetsFor(file, content);
     return targets.firstWhere((t) => t.chapter.id == logicalChapterId).start;
@@ -113,7 +186,18 @@ class RepositoryListeningBook implements ListeningBook {
     Chapter file,
     ChapterContent content,
   ) => _targets.putIfAbsent(file.id, () async {
+    _checkIndex();
+    final original = files;
     final entries = _entries.where((e) => e.chapterId == file.id).toList();
+    final fragments = entries
+        .map((e) => e.fragment)
+        .whereType<String>()
+        .where((key) => !key.startsWith('gt-txt:'))
+        .toSet();
+    final needsHtml = fragments.isNotEmpty;
+    final points = needsHtml
+        ? await contents.chapterAnchors(bookId, file, fragments)
+        : null;
     final targets = await loadListeningTargets(
       bookId: bookId,
       version: version,
@@ -122,8 +206,15 @@ class RepositoryListeningBook implements ListeningBook {
       content: content,
       entries: entries,
       originals: originals,
+      points: points,
+      preparedHtml:
+          needsHtml &&
+              (points == null || !fragments.every(points.containsKey)) &&
+              file.href != null
+          ? await session?.document(file.href!)
+          : null,
     );
-    if (!_closed && entries.isNotEmpty) {
+    if (!_closed && entries.isNotEmpty && identical(files, original)) {
       final first = _entries.indexWhere((e) => e.chapterId == file.id);
       _entries.removeWhere((e) => e.chapterId == file.id);
       _entries.insertAll(
@@ -134,6 +225,17 @@ class RepositoryListeningBook implements ListeningBook {
     return targets;
   });
 
+  /// 后台扫描可能在读取或切句时替换临时章节。只重取被替换的那一章，
+  /// 追加无关章节不打断当前句，也不从首句重播。
+  bool _wasReplaced(Chapter original) {
+    if (session == null) return false;
+    _checkIndex();
+    final at = _order[original.id];
+    return at == null ||
+        files[at].textLength != original.textLength ||
+        at != original.ordinal;
+  }
+
   @override
   Future<SpeechWindow> window(
     Locator from, {
@@ -141,7 +243,20 @@ class RepositoryListeningBook implements ListeningBook {
     required int maxLength,
   }) async {
     if (_closed) throw StateError('听书正文会话已关闭');
-    final fileIndex = files.indexWhere((file) => file.id == from.chapterId);
+    final input = session;
+    _checkIndex();
+    if (input != null) {
+      if (input.current.phase == ContentPhase.invalidated) {
+        throw input.current.error!;
+      }
+      if (!_order.containsKey(from.chapterId)) {
+        final mapped = await input.resolve(from);
+        if (mapped == null) throw StateError('没有找到听书位置');
+        from = mapped;
+      }
+    }
+    _checkIndex();
+    final fileIndex = _order[from.chapterId] ?? -1;
     if (fileIndex < 0) throw StateError('听书位置不属于这本书');
     final file = files[fileIndex];
     var index = _index;
@@ -150,10 +265,16 @@ class RepositoryListeningBook implements ListeningBook {
         _maxLength != maxLength ||
         index == null) {
       content = await contents.chapter(bookId, file, textOnly: true);
+      if (_wasReplaced(file)) {
+        return window(from, sentenceStart: sentenceStart, maxLength: maxLength);
+      }
       final targets = uniqueListeningTargets(await _targetsFor(file, content));
+      if (_wasReplaced(file)) {
+        return window(from, sentenceStart: sentenceStart, maxLength: maxLength);
+      }
       var initialId = _entries.first.id;
       for (final entry in _entries) {
-        if (files.indexWhere((c) => c.id == entry.chapterId) >= fileIndex) {
+        if ((_order[entry.chapterId] ?? -1) >= fileIndex) {
           break;
         }
         initialId = entry.id;
@@ -166,7 +287,11 @@ class RepositoryListeningBook implements ListeningBook {
         targets: targets,
         initialChapterId: initialId,
         maxLength: maxLength,
+        includeTitles: true,
       );
+      if (_wasReplaced(file)) {
+        return window(from, sentenceStart: sentenceStart, maxLength: maxLength);
+      }
       if (!_closed) {
         _index = index;
         _content = content;
@@ -204,6 +329,26 @@ class RepositoryListeningBook implements ListeningBook {
       (start + kSpeechUnitWindow).clamp(0, ready.length),
     );
     final after = start + units.length;
+    // 最后一章还在增长，不能把当前扫描边界当成播放结束。
+    if (after == ready.length &&
+        fileIndex + 1 == files.length &&
+        input != null &&
+        !input.current.endConfirmed) {
+      while (!_closed &&
+          input.current.phase == ContentPhase.preparing &&
+          fileIndex + 1 == files.length &&
+          file.textLength == files[fileIndex].textLength) {
+        await input.advance(input.current.revision);
+        _checkIndex();
+      }
+      if (input.current.error case final e?) throw e;
+      _checkIndex();
+      if (fileIndex >= files.length ||
+          files[fileIndex].id != file.id ||
+          files[fileIndex].textLength != file.textLength) {
+        return window(from, sentenceStart: sentenceStart, maxLength: maxLength);
+      }
+    }
     final next = after < ready.length
         ? ready[after].startLocator.copyWith()
         : fileIndex + 1 < files.length
@@ -215,10 +360,12 @@ class RepositoryListeningBook implements ListeningBook {
 
   @override
   Future<void> close() async {
+    if (_closed) return;
     _closed = true;
     _index = null;
     _content = null;
     _continuations = Expando<int>();
     _targets.clear();
+    await lease?.release();
   }
 }

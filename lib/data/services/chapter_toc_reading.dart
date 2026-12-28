@@ -1,6 +1,40 @@
 part of '../repositories/file_chapter_content_repository.dart';
 
 extension _ChapterTocReading on FileChapterContentRepository {
+  Future<Map<String, BodyAnchor>?> _readAnchors(
+    String bookId,
+    Chapter chapter,
+    Set<String> fragments,
+  ) async {
+    if (chapter.href == null || !await _indexed(bookId, chapter)) return null;
+    return (await _contentWorker()).bodyAnchors(bookId, chapter, fragments);
+  }
+
+  Future<Map<String, List<TxtTocSection>>> _cachedTxtSections(
+    String bookId,
+    List<Chapter> chapters,
+  ) async {
+    if (chapters.isEmpty) return const {};
+    final directory = p.dirname(chapterAbsolutePath(bookId, chapters.first));
+    final key = '$bookId/$directory';
+    final cached = _txtSections.remove(key);
+    late final Future<Map<String, List<TxtTocSection>>> reading;
+    reading =
+        cached ??
+        _loadTxtTocSections(bookId, directory, chapters).catchError((
+          Object error,
+          StackTrace stack,
+        ) {
+          if (identical(_txtSections[key], reading)) _txtSections.remove(key);
+          Error.throwWithStackTrace(error, stack);
+        });
+    _txtSections[key] = reading;
+    while (_txtSections.length > 2) {
+      _txtSections.remove(_txtSections.keys.first);
+    }
+    return reading;
+  }
+
   Future<Map<String, List<TxtTocSection>>> _loadTxtTocSections(
     String bookId,
     String directory,

@@ -77,6 +77,7 @@ class EpubSourceReader {
   static EpubSourceReader open(
     String sourcePath, {
     bool directory = false,
+    bool allowBitmapSpine = false,
     Map<String, String> digests = const {},
     EpubArchive? entryArchive,
   }) {
@@ -92,7 +93,11 @@ class EpubSourceReader {
           ? EpubArchive.directory(sourcePath, digests: digests)
           : EpubArchive.open(sourcePath);
       final opfPath = EpubPackage.readOpfPath(archive);
-      final package = EpubPackage.parse(archive, opfPath);
+      final package = EpubPackage.parse(
+        archive,
+        opfPath,
+        allowBitmapSpine: allowBitmapSpine,
+      );
       final mediaTypes = {
         for (final item in package.manifest.values)
           item.entryPath: item.mediaType,

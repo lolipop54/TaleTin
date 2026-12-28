@@ -93,7 +93,9 @@ class FileChapterContentRepository implements ChapterContentRepository {
     Chapter page, {
     bool textOnly = false,
   }) {
-    if (textOnly || page.textLength != 1 || page.href != 'pdf:${page.ordinal}') {
+    if (textOnly ||
+        page.textLength != 1 ||
+        page.href != 'pdf:${page.ordinal}') {
       return chapter(bookId, page, textOnly: textOnly);
     }
     return _read(bookId, () => _scanForDisplay(bookId, page));
@@ -119,10 +121,12 @@ class FileChapterContentRepository implements ChapterContentRepository {
       _scanOrdinals(bookId, chapters);
 
   @override
-  Future<ChapterContent> chapterForSpreadProbe(String bookId, Chapter chapter) =>
-      chapter.href == 'pdf:${chapter.ordinal}'
-          ? _read(bookId, () => _pdfLayoutChapter(bookId, chapter))
-          : chapterForDisplay(bookId, chapter);
+  Future<ChapterContent> chapterForSpreadProbe(
+    String bookId,
+    Chapter chapter,
+  ) => chapter.href == 'pdf:${chapter.ordinal}'
+      ? _read(bookId, () => _pdfLayoutChapter(bookId, chapter))
+      : chapterForDisplay(bookId, chapter);
 
   @override
   Future<void> retainReadingChapters(
@@ -149,10 +153,12 @@ class FileChapterContentRepository implements ChapterContentRepository {
 
   /// 同一次开书的正文和目录共用清单；换书只保留最近四份，更新/恢复时一并作废。
   @override
-  Future<PictureIndex?> pictureIndex(String bookId,int contentVersion) async {
-    final directory=p.join(libraryRoot,bookId,'content','$contentVersion');
-    final index=(await _manifest(directory))?.sourceIndex;
-    return index!=null && index.isImageArchive ? PictureIndex.fromSource(index):null;
+  Future<PictureIndex?> pictureIndex(String bookId, int contentVersion) async {
+    final directory = p.join(libraryRoot, bookId, 'content', '$contentVersion');
+    final index = (await _manifest(directory))?.sourceIndex;
+    return index != null && index.isImageArchive
+        ? PictureIndex.fromSource(index)
+        : null;
   }
 
   Future<ChapterManifest?> _manifest(String directory) {
@@ -248,8 +254,12 @@ class FileChapterContentRepository implements ChapterContentRepository {
   }) => _requestChapter(bookId, chapter, textOnly: textOnly);
 
   @override
-  Future<Uint8List> pdfThumbnail(String bookId,Chapter page,int width,Future<Uint8List> Function() render) =>
-    pageThumbnail(bookId,page,width,render);
+  Future<Uint8List> pdfThumbnail(
+    String bookId,
+    Chapter page,
+    int width,
+    Future<Uint8List> Function() render,
+  ) => pageThumbnail(bookId, page, width, render);
 
   @override
   Future<Uint8List> pageThumbnail(
@@ -377,6 +387,13 @@ class FileChapterContentRepository implements ChapterContentRepository {
   }
 
   @override
+  Future<Map<String, BodyAnchor>?> indexedAnchors(
+    String bookId,
+    Chapter chapter,
+    Set<String> fragments,
+  ) => _read(bookId, () => _readAnchors(bookId, chapter, fragments));
+
+  @override
   Future<List<SpreadChapterStart>?> indexedSpreadStarts(
     String bookId,
     Chapter chapter,
@@ -497,16 +514,23 @@ class FileChapterContentRepository implements ChapterContentRepository {
   }
 
   /// 等所有章节/目录读取结束再改文件，旧读取不能在清缓存后重新填回旧正文。
-  Future<void Function()> prepareContentChange(String bookId) async {
+  Future<void Function()> prepareContentChange(
+    String bookId, {
+    bool deleting = false,
+  }) async {
     if (!_changing.add(bookId)) throw StateError('这本书正在更新正文');
     try {
       await _migrations[bookId];
       await Future.wait(_pending[bookId]?.toList() ?? <Future<void>>[]);
       await _closePdfReaders(bookId);
       invalidate(bookId);
-      // 删除和重解析也回收该书的磁盘缓存，不能只关闭内存中的旧章节。
-      await (await _contentWorker()).clearCache(bookId);
-      if (cacheRoot != null) await TocProgressCache(cacheRoot!).clear(bookId);
+      // 删书时仅交还文件句柄。数据库成功提交后统一删除和计数，失败仍可用原缓存。
+      if (deleting) {
+        if (_worker != null) await (await _worker!).retireBook(bookId);
+      } else {
+        await (await _contentWorker()).clearCache(bookId);
+        if (cacheRoot != null) await TocProgressCache(cacheRoot!).clear(bookId);
+      }
     } catch (_) {
       _changing.remove(bookId);
       rethrow;
@@ -586,8 +610,9 @@ class FileChapterContentRepository implements ChapterContentRepository {
         p.dirname(chapterAbsolutePath(bookId, chapter)),
       );
       content = withPublicationSpreadChapters(
-        manifest?.fixedLayout == true ? withFixedImagePage(content) : content,
+        content,
         manifest?.spreadTitles[chapter.id] ?? const [],
+        fixedLayout: manifest?.fixedLayout == true,
         continuation:
             isKindleContinuation(href) &&
             await _legacyKindleSource(bookId, content),
@@ -667,25 +692,7 @@ class FileChapterContentRepository implements ChapterContentRepository {
     String bookId,
     List<Chapter> chapters,
   ) => _read(bookId, () async {
-    if (chapters.isEmpty) return const {};
-    final directory = p.dirname(chapterAbsolutePath(bookId, chapters.first));
-    final key = '$bookId/$directory';
-    final cached = _txtSections.remove(key);
-    late final Future<Map<String, List<TxtTocSection>>> reading;
-    reading =
-        cached ??
-        _loadTxtTocSections(bookId, directory, chapters).catchError((
-          Object error,
-          StackTrace stack,
-        ) {
-          if (identical(_txtSections[key], reading)) _txtSections.remove(key);
-          Error.throwWithStackTrace(error, stack);
-        });
-    _txtSections[key] = reading;
-    while (_txtSections.length > 2) {
-      _txtSections.remove(_txtSections.keys.first);
-    }
-    return reading;
+    return _cachedTxtSections(bookId, chapters);
   });
 
   @override
@@ -786,9 +793,6 @@ class FileChapterContentRepository implements ChapterContentRepository {
   }
 }
 
-/// 解码一章正文：补样式表（旧缓存没有时按旧字段建表），然后丢掉旧显示字段。
-///
-/// 读出后的正文只有样式表与 `styleId`；测量和绘制都从样式表取样式，
-/// 旧字段只在解析/迁移阶段作为「建表原料」使用。
+/// 旧缓存先按旧字段补样式表，再统一保留样式表与 styleId，供测量和绘制使用。
 ChapterContent _decodeChapter(Map<String, Object?> json) =>
     ChapterStyler.toStylesOnly(ChapterStyler.apply(ChapterStyler.decode(json)));

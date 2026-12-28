@@ -28,6 +28,15 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   List<PreparedPage> _materials = [], _targetMaterials = [];
   Object? _request;
   Object? _landingRequest;
+  bool _refreshPair = false;
+  bool _waitingForPair = false;
+  bool get _atPendingTail {
+    final pair = _pair;
+    return pair != null &&
+        pair.right == null &&
+        (_waitingForPair || !_reader.confirmsEnd(widget.session)) &&
+        _strip.value >= stripTravel(pair.strip.first.width, _size.width, hasNext: false);
+  }
   String? _viewport;
   int _generation = 0;
   int _targetGeneration = 0;
@@ -40,6 +49,11 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   final _spreadImages = <Object, ui.Image>{};
   Timer? _idlePreparation;
   bool _moving = false;
+  StreamSubscription<int>? _upgrades;
+  bool _updatingPhoto = false;
+  void _replacePhoto(List<PreparedPage> pages) =>
+      setState(() => _materials = pages);
+  void _refreshPhotoPair() => setState(() => _refreshPair = true);
   bool _zoomed = false;
   bool _pullingBookmark = false;
   bool? _draggedSelectionEnd;
@@ -67,6 +81,11 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       _pictureInput.acquire(enabled: false);
     }
     _text.continuous = widget.continuous;
+    if (widget.settings.pictures?.index.incomplete == true) {
+      _upgrades = widget.settings.pictures?.index.upgraded.listen(
+        (_) => _updatePhoto(),
+      );
+    }
     _strip.addListener(_syncStripBars);
     if (widget.settings.settings.pageTurnEffect == PageTurnEffect.inkWash) {
       unawaited(InkWashReveal.warmUp());
@@ -85,6 +104,21 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
   void didUpdateWidget(_ReaderSpreadArea oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.continuous != oldWidget.continuous) _discardAhead();
+    if (!identical(oldWidget.session.chapters, widget.session.chapters)) {
+      // 竖排末段可能已经有后续内容，PDF 实测扫描页还会改变左右配对。
+      // 手势结束前保留当前纸面，避免在两页之间切换依据。
+      _discardAhead();
+      final tail = oldWidget.session.chapters.last;
+      final showsTail = _pair?.left.layout.chapterId == tail.id ||
+          _pair?.right?.layout.chapterId == tail.id;
+      if (widget.session.book.format == BookFormat.pdf ||
+          showsTail &&
+              (oldWidget.session.chapters.length != widget.session.chapters.length ||
+                  widget.session.book.format == BookFormat.txt &&
+                      tail.textLength != widget.session.chapters.last.textLength)) {
+        _refreshPair = true;
+      }
+    }
     _text.continuous = widget.continuous;
     if (oldWidget.settings.settings.pageTurnEffect !=
         widget.settings.settings.pageTurnEffect) {
@@ -147,6 +181,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       : PageTurnArea.turn(_input, forward, allowRapid: allowRapid);
   @override
   void dispose() {
+    _upgrades?.cancel();
     _pictureInput.release();
     ReaderTurnStateDiagnostics.detach(this);
     _generation++;
@@ -202,7 +237,11 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       anchor: widget.session.spreadTarget,
       imageSide: side,
     );
-    if (_request == key || _landingRequest == key) return;
+    if (_landingRequest == key || (!_refreshPair && _request == key)) return;
+    if (_refreshPair && (_moving || _zoomed)) return;
+    final refresh = _refreshPair;
+    _refreshPair = false;
+    _waitingForPair = refresh;
     _landingRequest = null;
     _request = key;
     _dropReturnPicture();
@@ -213,7 +252,7 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
       if (!mounted || generation != _generation) return;
       _SpreadPair? prepared;
       try {
-        if (!widget.continuous &&
+        if (!refresh && !widget.continuous &&
             identical(_pair?.pictures, widget.settings.pictures) &&
             _focusOf(_pair) != null &&
             _materials.isNotEmpty &&
@@ -267,17 +306,20 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
         });
       } on LayoutCancelled {
         if (mounted && generation == _generation) {
+          _refreshPair = refresh;
           setState(() => _request = null);
         }
       } catch (error, stack) {
         AppErrors.report(error, stack, operation: '准备横屏双页失败');
       } finally {
+        if (generation == _generation) _waitingForPair = false;
         prepared?.releaseLayouts();
       }
     });
   }
 
   void _publishVisible() {
+    if (_upgrades != null) _updatePhoto();
     final pair = _pair;
     if (pair != null && !widget.continuous) {
       _reader.rememberShownSpread((left: pair.left, right: pair.right));
@@ -558,6 +600,11 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
               if (!mounted || !isReady || _pair != pair) return false;
               final next = _target;
               if (next == null) {
+                if (direction == PageTurnDirection.forward &&
+                    !_reader.confirmsEnd(widget.session)) {
+                  _reader.retryScan();
+                  return false;
+                }
                 ref
                     .read(readerProvider.notifier)
                     .showNotice(
@@ -690,6 +737,8 @@ class _ReaderSpreadAreaState extends ConsumerState<_ReaderSpreadArea> {
                 ref.watch(showBookPagesProvider),
             child: AutomaticScanArea(
               bookId: widget.bookId,
+              catalog: widget.session.chapters,
+              canFinish: () => _reader.confirmsEnd(widget.session),
               page: (
                 bookId: widget.bookId,
                 contentVersion: widget.session.book.contentVersion,

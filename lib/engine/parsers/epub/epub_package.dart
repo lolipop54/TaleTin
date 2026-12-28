@@ -13,6 +13,12 @@ import '../../../core/errors/import_error.dart';
 import 'epub_archive.dart';
 import 'epub_dom.dart';
 
+/// 部分出版物把 SVG 错标为 XML，另一些插图没有文件扩展名。
+bool publicationImageEntry(String path, String? mediaType) =>
+    mediaType == null ||
+    mediaType.startsWith('image/') ||
+    path.toLowerCase().endsWith('.svg');
+
 /// manifest 条目。
 class EpubManifestItem {
   const EpubManifestItem({
@@ -123,7 +129,11 @@ class EpubPackage {
   }
 
   /// 解析 OPF 包文档。
-  static EpubPackage parse(EpubArchive archive, String opfPath) {
+  static EpubPackage parse(
+    EpubArchive archive,
+    String opfPath, {
+    bool allowBitmapSpine = false,
+  }) {
     final XmlDocument document;
     try {
       document = XmlDocument.parse(archive.readText(opfPath));
@@ -140,7 +150,7 @@ class EpubPackage {
     String? guideCoverHref;
     var fixedLayout = false;
     var spineRtl = false, primaryVertical = false;
-    final uniqueIdentifier = _uniqueIdentifier(root);
+    final uniqueIdentifier = readUniqueIdentifier(root);
 
     for (final element in root.descendantElements) {
       switch (element.name.local) {
@@ -192,7 +202,13 @@ class EpubPackage {
     final navigationSpine = <EpubManifestItem>[];
     for (final idref in spineOrder) {
       final item = manifest[idref];
-      if (item != null && item.isXhtml) {
+      if (item != null &&
+          (item.isXhtml ||
+              (allowBitmapSpine &&
+                  (item.mediaType.startsWith('image/') ||
+                      const {'.jpg', '.jpeg', '.png', '.webp', '.gif'}.contains(
+                        p.posix.extension(item.entryPath).toLowerCase(),
+                      ))))) {
         navigationSpine.add(item);
         if (spineLinear[idref] != false) spine.add(item);
       }
@@ -227,7 +243,7 @@ class EpubPackage {
 
   /// 取出版标识：优先 `package@unique-identifier` 指向的那一个，
   /// 没声明时退回第一个 `dc:identifier`。
-  static String _uniqueIdentifier(XmlElement root) {
+  static String readUniqueIdentifier(XmlElement root) {
     final wantedId = root.getAttribute('unique-identifier');
     var fallback = '';
     for (final element in root.descendantElements) {

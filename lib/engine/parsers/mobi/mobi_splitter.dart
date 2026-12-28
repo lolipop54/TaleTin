@@ -55,6 +55,46 @@ class MobiSplitRecipes {
   }
 }
 
+/// 只用于读取尚未建立完整索引的兼容窗口。保存原书 head 及跨窗口容器，
+/// 不复制正文，也不改变已经交给阅读器的旧章节编号。
+class MobiPreviewBoundary {
+  MobiPreviewBoundary._(this.bytes, this._head, this._stack);
+  final int bytes;
+  final String _head;
+  final List<(String, String, int)> _stack;
+  String get opening => _head + _stack.map((e) => e.$2).join();
+  String get closing =>
+      '${_stack.reversed.map((e) => '</${e.$1}>').join()}</body></html>';
+}
+
+/// 已到手的数据内，寻找最后一个可完整交付的块。不再额外取后面的记录。
+/// 切点、隐式闭合、脚本和不可拆容器由下方的同一个标签扫描器判定。
+Future<MobiPreviewBoundary?> mobiPreviewBoundary(
+  List<int> bytes, {
+  required int minimumBytes,
+  MobiPreviewBoundary? previous,
+}) async {
+  final splitter = _Splitter(
+    File('window.html'),
+    recipes: MobiSplitRecipes(),
+    preferPageBreaks: true,
+    previewAfter: minimumBytes,
+  );
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xef &&
+      bytes[1] == 0xbb &&
+      bytes[2] == 0xbf) {
+    splitter._sourceOffset = 3;
+  }
+  if (previous != null) {
+    splitter._body = true;
+    splitter._prefix = previous._head;
+    splitter._stack.addAll(previous._stack);
+  }
+  await _scanMobiHtml(Stream.value(bytes), splitter, null);
+  return splitter.preview;
+}
+
 Future<MobiSplit?> _scanMobiHtml(
   Stream<List<int>> bytes,
   _Splitter splitter,
@@ -142,8 +182,15 @@ Future<MobiSplit?> _scanMobiHtml(
 }
 
 class _Splitter {
-  _Splitter(this.file, {this.recipes, required this.preferPageBreaks});
+  _Splitter(
+    this.file, {
+    this.recipes,
+    required this.preferPageBreaks,
+    this.previewAfter,
+  });
   final bool preferPageBreaks;
+  final int? previewAfter;
+  MobiPreviewBoundary? preview;
   final File file;
   final MobiSplitRecipes? recipes;
   static const _target = 64 * 1024;
@@ -181,6 +228,10 @@ class _Splitter {
     'pre',
     'hr',
   };
+  bool get _protected => _stack.any(
+    (t) =>
+        const {'table', 'pre', 'svg', 'math', 'ol', 'ul', 'dl'}.contains(t.$1),
+  );
   static final _tag = RegExp(r'^<\s*(/?)\s*([\w:-]+)');
   static bool _word(int c) =>
       (c >= 65 && c <= 90) ||
@@ -245,7 +296,8 @@ class _Splitter {
     if (_ended) return null;
     final (name, closing) = _tagParts(value);
     if (closing && name == rawTag) rawTag = null;
-    if (!closing && const {'script', 'style', 'title', 'textarea'}.contains(name)) {
+    if (!closing &&
+        const {'script', 'style', 'title', 'textarea'}.contains(name)) {
       rawTag = name;
     }
     if (!_body) {
@@ -255,7 +307,7 @@ class _Splitter {
         _prefix = _head.toString();
         _prefixBytes = _sourceOffset;
         _head.clear();
-        _start();
+        if (previewAfter == null) _start();
       }
       return null;
     }
@@ -273,18 +325,15 @@ class _Splitter {
           preferPageBreaks &&
           _length >= _target ~/ 2 &&
           name == 'mbp:pagebreak';
-      if ((atPageBreak || _length >= _target && _blocks.contains(name)) &&
-          !_stack.any(
-            (t) => const {
-              'table',
-              'pre',
-              'svg',
-              'math',
-              'ol',
-              'ul',
-              'dl',
-            }.contains(t.$1),
-          )) {
+      if (previewAfter case final minimum?) {
+        if (offset >= minimum &&
+            (_blocks.contains(name) || name == 'mbp:pagebreak') &&
+            !_protected) {
+          preview = MobiPreviewBoundary._(offset, _prefix, List.of(_stack));
+        }
+      } else if ((atPageBreak ||
+              _length >= _target && _blocks.contains(name)) &&
+          !_protected) {
         return _next(value, name, offset, bytes);
       }
     }
@@ -305,7 +354,10 @@ class _Splitter {
     int offset,
     int bytes,
   ) {
-    if (name != null && !closing && value.contains('=') &&
+    if (previewAfter == null &&
+        name != null &&
+        !closing &&
+        value.contains('=') &&
         _mayHaveAnchor.hasMatch(value)) {
       for (final id in _ids.allMatches(value)) {
         _anchors[id[1] ?? id[2] ?? id[3]!] = _paths.last;
@@ -323,6 +375,7 @@ class _Splitter {
   }
 
   void _write(String value, {int? offset, int? bytes}) {
+    if (previewAfter != null) return;
     final recorder = recipes;
     if (recorder != null) {
       if (offset == null) {
@@ -377,7 +430,7 @@ class _Splitter {
   }
 
   Future<MobiSplit?> finish() async {
-    if (!_body) return null;
+    if (!_body || previewAfter != null) return null;
     await _close();
     return MobiSplit(_paths, _anchors);
   }

@@ -9,6 +9,52 @@ const publicationSectionMinText = 48 * 1024;
 const publicationSectionMinHtml = 256 * 1024;
 const publicationSectionTarget = 16 * 1024;
 
+/// 分节时只保留图片占位，确定目标小节后再填充实际的正文图和行内图尺寸。
+ChapterContent fillPublicationImageDimensions(
+  ChapterContent content,
+  List<int>? Function(String entry) sizeOf,
+) {
+  ContentBlock fill(ContentBlock block) {
+    if (block.resourcePath == null && block.inlineImages.isEmpty) {
+      return block;
+    }
+    List<int>? dimensions(String path) =>
+        path.startsWith('res/') ? sizeOf(path.substring(4)) : null;
+    final box = block.resourcePath == null
+        ? null
+        : dimensions(block.resourcePath!);
+    return ContentBlock.fromJson({
+      ...block.toJson(),
+      if (box != null) 'width': box[0],
+      if (box != null) 'height': box[1],
+      if (box != null) 'svgRatioOnly': box.length > 2 && box[2] == 1,
+      if (block.inlineImages.isNotEmpty)
+        'iim': [
+          for (final image in block.inlineImages)
+            (image.toJson()..addAll({
+              if (dimensions(image.resourcePath) case final size?) ...{
+                'w': size[0],
+                'h': size[1],
+              },
+            })),
+        ],
+    });
+  }
+
+  return ChapterContent(
+    chapterId: content.chapterId,
+    blocks: [for (final block in content.blocks) fill(block)],
+    tables: content.tables,
+    epubDetailsRevision: content.epubDetailsRevision,
+    stylesJson: content.stylesJson,
+    displaySourceJson: content.displaySourceJson,
+  );
+}
+
+bool needsPublicationSections(int textLength, int htmlBytes) =>
+    textLength >= publicationSectionMinText ||
+    htmlBytes >= publicationSectionMinHtml;
+
 /// 先按完整 XHTML 的上下文计算正文和样式，再切分这些结果。
 /// 这样条件 CSS、链接、编号、表格与原文位置沿用同一个来源。
 List<int> publicationSectionBoundaries(

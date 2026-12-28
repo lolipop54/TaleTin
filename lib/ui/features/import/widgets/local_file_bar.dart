@@ -59,9 +59,7 @@ class LocalFileBar extends StatelessWidget {
             if (onDelete != null)
               GtButton(
                 onPressed: busy || count == 0 ? null : onDelete,
-                style: TextButton.styleFrom(
-                  foregroundColor: colors.danger,
-                ),
+                style: TextButton.styleFrom(foregroundColor: colors.danger),
                 child: const Text('删除'),
               ),
             GtButton.filled(
@@ -71,11 +69,7 @@ class LocalFileBar extends StatelessWidget {
                 shape: const RoundedRectangleBorder(),
                 backgroundColor: colors.actionPrimary,
                 foregroundColor: colors.onPrimary,
-                disabledBackgroundColor: Color.lerp(
-                  colors.canvas,
-                  colors.actionPrimary,
-                  0.35,
-                ),
+                disabledBackgroundColor: colors.disabledAction,
                 disabledForegroundColor: colors.onPrimary,
               ),
               child: Text(importLabel),

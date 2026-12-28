@@ -68,6 +68,23 @@ abstract final class GtIcons {
   // 导入与状态
   static const alertCircle = 'alert-circle';
   static const lock = 'lock';
+  // 在线连接。按钮为 22dp，列表为 24dp，两种素材按显示尺寸补偿到 1.75dp 描边。
+  static const cloudAdd = 'cloud-add';
+  static const cloudBack = 'cloud-back';
+  static const cloudBook = 'cloud-book';
+  static const cloudChevron = 'cloud-chevron';
+  static const cloudClose = 'cloud-close';
+  static const cloudDownload = 'cloud-download';
+  static const cloudDownloadSmall = 'cloud-download-small';
+  static const cloudDrive = 'cloud-drive';
+  static const cloudEdit = 'cloud-edit';
+  static const cloudFolder = 'cloud-folder';
+  static const cloudImage = 'cloud-image';
+  static const cloudPerson = 'cloud-person';
+  static const cloudRefresh = 'cloud-refresh';
+  static const cloudServer = 'cloud-server';
+  static const cloudStar = 'cloud-star';
+  static const cloudStarFilled = 'cloud-star-filled';
   // 选文、笔记与成就
   static const copy = 'copy';
   static const lookup = 'lookup';

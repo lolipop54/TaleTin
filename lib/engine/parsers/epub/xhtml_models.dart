@@ -16,6 +16,15 @@ class ResolvedImage {
   final int height;
   final bool? svgRatioOnly;
 
+  /// 直接列入阅读顺序的图片没有 XHTML 外层。在线和离线共用同一块号和位置。
+  ContentBlock pageBlock() => ContentBlock(
+    id: 'b0',
+    kind: BlockKind.image,
+    resourcePath: resourcePath,
+    resourceWidth: width,
+    resourceHeight: height,
+  );
+
   factory ResolvedImage.fromIndex(String path, List<int> dimensions) =>
       ResolvedImage(
         resourcePath: path,

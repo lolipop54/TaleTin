@@ -5,6 +5,25 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
   StreamSubscription<ChapterLayout>? _layoutUpdates;
   ChapterLayout? _observedLayout;
   Locator? _sidebarResizeAnchor;
+  Object? _catalogPage;
+
+  // 只有被动交接章表才需要等当前手势。普通翻页不分配 Future，
+  // 也不等待其他书、菜单动画、扫描或后台排版。
+  bool _turnInProgress = false;
+  Completer<void>? _turnFinished;
+  void setTurnInProgress(bool active) {
+    _turnInProgress = active;
+    if (!active) {
+      _turnFinished?.complete();
+      _turnFinished = null;
+    }
+  }
+
+  Future<void> _waitForTurn() async {
+    while (_turnInProgress) {
+      await (_turnFinished ??= Completer<void>()).future;
+    }
+  }
 
   /// 固定前记住正在读的文字。新页的页首可能更早，反复固定时仍用同一句。
   void rememberSidebarResizePosition() {
@@ -23,6 +42,9 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
   final _preparedPublicationBodies = Expando<ChapterContent>();
   void Function()? _prefetchAfterPageShown;
   Ref get _sessionRef => ref;
+  ReaderSession? get _visibleSession => state.value;
+  void _notifyNeighbor(ReaderSession current) =>
+      state = AsyncData(current.copyWith());
   bool _waitingForChapterEnd = false;
   bool _requestedBeforeSinglePage = false;
   ChapterLayout? _beforeSinglePage;
@@ -351,8 +373,10 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
     ChapterLayout? preparedLayout,
     bool targetFirst = false,
     bool keepViewportTarget = false,
+    ReaderSession? replacement,
   }) async {
-    final session = state.value;
+    final before = state.value;
+    final session = replacement ?? before;
     if (session == null || options == null) return false;
     final chapter = session.chapters[chapterIndex];
     final contents = ref.read(chapterContentRepositoryProvider);
@@ -415,7 +439,8 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
             ? _preparedPublicationBodies[matching.identity]
             : null;
         content ??=
-            session.book.format != BookFormat.pdf &&
+            replacement == null &&
+                session.book.format != BookFormat.pdf &&
                 chapterIndex == session.chapterIndex &&
                 session.content != null
             ? session.content!
@@ -428,14 +453,16 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
         if (target == null &&
             chapterOffset != null &&
             ReaderDeliveryExperiments.contentTarget) {
+          // 章表按估算长度分配进度时，先还原章内比例，再在真实正文里落点。
+          final length = chapter.estimatedLength
+              ? chapter.textLength
+              : content.textLength;
           target = locatorForFraction(
             content: content,
             bookId: bookId,
             contentVersion: session.book.contentVersion,
             chapterId: chapter.id,
-            fraction: content.textLength == 0
-                ? 0
-                : chapterOffset / content.textLength,
+            fraction: length == 0 ? 0 : chapterOffset / length,
           );
         }
         final request = LayoutRequest(
@@ -471,12 +498,20 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
     } on LayoutCancelled {
       return false;
     } on Object catch (error, stack) {
+      // 被动换章表失败仍能继续读已显示的原文，交给内容订阅处理重试。
+      if (replacement != null && !token.isCancelled) rethrow;
       if (!token.isCancelled && ref.mounted) state = AsyncError(error, stack);
       return false;
     } finally {
       releaseMatching?.call();
     }
     if (token.isCancelled) return false;
+    if (replacement != null && !identical(state.value, before)) {
+      final shown = state.value?.currentAnchor;
+      if (shown == null || before?.currentAnchor?.samePosition(shown) != true) {
+        return false;
+      }
+    }
 
     if (layout.isEmpty && !_mode.isOriginal) {
       // 目录或旧进度也可能直接指向空锚点。等可读页准备好后再替换当前画面。
@@ -506,10 +541,12 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
           atChapterEnd: index < chapterIndex,
           preparedLayout: neighbor.layout,
           prefetch: prefetch,
+          replacement: replacement,
         );
       } on LayoutCancelled {
         return false;
       } on Object catch (error, stack) {
+        if (replacement != null && !token.isCancelled) rethrow;
         if (!token.isCancelled && ref.mounted) state = AsyncError(error, stack);
         return false;
       }
@@ -517,7 +554,11 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
 
     final pageIndex = switch ((target, chapterOffset, atChapterEnd)) {
       (final Locator target, _, _) => layout.pageIndexOf(target) ?? 0,
-      (_, final int offset, _) => _pageForChapterOffset(layout, offset),
+      (_, final int offset, _) => _pageForChapterOffset(
+        layout,
+        chapter,
+        offset,
+      ),
       // 空章节（没有正文，比如封面页）没有页，落回第 0 页而不是 -1
       (_, _, true) => layout.pageCount == 0 ? 0 : layout.pageCount - 1,
       _ => 0,
@@ -526,13 +567,18 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
     // 首屏还要等可直接翻到的跨章页，期间新的当前章不能被回收。
     final releasePreparingLayout = layout.task?.retainForDisplay();
     try {
-      // PDF一页就是一个内部章。跳转先显示目标页，不等待两侧扫描页提图；
-      // 后面的预取仍准备相邻页，用户立刻翻页时也沿用等待目标就绪的流程。
+      // 首屏只同步等待已可读的邻章，缺失区间在呈现后预读。
+      final input = contents.session(bookId);
+      bool ready(int i) =>
+          i < 0 || i >= session.chapters.length || input?.available(i) != false;
+      final deferMissing = !ready(chapterIndex - 1) || !ready(chapterIndex + 1);
+      // 真正组成双页的另一页仍由双页阅读器按需等待。
       if (ReaderDeliveryExperiments.incremental &&
           prefetch &&
           !handoff &&
           !deferSpreadPrefetch &&
           !deliverTargetFirst &&
+          !deferMissing &&
           session.book.format != BookFormat.pdf) {
         Future<ChapterLayout> neighbor(int index, bool atEnd) =>
             _prepareNeighborChapter(session, index, options, atEnd: atEnd);
@@ -561,6 +607,20 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
       return false;
     } finally {
       releasePreparingLayout?.call();
+    }
+
+    // 排版或取邻章期间也可能刚开始翻页。旧页动画先落定，再由内容订阅
+    // 按新页的原文位置重做交接，不能在半途换掉动画所依赖的章节。
+    if (replacement != null) {
+      if (_turnInProgress) await _waitForTurn();
+      if (!ref.mounted || token.isCancelled) return false;
+      if (!identical(state.value, before)) {
+        final shown = state.value?.currentAnchor;
+        if (shown == null ||
+            before?.currentAnchor?.samePosition(shown) != true) {
+          return false;
+        }
+      }
     }
 
     // 上次的位置用完了（第一次排版就落在它那一页）
@@ -626,8 +686,9 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
     _watchLayout(layout);
     final arrival = state.value?.currentAnchor;
     if (arrival != null) reportDisplayArrival(arrival);
-    // 打开书、换章、重排之后都记一次位置：退出应用再进来能接着读
-    unawaited(persist());
+    // 扫描换章表不是一次阅读操作。保留上屏确认，但只在下一次正常保存时写新比例。
+    _catalogPage = replacement == null ? null : state.value?.visualPageKey;
+    if (replacement == null) unawaited(persist());
     if (!prefetch) return true;
     void prepareNeighbors() {
       if (!handoff || _nextChapterLayout == null) {
@@ -638,150 +699,22 @@ mixin _ReaderLayoutCoordinator on AsyncNotifier<ReaderSession> {
           _prefetchNext(chapterIndex, options);
         }
       }
-      if (!ReaderDeliveryExperiments.incremental || pageIndex == 0) {
+      // 反向预排不能挤占当前方向正在读取的图片。
+      if ((session.pictures == null ||
+              contents.session(bookId)?.available(chapterIndex - 1) != false) &&
+          (!ReaderDeliveryExperiments.incremental || pageIndex == 0)) {
         _prefetchPrevious(chapterIndex, options);
       }
     }
 
-    if (handoff || deferSpreadPrefetch) {
+    if (handoff ||
+        deferSpreadPrefetch ||
+        contents.session(bookId)?.available(chapterIndex + 1) == false) {
       _prefetchAfterPageShown = prepareNeighbors;
     } else {
       prepareNeighbors();
     }
     return true;
-  }
-
-  /// 预取下一章：让章末翻页不需要等待排版（界面上的「下一章首页」也用它）
-  void _prefetchNext(int chapterIndex, LayoutOptions options) {
-    final session = state.value;
-    if (session == null) return;
-    final nextIndex = chapterIndex + 1;
-    traceTurn('prefetch next requested chapter=$nextIndex');
-    if (nextIndex >= session.chapters.length) {
-      _nextChapterLayout = null;
-      return;
-    }
-    if (!_canPrefetchChapter(session, nextIndex)) return;
-    final signature = options.layoutSignature;
-    final version = _tokenVersion;
-    unawaited(() async {
-      try {
-        final layout = await _prepareNeighborChapter(
-          session,
-          nextIndex,
-          options,
-          pauseNeighbor: _singlePublication(session) ? _pauseAdjacent : null,
-        );
-        // 参数或书变了就丢弃这份预取
-        final latest = state.value;
-        if (_tokenVersion != version ||
-            latest == null ||
-            latest.viewportSignature != signature ||
-            latest.chapterIndex != chapterIndex) {
-          return;
-        }
-        _nextChapterLayout = layout;
-        traceTurn(
-          'prefetch next ready chapter=$nextIndex pages=${layout.pageCount}',
-        );
-        // 通知一次界面：下一章的首页可以参与翻页过渡了（prefetch 不在 state 里，
-        // 但拖动过渡要用到它）
-        final current = state.value;
-        if (current != null) state = AsyncData(current.copyWith());
-      } on LayoutCancelled {
-        // 参数变化导致作废，忽略
-      } on Object catch (error) {
-        if (ref.mounted && isSourceChange(error)) {
-          ref.read(readerSourceChangeProvider(bookId).notifier).markChanged();
-        }
-        // 预取失败不影响当前阅读，真正翻页时会再试一次
-      }
-    }());
-  }
-
-  /// 预取上一章：章首往回拖动时能直接滑出上一章的最后一页。
-  ///
-  /// 跨章往回翻时上一章刚排过，通常直接命中排版缓存，代价可以忽略；
-  /// 从目录跳到中间某章时则要排一次完整的上一章，和下一章预取同量级。
-  void _prefetchPrevious(
-    int chapterIndex,
-    LayoutOptions options, {
-    bool nearStart = false,
-  }) {
-    final session = state.value;
-    if (session == null) return;
-    // 双列自行准备相邻页；直接跳进多页章时不提前排完整个前章。
-    if (options.settings.spreadEnabled) return;
-    final previousIndex = chapterIndex - 1;
-    traceTurn('prefetch previous requested chapter=$previousIndex');
-    if (previousIndex < 0) {
-      _previousChapterLayout = null;
-      return;
-    }
-    if (!_canPrefetchChapter(session, previousIndex)) return;
-    ChapterLayout? preparedPrevious() => _matchingChapterLayout(
-      _previousChapterLayout,
-      session,
-      previousIndex,
-      options,
-    );
-    if (preparedPrevious() case final previous?) {
-      // 跳到第一页时已取到上一章。若它只有一页，下一次回翻仍需要更前一章。
-      if (nearStart) {
-        unawaited(
-          _prepareBeforeSinglePage(session, previousIndex, previous, options),
-        );
-      }
-      return;
-    }
-    final signature = options.layoutSignature;
-    final version = _tokenVersion;
-    unawaited(() async {
-      try {
-        // 横排单页的手势也请求末页，预取用同一个键，避免按整章再排一遍。
-        final share = _singlePublication(session);
-        final layout = await _prepareNeighborChapter(
-          session,
-          previousIndex,
-          options,
-          atEnd: true,
-          full: !share && session.book.format != BookFormat.pdf,
-          pauseNeighbor: share ? _pauseAdjacent : null,
-        );
-        // 参数或书变了就丢弃这份预取
-        final latest = state.value;
-        if (_tokenVersion != version ||
-            latest == null ||
-            latest.viewportSignature != signature ||
-            latest.chapterIndex != chapterIndex) {
-          return;
-        }
-        // 手势可能已经准备了上一页；迟到的预取不能把动画的页片段换掉。
-        if (preparedPrevious() != null) return;
-        _previousChapterLayout = layout;
-        if (share && nearStart) {
-          unawaited(
-            _prepareBeforeSinglePage(session, previousIndex, layout, options),
-          );
-        }
-        traceTurn(
-          'prefetch previous ready chapter=$previousIndex pages=${layout.pageCount}',
-        );
-        // 简化横排单页仍在章内时，上一页只来自本章。预取结果已经可用，
-        // 无需重建拖动中的画面。期间若已回到章首，仍要通知界面接入上一章。
-        final current = state.value;
-        if (current != null && (!share || current.pageIndex == 0)) {
-          state = AsyncData(current.copyWith());
-        }
-      } on LayoutCancelled {
-        // 参数变化导致作废，忽略
-      } on Object catch (error) {
-        if (ref.mounted && isSourceChange(error)) {
-          ref.read(readerSourceChangeProvider(bookId).notifier).markChanged();
-        }
-        // 预取失败不影响当前阅读，真正翻页时会再排一次
-      }
-    }());
   }
 
   /// 供测试直接构造预取结果

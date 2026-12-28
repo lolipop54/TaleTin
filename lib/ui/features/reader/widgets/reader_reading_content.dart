@@ -52,7 +52,7 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
   var _pdfKey = GlobalKey<PdfReaderAreaState>();
   final _spreadKey = GlobalKey<_ReaderSpreadAreaState>();
   final _stripKey = GlobalKey<_ReaderSpreadAreaState>();
-  Book? _displayBook;
+  Object? _displayBook;
   OriginalLayoutController? _displayOriginal;
   Object? _reportedOriginalError;
   Size? _originalViewport;
@@ -148,10 +148,14 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
       // 页内信息行、原书与滚动共用这份章名，保活到当前正文完成交接。
       ref.watch(pageProgressTitlesProvider((bookId, session.chapterIndex)));
     }
-    if (session != null && !identical(_displayBook, session.book)) {
+    // 目录和估算字数会更新 Book，不能让同一内容会话反复销毁翻页与滚动控件。
+    final identity =
+        ref.read(chapterContentRepositoryProvider).session(bookId) ??
+        session?.book;
+    if (session != null && !identical(_displayBook, identity)) {
       // 来源刷新仍沿用 bookId 和正文规则版本，但章节与会话已经换了。
       // 重建各显示器，避免滚动窗口继续使用旧章节列表或已释放的会话；外层保留旧截图。
-      _displayBook = session.book;
+      _displayBook = identity;
       _displayOriginal = null;
       _originalKey = GlobalKey();
       _pageKey = GlobalKey<_PageAreaState>();
@@ -325,6 +329,29 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
                         : settings.settings.layoutMode,
                     onReadable: ReaderPageReady.of(context),
                     onPresented: () {
+                      final input = ref
+                          .read(chapterContentRepositoryProvider)
+                          .session(bookId);
+                      if (input != null) {
+                        // 正文已经画好时路由可能还在淡出。让首屏先可读、能翻，
+                        // 再开始补齐，退书途中完成的旧回调不能启动下一本的扫描。
+                        final shown = context
+                            .getInheritedWidgetOfExactType<ReaderPageReady>()
+                            ?.shown;
+                        if (shown == null) {
+                          input.presented();
+                        } else {
+                          unawaited(
+                            shown.then((_) {
+                              if (!context.mounted || !mounted) return;
+                              final current = ref
+                                  .read(chapterContentRepositoryProvider)
+                                  .session(bookId);
+                              if (identical(input, current)) input.presented();
+                            }),
+                          );
+                        }
+                      }
                       ref
                           .read(readerSettingsProvider(bookId).notifier)
                           .releaseUnusedBackgrounds();
@@ -430,8 +457,12 @@ class _ReadingContentState extends ConsumerState<_ReadingContent> {
                         : null,
                     strip: () {
                       final area = _stripKey.currentState;
-                      if (area == null || !canDrag() || !area.isReady) return null;
-                      return ReaderDisplayTransition.switchingDisplay(area.context)
+                      if (area == null || !canDrag() || !area.isReady) {
+                        return null;
+                      }
+                      return ReaderDisplayTransition.switchingDisplay(
+                            area.context,
+                          )
                           ? area._strip.motion
                           : null;
                     },

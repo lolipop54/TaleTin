@@ -36,7 +36,8 @@ class SavedBackups {
         jsonDecode(await file.readAsString()),
         supportedDatabaseVersion: AppDatabase.currentSchemaVersion,
       );
-      snapshots.add(BackupSnapshot(entry, manifest));
+      final scope = await BackupSnapshot(entry, manifest).exportScope();
+      snapshots.add(BackupSnapshot(entry, manifest, scope:scope));
     }
     snapshots.sort(
       (a, b) => b.manifest.createdAt.compareTo(a.manifest.createdAt),

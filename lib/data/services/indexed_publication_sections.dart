@@ -21,6 +21,38 @@ class _PublicationDraft {
   late final slicer = PublicationSectionSlicer(body, cuts);
 }
 
+extension IndexedBodyPositions on IndexedChapterReader {
+  // 同一份 XHTML 的多个目标只转换一次。使用导入时的图片索引与样式，
+  // 不读取图片字节，不在首屏构建文本映射，也不缓存 DOM。
+  Future<Map<String, BodyAnchor>?> readBodyAnchors(
+    Chapter chapter,
+    DecodeBytes decode,
+    Set<String> wanted,
+  ) async {
+    if (index.format != 'epub' &&
+        index.format != 'mobi' &&
+        index.format != 'azw3') {
+      return null;
+    }
+    await verifySource();
+    final points = _bodyAnchors[chapter.id] ??= {};
+    if (!wanted.every(points.containsKey)) {
+      final keys = {...?index.tocPositions[chapter.id]?.keys, ...wanted}
+        ..removeAll(points.keys);
+      final found = <String, BodyAnchor>{};
+      await read(
+        chapter,
+        decode,
+        textOnly: true,
+        deferImages: true,
+        anchors: (keys: keys, points: found),
+      );
+      points.addAll(found);
+    }
+    return points;
+  }
+}
+
 extension _IndexedPublicationSections on IndexedChapterReader {
   bool get _hasSpreadIndex =>
       !_fixedLayout && (index.format == 'mobi' || index.format == 'azw3');
@@ -131,7 +163,10 @@ extension _IndexedPublicationSections on IndexedChapterReader {
         index.format != 'azw3') {
       return null;
     }
-    if (_fixedLayout) return null;
+    if (_fixedLayout ||
+        index.imagePages.contains(index.chapters[chapter.id]?.first)) {
+      return null;
+    }
     await verifySource();
     if (rebuild) {
       _sectionPlans.remove(chapter.id);
@@ -189,11 +224,11 @@ extension _IndexedPublicationSections on IndexedChapterReader {
       verification.file.parent.path,
       index,
     );
-    if (!shortKindleFile &&
-        chapter.textLength < publicationSectionMinText &&
-        (archive.find(path)?.size ?? 0) < publicationSectionMinHtml) {
-      return null;
-    }
+    final shortFile = !needsPublicationSections(
+      chapter.textLength,
+      archive.find(path)?.size ?? 0,
+    );
+    if (!shortKindleFile && shortFile) return null;
     await cache!.beginPreparation();
     try {
       final probe = _spreadProbe;
@@ -202,9 +237,6 @@ extension _IndexedPublicationSections on IndexedChapterReader {
           ? probe
           : await _readSectionBody(chapter, decode, archive, path);
       _rememberSpreadStarts(body);
-      final shortFile =
-          chapter.textLength < publicationSectionMinText &&
-          (archive.find(path)?.size ?? 0) < publicationSectionMinHtml;
       final starts =
           body.displaySourceJson?['tocSpreadStarts'] as List? ?? const [];
       // 竖排分页需要整章列序。横排继续走既有的按段准备路径。
@@ -247,7 +279,7 @@ extension _IndexedPublicationSections on IndexedChapterReader {
             );
       return _rememberPlan(chapter.id, (
         local,
-        local.write(body, cuts, anchors),
+        local.write(body, cuts, anchors, onWrite: cache!.recordWrite),
       ));
     } on FileSystemException {
       if (!rebuild) return null;
@@ -285,7 +317,12 @@ extension _IndexedPublicationSections on IndexedChapterReader {
         legacyMobi: draft.legacyMobi,
       );
       try {
-        final ready = store.write(draft.body, draft.cuts, anchors);
+        final ready = store.write(
+          draft.body,
+          draft.cuts,
+          anchors,
+          onWrite: cache.recordWrite,
+        );
         _sectionDrafts.remove(draft.chapter.id);
         return _rememberPlan(draft.chapter.id, (store, ready));
       } on FileSystemException {
@@ -377,7 +414,10 @@ extension _IndexedPublicationSections on IndexedChapterReader {
         await bindStyles();
         await prepareResources(content, sectionKey: '${chapter.id}@$section');
       }
-      return _fillSectionImageDimensions(content);
+      return fillPublicationImageDimensions(
+        content,
+        (entry) => index.images[entry],
+      );
     } finally {
       if (!countOnly) store.endPreparation();
     }
@@ -411,43 +451,5 @@ extension _IndexedPublicationSections on IndexedChapterReader {
         ];
       }
     }
-  }
-
-  ChapterContent _fillSectionImageDimensions(ChapterContent content) {
-    ContentBlock fill(ContentBlock block) {
-      if (block.resourcePath == null && block.inlineImages.isEmpty) {
-        return block;
-      }
-      List<int>? dimensions(String path) =>
-          path.startsWith('res/') ? index.images[path.substring(4)] : null;
-      final box = block.resourcePath == null
-          ? null
-          : dimensions(block.resourcePath!);
-      return ContentBlock.fromJson({
-        ...block.toJson(),
-        if (box != null) 'width': box[0],
-        if (box != null) 'height': box[1],
-        if (box != null) 'svgRatioOnly': box.length > 2 && box[2] == 1,
-        if (block.inlineImages.isNotEmpty)
-          'iim': [
-            for (final image in block.inlineImages)
-              (image.toJson()..addAll({
-                if (dimensions(image.resourcePath) case final size?) ...{
-                  'w': size[0],
-                  'h': size[1],
-                },
-              })),
-          ],
-      });
-    }
-
-    return ChapterContent(
-      chapterId: content.chapterId,
-      blocks: [for (final block in content.blocks) fill(block)],
-      tables: content.tables,
-      epubDetailsRevision: content.epubDetailsRevision,
-      stylesJson: content.stylesJson,
-      displaySourceJson: content.displaySourceJson,
-    );
   }
 }

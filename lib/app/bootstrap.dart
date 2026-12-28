@@ -6,8 +6,13 @@ library;
 import 'package:taletin/ui/core/widgets/gt_button.dart';
 
 import 'dart:async';
+
+import '../data/cloud/reader_contents.dart';
+
 import 'dart:io';
+
 import 'package:flutter/services.dart';
+
 import '../platform/channels/reading_window.dart';
 import '../platform/channels/reading_fonts.dart';
 import '../platform/channels/windows_app_storage.dart';
@@ -150,11 +155,13 @@ Future<BootstrapResult> prepareApp({
 }) async {
   final windowsRoot = windowsAppStorageRoot;
   // 桌面书库可能很大。数据与缓存放在同一个本机磁盘，恢复时可直接移动目录。
-  final supportDir = supportRoot ??
+  final supportDir =
+      supportRoot ??
       (windowsRoot == null
           ? await getApplicationSupportDirectory()
           : Directory(p.join(windowsRoot, 'data')));
-  final cacheDir = cacheRoot ??
+  final cacheDir =
+      cacheRoot ??
       (windowsRoot == null
           ? await getApplicationCacheDirectory()
           : Directory(p.join(windowsRoot, 'cache')));
@@ -188,7 +195,7 @@ Future<BootstrapResult> prepareApp({
   ListeningAudioHandler? boundHandler;
   ReadingStatisticsService? statistics;
   AchievementService? achievements;
-  final contents = FileChapterContentRepository(
+  final contents = ReaderContents(
     libraryRoot: p.join(supportDir.path, 'library'),
     cacheRoot: cacheDir.path,
     // 正式启动和恢复后的服务也必须提供转码，旧中文TXT不能按UTF-8直接读取。
@@ -207,6 +214,7 @@ Future<BootstrapResult> prepareApp({
       cacheRoot: cacheDir,
     );
     final recovery = await RecoverLibrary(
+      forgetBook: contents.forgetBook,
       books: DriftBookRepository(database),
       storage: storage,
     ).run();
@@ -226,18 +234,23 @@ Future<BootstrapResult> prepareApp({
     final libraryRoot = (await storage.libraryRoot()).path;
     final positions = ReadingPositionCoordinator(
       DriftReadingPositionRepository(database),
-      onError: (error, stack) => AppErrors.report(error, stack, operation: '保存阅读位置失败'),
+      onError: (error, stack) =>
+          AppErrors.report(error, stack, operation: '保存阅读位置失败'),
     );
     final automaticTasks = _automaticTasks;
     if (listeningHandler.service == null) {
-      final windowsEngine = Platform.isWindows ? WindowsListeningEngine(listeningHandler) : null;
+      final windowsEngine = Platform.isWindows
+          ? WindowsListeningEngine(listeningHandler)
+          : null;
       final ttsChannel = windowsEngine == null ? NativeTtsChannel() : null;
       final speechContents = contents;
-      final focus = windowsEngine != null ? null : await ListeningAudioFocus.create(
-        pause: () async => listeningHandler.service?.pause(),
-        hold: listeningHandler.holdForInterruption,
-        resume: listeningHandler.resumeAfterInterruption,
-      );
+      final focus = windowsEngine != null
+          ? null
+          : await ListeningAudioFocus.create(
+              pause: () async => listeningHandler.service?.pause(),
+              hold: listeningHandler.holdForInterruption,
+              resume: listeningHandler.resumeAfterInterruption,
+            );
       listeningHandler.attachController(
         ListeningController(
           engine: windowsEngine ?? NativeTtsEngine(ttsChannel!),
@@ -266,7 +279,8 @@ Future<BootstrapResult> prepareApp({
 
     statistics = ReadingStatisticsService(
       DriftReadingStatisticsRepository(database),
-      onError: (error, stack) => AppErrors.report(error, stack, operation: '保存阅读统计失败'),
+      onError: (error, stack) =>
+          AppErrors.report(error, stack, operation: '保存阅读统计失败'),
     );
     await statistics.initialize();
     statistics.setIdleMinutes(
@@ -279,8 +293,12 @@ Future<BootstrapResult> prepareApp({
     await achievements.initialize();
     final fileGate = LibraryFileGate();
     // 恢复备份后重新读取目录，不能沿用上一套书库的字体名单或文件路径。
-    ReadingFonts.configureImported(ImportedFontStore(
-      Directory(p.join(supportDir.path, 'fonts', 'imported')), fileGate));
+    ReadingFonts.configureImported(
+      ImportedFontStore(
+        Directory(p.join(supportDir.path, 'fonts', 'imported')),
+        fileGate,
+      ),
+    );
     final appTheme = await DriftAppThemeRepository(database).load();
     final migration = SourceContentMigration(
       libraryRoot: libraryRoot,
@@ -361,44 +379,51 @@ class _StartupGateState extends State<StartupGate> {
 
   Future<BootstrapResult> _start() async {
     try {
-    // 设备字体不依赖书库，与数据库并行。导入字体要等书库目录恢复后再注册。
-    ReadingFonts.prepareStartup().ignore();
-    final result = await bootstrapApp().timeout(kStartupTimeout);
-    if (Platform.isWindows && _holdingFirstFrame) {
-      try {
-        final placement = await DriftWindowsWindowRepository(result.database).load();
-        if (placement != null && _holdingFirstFrame) {
-          // The runner sizes the window before Flutter's first frame can show it.
-          await const MethodChannel('taletin/window_close').invokeMethod<void>(
-            'restorePlacement',
-            [placement.width, placement.height, placement.maximized],
+      // 设备字体不依赖书库，与数据库并行。导入字体要等书库目录恢复后再注册。
+      ReadingFonts.prepareStartup().ignore();
+      final result = await bootstrapApp().timeout(kStartupTimeout);
+      if (Platform.isWindows && _holdingFirstFrame) {
+        try {
+          final placement = await DriftWindowsWindowRepository(result.database)
+              .load();
+          if (placement != null && _holdingFirstFrame) {
+            // The runner sizes the window before Flutter's first frame can show it.
+            await const MethodChannel('taletin/window_close')
+                .invokeMethod<void>('restorePlacement', [
+                  placement.width,
+                  placement.height,
+                  placement.maximized,
+                ]);
+          }
+        } catch (error, stack) {
+          AppErrors.report(error, stack, operation: '恢复 Windows 窗口大小失败');
+        }
+      }
+      // 保存的全局方向在首帧放行前应用，冷启动不先显示竖屏书架再旋转。
+      await SystemChrome.setPreferredOrientations(
+        ReadingWindow.orientations(
+          result.globalPreferences.typography.landscape,
+        ),
+      );
+      if (ReadingLayoutMode.originalIncluded && Platform.isAndroid) {
+        final epub =
+            await (result.database.select(result.database.books)
+                  ..where(
+                    (book) =>
+                        book.format.equals('epub') &
+                        book.status.isNotValue('removed'),
+                  )
+                  ..limit(1))
+                .getSingleOrNull();
+        if (epub != null) {
+          // 系统启动画面仍在，先完成唯一预备实例，再允许书架第一帧出现。
+          await OriginalWebViewWarmup.prepareFirstView(
+            originalWebViewSettings(),
           );
         }
-      } catch (error, stack) {
-        AppErrors.report(error, stack, operation: '恢复 Windows 窗口大小失败');
       }
-    }
-    // 保存的全局方向在首帧放行前应用，冷启动不先显示竖屏书架再旋转。
-    await SystemChrome.setPreferredOrientations(
-      ReadingWindow.orientations(result.globalPreferences.typography.landscape),
-    );
-    if (ReadingLayoutMode.originalIncluded && Platform.isAndroid) {
-      final epub =
-          await (result.database.select(result.database.books)
-                ..where(
-                  (book) =>
-                      book.format.equals('epub') &
-                      book.status.isNotValue('removed'),
-                )
-                ..limit(1))
-              .getSingleOrNull();
-      if (epub != null) {
-        // 系统启动画面仍在，先完成唯一预备实例，再允许书架第一帧出现。
-        await OriginalWebViewWarmup.prepareFirstView(originalWebViewSettings());
-      }
-    }
-    AppResumeDiagnostics.record('startup_ready');
-    return result;
+      AppResumeDiagnostics.record('startup_ready');
+      return result;
     } catch (error, stack) {
       AppErrors.report(error, stack, operation: '启动准备失败');
       rethrow;
@@ -446,9 +471,7 @@ class _StartupLoadingApp extends StatelessWidget {
     debugShowCheckedModeBanner: false,
     theme: GtTheme.light(),
     darkTheme: GtTheme.dark(),
-    home: const Scaffold(
-      body: Center(child: SizedBox.shrink()),
-    ),
+    home: const Scaffold(body: Center(child: SizedBox.shrink())),
   );
 }
 
@@ -465,39 +488,44 @@ class _StartupErrorApp extends StatelessWidget {
       theme: GtTheme.light(),
       darkTheme: GtTheme.dark(),
       builder: (context, child) => GtForuiTheme(child: child!),
-      home: Builder(builder: (context) => Scaffold(
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '启动失败',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    color: context.gtColors.textPrimary,
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '启动失败',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: context.gtColors.textPrimary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '本地数据没有准备好：$error',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: context.gtColors.textSecondary,
+                  const SizedBox(height: 12),
+                  Text(
+                    '本地数据没有准备好：$error',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: context.gtColors.textSecondary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 20),
-                GtButton.filled(onPressed: onRetry, child: const Text('重试')),
-                const SizedBox(height: 12),
-                GtButton.tonal(onPressed: exportErrorLog, child: const Text('导出错误日志')),
-              ],
+                  const SizedBox(height: 20),
+                  GtButton.filled(onPressed: onRetry, child: const Text('重试')),
+                  const SizedBox(height: 12),
+                  GtButton.tonal(
+                    onPressed: exportErrorLog,
+                    child: const Text('导出错误日志'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      )),
+      ),
     );
   }
 }

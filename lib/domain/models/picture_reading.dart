@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'locator.dart';
 import 'source_content_index.dart';
 
@@ -90,6 +92,36 @@ class PictureIndex {
   PictureIndex(this.pages, {this.rtl = false, this.cover = 0})
     : byId = {for (final (i, p) in pages.indexed) p.id: i};
   final List<PicturePage> pages;
+
+  // 尺寸补齐时，滚动布局按此版本整体更新，
+  // 不能把上一版的页宽和这一版的原图行数混在一起。
+  // 原始像素尚未到达的页可以先显示预览。完整索引默认没有待补内容。
+  final pendingOriginal = <int>{};
+  bool get incomplete => pendingOriginal.isNotEmpty;
+  final _upgraded = StreamController<int>.broadcast();
+  Stream<int> get upgraded => _upgraded.stream;
+  void originalReady(int index) {
+    pendingOriginal.remove(index);
+    _upgraded.add(index);
+  }
+
+  void close() => _upgraded.close();
+  int _revision = 0;
+  int _pairRevision = 0;
+  int get revision => _revision;
+  void updatePage(int i, PicturePage value) {
+    final previous = pages[i];
+    if (previous == value) return;
+    assert(previous.id == value.id);
+    // 预览和原图一般只是像素数不同。仅横图判定变化时才重算双页顺序。
+    if (previous.doublePage != value.doublePage ||
+        _wide(previous) != _wide(value)) {
+      _pairRevision++;
+    }
+    pages[i] = value;
+    _revision++;
+  }
+
   final Map<String, int> byId;
   final bool rtl;
   final int cover;
@@ -113,6 +145,8 @@ class PictureIndex {
     return PictureIndex(pages, rtl: source.archiveRtl, cover: cover);
   }
 }
+
+bool _wide(PicturePage page) => page.width > page.height * 1.15;
 
 class PictureReading {
   PictureReading(this.index, this.options);
@@ -187,8 +221,16 @@ class PictureReading {
     );
   }
 
-  late final List<int> _other = _pair();
-  int partner(int ordinal) => _other[ordinal];
+  late List<int> _other;
+  int _pairRevision = -1;
+  int partner(int ordinal) {
+    if (_pairRevision != index._pairRevision) {
+      _other = _pair();
+      _pairRevision = index._pairRevision;
+    }
+    return _other[ordinal];
+  }
+
   List<int> _pair() {
     final pages = index.pages;
     final result = List.generate(pages.length, (i) => i);
@@ -197,7 +239,7 @@ class PictureReading {
       final page = pages[i];
       return (options.singleCover && i == index.cover) ||
           page.doublePage ||
-          (options.detectWide && page.width > page.height * 1.15);
+          (options.detectWide && _wide(page));
     }
 
     for (var i = 0; i < pages.length - 1; i++) {

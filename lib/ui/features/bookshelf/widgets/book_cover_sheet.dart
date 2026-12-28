@@ -359,7 +359,11 @@ class _BookCoverSheetState extends ConsumerState<BookCoverSheet> {
                   ignoring: busy,
                   child: DefaultTabController(
                     length: _formats.length,
+                    animationDuration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : GtMotion.tabSlide,
                     child: TabBar(
+                      indicatorAnimation: TabIndicatorAnimation.elastic,
                       isScrollable: scrollFormats,
                       // 去掉可滚动页签的默认起始偏移。两层各留 10，和第一列封面齐平。
                       tabAlignment: scrollFormats

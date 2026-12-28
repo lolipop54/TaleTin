@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../domain/models/backup_manifest.dart';
+import '../../domain/models/book.dart' show Book;
 import '../../domain/models/book_group.dart';
 import '../repositories/private_password.dart';
 import '../../domain/models/book_cover_choice.dart';
@@ -22,8 +23,10 @@ Future<int> validateBackupDatabase(
   Directory root,
   BackupManifest manifest, {
   bool verifySourceRecipes = true,
+  File? databaseFile,
 }) async {
-  final file = File('${root.path}/database/reader.sqlite');
+  // 仅导出普通书籍时，书籍资源仍读原快照，数据库取过滤后的独立副本。
+  final file = databaseFile ?? File('${root.path}/database/reader.sqlite');
   final handle = await file.open();
   try {
     final header = await handle.read(100);
@@ -148,7 +151,9 @@ Future<int> validateBackupDatabase(
           !paths.contains('library/${book.id}/source.${book.format}')) {
         throw FormatException('备份缺少《${book.title}》的待准备源文件');
       }
+      // 在线扫描会回填章节数，但不会将网盘链接变成本地书。
       if (book.status == 'active' &&
+          !Book.isOnlineSource(book.sourceHash) &&
           (!paths.contains('library/${book.id}/source.${book.format}') ||
               !paths.contains(
                 'library/${book.id}/content/${book.contentVersion}/manifest.json',

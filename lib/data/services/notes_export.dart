@@ -12,6 +12,8 @@ import '../../domain/repositories/chapter_content_repository.dart';
 import '../../domain/services/book_progress.dart';
 import '../../engine/normalization/text_anchor.dart';
 import '../database/app_database.dart';
+import '../cloud/online_reading_records.dart'
+    show verifiedNotePositions, verifiedProgressText;
 import '../repositories/file_chapter_content_repository.dart';
 import '../../domain/services/library_file_gate.dart';
 
@@ -94,7 +96,8 @@ class NotesExportService {
           final rows = await database
               .customSelect(
                 '''SELECT a.book_id, a.created_at, a.chapter_title, a.quote, a.body, a.start_locator_json,
-            b.title AS book_title, b.author, b.content_version AS book_version, b.text_length AS book_length
+            b.title AS book_title, b.author, b.content_version AS book_version, b.text_length AS book_length,
+            b.source_hash AS source_hash
             FROM annotations a JOIN books b ON b.id=a.book_id WHERE $where
             ORDER BY a.book_id, a.created_at, a.id LIMIT 500 OFFSET ?''',
                 variables: [...filter, Variable<int>(count)],
@@ -151,6 +154,7 @@ class _NotePositions {
   List<Chapter> _chapters = [];
   Map<String, int> _chapterIndices = {};
   ChapterContent? _content;
+  Map<String, double> _verified = const {};
 
   Future<String> resolve(Map<String, Object?> data, Locator locator) async {
     final bookId = data['book_id'] as String;
@@ -162,6 +166,12 @@ class _NotePositions {
       return '未知';
     }
     if (_bookId != bookId) {
+      final repo = contents;
+      _verified = await verifiedNotePositions(
+        repo is FileChapterContentRepository ? repo.cacheRoot : null,
+        bookId,
+        data['source_hash'] as String,
+      );
       final rows =
           await (database.select(database.chapters)
                 ..where((t) => t.bookId.equals(bookId))
@@ -184,6 +194,13 @@ class _NotePositions {
       };
       _chapterId = null;
       _content = null;
+    }
+    if (_chapters.isEmpty) {
+      return verifiedProgressText(
+            _verified,
+            data['start_locator_json'] as String,
+          ) ??
+          '未知';
     }
     final index = _chapterIndices[locator.chapterId] ?? -1;
     if (index < 0) return '未知';

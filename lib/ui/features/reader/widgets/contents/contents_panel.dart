@@ -143,24 +143,36 @@ class _PanelContentsState extends ConsumerState<PanelContents> {
                               : 64.0;
                           return ValueListenableBuilder<double>(
                             valueListenable: _tabPosition,
-                            builder: (_, position, _) => SizedBox(
-                              height: 3,
-                              child: Stack(
-                                children: [
-                                  Positioned(
-                                    left:
-                                        tabWidth * position +
-                                        (tabWidth - lineWidth) / 2,
-                                    width: lineWidth,
-                                    height: 3,
-                                    child: ColoredBox(
-                                      key: const Key('contents-tab-indicator'),
-                                      color: colors.actionPrimary,
+                            builder: (_, position, _) {
+                              // 直接跟随已有翻页位置，手指反向或取消时指示线一起收回。
+                              final distance = (position - position.round())
+                                  .abs();
+                              final stretch =
+                                  MediaQuery.disableAnimationsOf(context)
+                                  ? 0.0
+                                  : lineWidth * .42 * distance * (1 - distance);
+                              return SizedBox(
+                                height: 3,
+                                child: Stack(
+                                  children: [
+                                    Positioned(
+                                      left:
+                                          tabWidth * position +
+                                          (tabWidth - lineWidth) / 2 -
+                                          stretch,
+                                      width: lineWidth + 2 * stretch,
+                                      height: 3,
+                                      child: ColoredBox(
+                                        key: const Key(
+                                          'contents-tab-indicator',
+                                        ),
+                                        color: colors.actionPrimary,
+                                      ),
                                     ),
-                                  ),
-                                ],
-                              ),
-                            ),
+                                  ],
+                                ),
+                              );
+                            },
                           );
                         },
                       ),

@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+
+import 'local_publication_file.dart';
+
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -20,6 +23,7 @@ import '../../engine/parsers/epub/epub_archive.dart';
 import '../../engine/parsers/epub/epub_package.dart';
 import '../../domain/models/display_source_index.dart';
 import '../../engine/parsers/epub/epub_opening_direction.dart';
+import '../../engine/parsers/epub/prepared_publication.dart';
 import '../../engine/parsers/epub/publication_style_tree.dart';
 import '../../engine/parsers/epub/publication_section_slices.dart';
 import '../../engine/parsers/epub/publication_section_store.dart';
@@ -46,6 +50,7 @@ import '../../core/io/source_fingerprint.dart';
 
 part 'indexed_publication_sections.dart';
 part 'indexed_page_resources.dart';
+part 'indexed_txt_sections.dart';
 
 /// 在后台 isolate 中长期持有一本书的索引和 ZIP 句柄，不重复读 OPF 和清单。
 class IndexedChapterReader {
@@ -81,6 +86,7 @@ class IndexedChapterReader {
   Future<PdfFile>? _pdf;
   FileStat? _verified;
   final _txtSectionStarts = <String, List<TxtSectionStart>>{};
+  final _bodyAnchors = <String, Map<String, BodyAnchor>>{};
   final _sectionPlans = <String, _StoredSections>{};
   final _sectionDrafts = <String, _PublicationDraft>{};
   final _spreadStarts = <String, List<SpreadChapterStart>>{};
@@ -179,8 +185,9 @@ class IndexedChapterReader {
       return body;
     }
     return withPublicationSpreadChapters(
-      _fixedLayout ? withFixedImagePage(body) : body,
+      body,
       _spreadTitles[body.chapterId] ?? const [],
+      fixedLayout: _fixedLayout,
       positions: index.tocPositions[body.chapterId],
       continuation:
           index.format != 'epub' &&
@@ -229,6 +236,9 @@ class IndexedChapterReader {
   }
 
   bool needsDisplayRefresh(Chapter chapter, ChapterContent content) {
+    if (index.imagePages.contains(index.chapters[chapter.id]?.first)) {
+      return false;
+    }
     final version = content.displaySourceJson?['htmlPresentation'];
     return version is int &&
             version < DisplaySourceIndex.presentationRevision ||
@@ -265,6 +275,7 @@ class IndexedChapterReader {
         for (final location in index.chapters.values) {
           final path = location.single as String;
           archive.resetTotalBudget();
+          if (index.imagePages.contains(path)) continue;
           final html = NativeHtml.bytes(archive.readBytes(path));
           try {
             final refs = html.references;
@@ -313,6 +324,7 @@ class IndexedChapterReader {
     bool textOnly = false,
     bool deferImages = false,
     Uint8List? inputHtml,
+    ({Set<String> keys, Map<String, BodyAnchor> points})? anchors,
     void Function(String xml)? onFirstMath,
   }) async {
     final location = index.chapters[chapter.id];
@@ -346,83 +358,64 @@ class IndexedChapterReader {
       );
       archive.resetTotalBudget();
       final path = location.single as String;
-      await bindStyles();
-      final parsed = XhtmlBlockBuilder(
-        onFirstMath: index.format == 'epub' ? onFirstMath : null,
-        allowRemoteImages: index.remotePictures?.isNotEmpty == true,
-        legacyMobi: archive.legacyMobi,
-        basePath: path,
-        buildTextMap: false,
-        containsResource: archive.contains,
-        styleTextResolver: _cssText,
-        styleBook: _stylesBound ? index.sourceDigest : null,
-        resolveImage: (entry) {
-          final size = index.images[entry];
-          if (deferImages && size != null) {
-            return ResolvedImage.fromIndex('res/$entry', size);
-          }
-          if (cache != null && size != null) {
-            if (!textOnly) return _prepareImage(entry);
-            return ResolvedImage(
-              resourcePath: 'res/$entry',
-              width: size[0] < 0 ? 0 : size[0],
-              height: size[1] < 0 ? 0 : size[1],
-              svgRatioOnly: size.length > 2 ? size[2] == 1 : null,
-            );
-          }
-          if (size != null && size[0] < 0) {
-            if (textOnly) {
-              return ResolvedImage(
-                resourcePath: 'res/$entry',
-                width: 0,
-                height: 0,
-              );
-            }
-            final bytes = archive.readBytes(entry);
-            final resolved = sniffImageSize(bytes);
-            // 正文根目录在 open 时保存，外部源文件旁边不写任何产物。
-            final resource = File(
-              p.join(
-                verification.file.parent.path,
-                'res',
-                publicationCachePath(entry),
-              ),
-            );
-            resource.parent.createSync(recursive: true);
-            resource.writeAsBytesSync(bytes, flush: false);
-            final size = index.images[entry] = resolved.toIndex();
-            return ResolvedImage.fromIndex('res/$entry', size);
-          }
-          return size == null
-              ? null
-              : ResolvedImage.fromIndex('res/$entry', size);
-        },
-      ).convertBytes(inputHtml ?? archive.readBytes(path));
-      content = ChapterContent(
-        chapterId: chapter.id,
-        blocks: parsed.blocks,
-        tables: parsed.tables,
-        epubDetailsRevision: kEpubDetailsRevision,
-        // Rust 转换时已经算好样式表与编号，直接带上；Dart 不用再补。
-        stylesJson: parsed.stylesJson,
-        displaySourceJson: index.format == 'epub' && !textOnly
-            ? parsed.displayWithCover(
-                index.coverEntries ?? _package(archive).coverEntries,
-                path,
-                first: chapter.ordinal == 0,
-                openingVertical:
-                    openingCandidate(chapter.ordinal, chapter.textLength)
-                    ? chapter.ordinal <
-                          (index.verticalOpeningCount ??
-                              (_legacyOpening ??= verticalOpeningCount(
-                                archive,
-                                _package(archive),
-                              )))
-                    : null,
-                title: chapter.title,
-              )
-            : parsed.displaySourceJson,
+      ResolvedImage? resolveImage(String entry) => _resolveBookImage(
+        archive,
+        entry,
+        textOnly: textOnly,
+        deferImages: deferImages,
       );
+      if (index.imagePages.contains(path)) {
+        final image = resolveImage(path);
+        if (image == null) throw const FormatException('缺少独立图片页索引');
+        content = ChapterContent(
+          chapterId: chapter.id,
+          blocks: [image.pageBlock()],
+        );
+      } else {
+        await bindStyles();
+        final withCover = index.format == 'epub' && !textOnly;
+        final result = readPublicationChapter(
+          chapterId: chapter.id,
+          path: path,
+          source: inputHtml ?? archive.readBytes(path),
+          title: chapter.title,
+          ordinal: chapter.ordinal,
+          coverEntries: withCover
+              ? index.coverEntries ?? _package(archive).coverEntries
+              : null,
+          openingVertical:
+              withCover && openingCandidate(chapter.ordinal, chapter.textLength)
+              ? chapter.ordinal <
+                    (index.verticalOpeningCount ??
+                        (_legacyOpening ??= verticalOpeningCount(
+                          archive,
+                          _package(archive),
+                        )))
+              : null,
+          onFirstMath: index.format == 'epub' ? onFirstMath : null,
+          allowRemoteImages: index.remotePictures?.isNotEmpty == true,
+          legacyMobi: archive.legacyMobi,
+          buildTextMap: anchors != null,
+          containsResource: archive.contains,
+          styleTextResolver: _cssText,
+          styleBook: _stylesBound ? index.sourceDigest : null,
+          resolveImage: resolveImage,
+        );
+        content = result.content;
+        if (anchors != null) {
+          anchors.points.addAll(
+            publicationBodyPositions(
+              content,
+              result.document!,
+              result.parsed,
+              const {},
+              anchors.keys,
+              path,
+              (entry) => 'res/$entry',
+            ),
+          );
+        }
+      }
     } else {
       return readTxt(chapter);
     }
@@ -495,32 +488,6 @@ class IndexedChapterReader {
       for (final start in starts)
         (blockId: 'b${start.paragraph + 1}', offset: start.textOffset),
   ];
-
-  bool _validTxtStarts(Chapter chapter, List<TxtSectionStart>? starts) {
-    final range = index.chapters[chapter.id];
-    if (starts == null ||
-        starts.isEmpty ||
-        range == null ||
-        starts.first !=
-            (byteOffset: range[0] as int, paragraph: 0, textOffset: 0)) {
-      return false;
-    }
-    var previous = starts.first;
-    final end = range[1] as int;
-    for (var i = 1; i < starts.length; i++) {
-      final start = starts[i];
-      if (start.byteOffset <= previous.byteOffset ||
-          start.byteOffset >= end ||
-          start.paragraph <= previous.paragraph ||
-          start.textOffset <
-              TxtChapterSections.nextStartAfter(previous.textOffset) ||
-          start.textOffset >= chapter.textLength) {
-        return false;
-      }
-      previous = start;
-    }
-    return true;
-  }
 
   /// 旧书从现有章节范围补出小节索引，缓存仅随同一份来源使用。
   Future<List<TxtSectionStart>> loadTxtSectionStarts(Chapter chapter) async {
@@ -656,13 +623,15 @@ class IndexedChapterReader {
     T Function(String, int) convert,
   ) sync* {
     final scan = NativeTxtStream(charset: index.charset, offset: start);
-    RandomAccessFile? handle;
+    LocalPublicationFile? handle;
     try {
-      handle = source.openSync();
-      handle.setPositionSync(start);
+      handle = LocalPublicationFile.openSync(source, index);
       var remaining = end - start;
       while (remaining > 0) {
-        final bytes = handle.readSync(math.min(remaining, 256 * 1024));
+        final bytes = handle.readSync(
+          end - remaining,
+          math.min(remaining, 256 * 1024),
+        );
         remaining -= bytes.length;
         final done = remaining == 0 || bytes.isEmpty;
         yield* scan.feedParagraphRanges(
@@ -675,7 +644,7 @@ class IndexedChapterReader {
       }
     } finally {
       scan.close();
-      handle?.closeSync();
+      handle?.release();
     }
   }
 

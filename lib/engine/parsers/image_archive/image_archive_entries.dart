@@ -4,7 +4,12 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart'
-    show InputFileStream, InputMemoryStream, ZipFileHeader, getCrc32;
+    show
+        InputStream,
+        InputFileStream,
+        InputMemoryStream,
+        ZipFileHeader,
+        getCrc32;
 import 'package:direct_read_rust/direct_read_rust.dart';
 import 'package:path/path.dart' as p;
 
@@ -15,21 +20,10 @@ import '../epub/epub_archive.dart';
 const _extensions = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif'};
 
 /// 只建立中央目录。原文件名不做 URI 解码，#、?、% 和非 ASCII 字符都是名称的一部分。
-final class ImageArchiveEntries {
-  ImageArchiveEntries(String path) : _input = InputFileStream(path) {
-    try {
-      _readDirectory();
-    } catch (_) {
-      close();
-      rethrow;
-    }
-  }
-
-  final InputFileStream _input;
+/// 本地文件和网盘共用 ZIP 路径、安全上限、目录解析及本地头校验。
+class PictureZipDirectory {
   final _files = <String, ZipFileHeader>{};
   final images = <String>[];
-  final _offsets = <String, int>{};
-  NativeInflater? _inflater;
   int _directoryStart = 0;
   String? metadata;
   bool epub = false;
@@ -39,69 +33,15 @@ final class ImageArchiveEntries {
       !epub && !_otherContainer && images.isNotEmpty;
   bool get suggestImport => isPictureCollection && images.length > _unrelated;
 
-  void _readDirectory() {
-    final length = _input.length;
-    if (length > 2 * 1024 * 1024 * 1024) {
-      throw const ImportFailure(ImportErrorCode.tooLarge);
-    }
-    final tailSize = math.min(length, 65557);
-    final tail = _input
-        .subset(position: length - tailSize, length: tailSize)
-        .toUint8List();
-    final data = ByteData.sublistView(tail);
-    int u16(int i) => data.getUint16(i, Endian.little);
-    int u32(int i) => data.getUint32(i, Endian.little);
-    var end = tail.length - 22;
-    while (end >= 0 &&
-        (u32(end) != 0x06054b50 || end + 22 + u16(end + 20) != tailSize)) {
-      end--;
-    }
-    if (end < 0) throw const FormatException('ZIP 目录不完整');
-    if (u16(end + 4) != 0 ||
-        u16(end + 6) != 0 ||
-        u16(end + 8) != u16(end + 10)) {
-      throw const FormatException('不支持分卷压缩包');
-    }
-    var count = u16(end + 10), size = u32(end + 12), offset = u32(end + 16);
-    final endPosition = length - tailSize + end;
-    if (count == 0xffff || size == 0xffffffff || offset == 0xffffffff) {
-      if (endPosition < 20) throw const FormatException('ZIP64 目录不完整');
-      _input.setPosition(endPosition - 20);
-      if (_input.readUint32() != 0x07064b50 || _input.readUint32() != 0) {
-        throw const FormatException('ZIP64 目录损坏');
-      }
-      final start = _input.readUint64();
-      if (start < 0 ||
-          start + 56 > endPosition - 20 ||
-          _input.readUint32() != 1) {
-        throw const FormatException('ZIP64 范围无效');
-      }
-      _input.setPosition(start);
-      if (_input.readUint32() != 0x06064b50) {
-        throw const FormatException('ZIP64 标记错误');
-      }
-      _input.skip(12);
-      if (_input.readUint32() != 0 || _input.readUint32() != 0) {
-        throw const FormatException('不支持分卷压缩包');
-      }
-      _input.skip(8);
-      count = _input.readUint64();
-      size = _input.readUint64();
-      offset = _input.readUint64();
-    }
-    if (count < 0 ||
-        count > EpubArchive.maxEntries ||
-        size < 0 ||
-        size > 32 * 1024 * 1024 ||
-        offset < 0 ||
-        offset + size > endPosition) {
-      throw const ImportFailure(
-        ImportErrorCode.unsafeArchive,
-        'ZIP 目录体积或条目数超限',
-      );
-    }
+  ZipFileHeader entry(String name) =>
+      _files[name] ?? (throw const FormatException('缺少压缩条目'));
+  Map<String, int> get sizes => {
+    for (final item in _files.entries) item.key: item.value.uncompressedSize,
+  };
+
+  void parseDirectory(Uint8List bytes, int count, int offset) {
+    final size = bytes.length;
     _directoryStart = offset;
-    final bytes = _input.subset(position: offset, length: size).toUint8List();
     final dir = InputMemoryStream(bytes);
     final table = ByteData.sublistView(bytes);
     var total = 0;
@@ -209,25 +149,6 @@ final class ImageArchiveEntries {
       }
     }
     if (!dir.isEOS) throw const FormatException('ZIP 目录数量不符');
-    if (_files.containsKey('mimetype') &&
-        _files['mimetype']!.uncompressedSize < 256) {
-      final mime = ascii.decode(read('mimetype'), allowInvalid: true).trim();
-      if (mime == 'application/epub+zip') {
-        epub = true;
-      } else if (mime.startsWith('application/vnd.')) {
-        _otherContainer = true;
-      }
-    }
-    if (_files.containsKey('manifest.json')) {
-      final prefix = utf8.decode(
-        read('manifest.json', prefix: 4096),
-        allowMalformed: true,
-      );
-      if (prefix.contains('gtreader-backup') ||
-          _files.keys.any((s) => s.startsWith('library/'))) {
-        _otherContainer = true;
-      }
-    }
   }
 
   String _name(Uint8List raw, ZipFileHeader header) {
@@ -273,11 +194,7 @@ final class ImageArchiveEntries {
         .replaceAll(RegExp('/+'), '/');
   }
 
-  int _payload(String name, ZipFileHeader h) => _offsets.putIfAbsent(name, () {
-    final local = _input.subset(
-      position: h.localHeaderOffset,
-      length: _directoryStart - h.localHeaderOffset,
-    );
+  int payloadOffset(String name, ZipFileHeader h, InputStream local) {
     if (local.readUint32() != 0x04034b50) {
       throw const FormatException('ZIP 本地文件头损坏');
     }
@@ -295,6 +212,112 @@ final class ImageArchiveEntries {
       throw const FormatException('ZIP 文件路径或位置不一致');
     }
     return offset;
+  }
+}
+
+final class ImageArchiveEntries extends PictureZipDirectory {
+  ImageArchiveEntries(String path) : _input = InputFileStream(path) {
+    try {
+      _readDirectory();
+    } catch (_) {
+      close();
+      rethrow;
+    }
+  }
+
+  final InputFileStream _input;
+  final _offsets = <String, int>{};
+  NativeInflater? _inflater;
+  void _readDirectory() {
+    final length = _input.length;
+    if (length > 2 * 1024 * 1024 * 1024) {
+      throw const ImportFailure(ImportErrorCode.tooLarge);
+    }
+    final tailSize = math.min(length, 65557);
+    final tail = _input
+        .subset(position: length - tailSize, length: tailSize)
+        .toUint8List();
+    final data = ByteData.sublistView(tail);
+    int u16(int i) => data.getUint16(i, Endian.little);
+    int u32(int i) => data.getUint32(i, Endian.little);
+    var end = tail.length - 22;
+    while (end >= 0 &&
+        (u32(end) != 0x06054b50 || end + 22 + u16(end + 20) != tailSize)) {
+      end--;
+    }
+    if (end < 0) throw const FormatException('ZIP 目录不完整');
+    if (u16(end + 4) != 0 ||
+        u16(end + 6) != 0 ||
+        u16(end + 8) != u16(end + 10)) {
+      throw const FormatException('不支持分卷压缩包');
+    }
+    var count = u16(end + 10), size = u32(end + 12), offset = u32(end + 16);
+    final endPosition = length - tailSize + end;
+    if (count == 0xffff || size == 0xffffffff || offset == 0xffffffff) {
+      if (endPosition < 20) throw const FormatException('ZIP64 目录不完整');
+      _input.setPosition(endPosition - 20);
+      if (_input.readUint32() != 0x07064b50 || _input.readUint32() != 0) {
+        throw const FormatException('ZIP64 目录损坏');
+      }
+      final start = _input.readUint64();
+      if (start < 0 ||
+          start + 56 > endPosition - 20 ||
+          _input.readUint32() != 1) {
+        throw const FormatException('ZIP64 范围无效');
+      }
+      _input.setPosition(start);
+      if (_input.readUint32() != 0x06064b50) {
+        throw const FormatException('ZIP64 标记错误');
+      }
+      _input.skip(12);
+      if (_input.readUint32() != 0 || _input.readUint32() != 0) {
+        throw const FormatException('不支持分卷压缩包');
+      }
+      _input.skip(8);
+      count = _input.readUint64();
+      size = _input.readUint64();
+      offset = _input.readUint64();
+    }
+    if (count < 0 ||
+        count > EpubArchive.maxEntries ||
+        size < 0 ||
+        size > 32 * 1024 * 1024 ||
+        offset < 0 ||
+        offset + size > endPosition) {
+      throw const ImportFailure(
+        ImportErrorCode.unsafeArchive,
+        'ZIP 目录体积或条目数超限',
+      );
+    }
+    final bytes = _input.subset(position: offset, length: size).toUint8List();
+    parseDirectory(bytes, count, offset);
+    if (_files.containsKey('mimetype') &&
+        _files['mimetype']!.uncompressedSize < 256) {
+      final mime = ascii.decode(read('mimetype'), allowInvalid: true).trim();
+      if (mime == 'application/epub+zip') {
+        epub = true;
+      } else if (mime.startsWith('application/vnd.')) {
+        _otherContainer = true;
+      }
+    }
+    if (_files.containsKey('manifest.json')) {
+      final prefix = utf8.decode(
+        read('manifest.json', prefix: 4096),
+        allowMalformed: true,
+      );
+      if (prefix.contains('gtreader-backup') ||
+          _files.keys.any((s) => s.startsWith('library/'))) {
+        _otherContainer = true;
+      }
+    }
+  }
+
+  int _payload(String name, ZipFileHeader h) => _offsets.putIfAbsent(name, () {
+    final local = _input.subset(
+      position: h.localHeaderOffset,
+      length: _directoryStart - h.localHeaderOffset,
+    );
+    return payloadOffset(name, h, local);
   });
 
   /// 探测尺寸时按小块读取压缩数据，只保留指定长度的文件头。整页读取单独核对长度及 CRC。

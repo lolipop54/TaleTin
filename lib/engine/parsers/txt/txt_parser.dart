@@ -27,6 +27,14 @@ import 'txt_heading_scan.dart';
 import 'txt_position_transfer.dart';
 import 'txt_source_lines.dart';
 
+/// 在字节流的批次边界发布已解析的范围。回调使用者不得改动构建器的集合。
+typedef TxtIndexUpdate = void Function(
+  List<Chapter> chapters,
+  List<TocNode> toc,
+  SourceContentIndex index,
+  bool confirmed,
+);
+
 class TxtParser {
   const TxtParser({this.sourceLinesFactory});
 
@@ -46,6 +54,8 @@ class TxtParser {
     ParseRequest request, {
     required ParseProgress onProgress,
     required bool Function() isCancelled,
+    int? sourceLength,
+    TxtIndexUpdate? onIndex,
   }) async {
     final timing = traceImportPerf ? ImportTiming('txt_parser') : null;
     final textPath = request.textPath;
@@ -156,9 +166,10 @@ class TxtParser {
     // 只回放此前的短前段并切为按章生成。没有目录的书直接使用分节候选，
     // 不再重读整本。前段超过 64 Ki 字符后落临时文件，不把全书留在内存中。
     final prefix = _TxtPrefix(p.join(request.workDir, '.txt-prefix.tmp'));
-    final totalBytes = await File(
-      request.indexedContent ? request.sourcePath : textPath,
-    ).length();
+    final totalBytes =
+        sourceLength ??
+        await File(request.indexedContent ? request.sourcePath : textPath)
+            .length();
     var readBytes = 0;
     var lineCount = 0;
     final headingScan = TxtHeadingScan(rule);
@@ -233,6 +244,16 @@ class TxtParser {
             _checkCancelled(isCancelled);
           }
         }
+        if (onIndex != null &&
+            readBytes < totalBytes &&
+            (builder.chapters.isNotEmpty || builder.hasOpenChapter)) {
+          builder.publish(
+            onIndex,
+            readBytes,
+            request.txt?.charset ?? 'UTF-8',
+            useHeadings || forceSections,
+          );
+        }
       }
       _checkCancelled(isCancelled);
       if (pendingSpecial case (final line, _)) applyHeadingLine(line, null);
@@ -277,9 +298,9 @@ class TxtParser {
               format: 'txt',
               sourceDigest: sourceLines.digest,
               sourceBytes: sourceLines.byteCount,
-              sourceStamp: sourceFingerprint(
-                await File(request.sourcePath).stat(),
-              ),
+              sourceStamp: sourceLength != null
+                  ? null
+                  : sourceFingerprint(await File(request.sourcePath).stat()),
               charset: request.txt?.charset ?? 'UTF-8',
               chapters: builder.ranges,
               txtSectionStarts: builder.sectionStarts,
@@ -426,6 +447,44 @@ class _ChapterBuilder {
       );
       if (indexedContent && _blocks.length >= 128) _feedMatches();
     }
+  }
+
+  // 当前章可能还会延长。预览不能关闭真实构建器，也不能重复消费标题。
+  void publish(TxtIndexUpdate send, int bytes, String charset, bool confirmed) {
+    final id = 'ch${(chapters.length + 1).toString().padLeft(4, '0')}';
+    final pending = hasOpenChapter
+        ? Chapter(
+            id: id,
+            ordinal: chapters.length,
+            title: _openTitle!,
+            contentPath: 'content/$contentVersion/$id.json',
+            textLength: _currentTextLength,
+          )
+        : null;
+    final source = SourceContentIndex(
+      format: 'txt',
+      charset: charset,
+      sourceDigest: '',
+      sourceBytes: bytes,
+      chapters: {
+        ...ranges,
+        if (pending != null) id: [_start, _end],
+      },
+      txtSectionStarts: {
+        ...sectionStarts,
+        if (pending != null && _currentTextLength >= kLongTxtChapterLength)
+          id: [
+            (byteOffset: _start, paragraph: 0, textOffset: 0),
+            ..._sectionStarts,
+          ],
+      },
+    );
+    send(
+      [...chapters, ?pending],
+      confirmed ? toc : const [],
+      source,
+      confirmed,
+    );
   }
 
   /// 结束当前章：写正文文件并登记章节与目录条目。

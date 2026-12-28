@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
-/// 全局设计 Token（值来源：docs/设计文档.md 9.2–9.5 节）。
+part 'sky_scale.g.dart';
+
+/// 全局设计 Token。
 ///
 /// 颜色与动效通过 ThemeExtension 挂到 ThemeData 上，
 /// Widget 里用 `context.gtColors` / `context.gtMotion` 读取，禁止散落硬编码色值。
@@ -8,25 +10,15 @@ import 'package:flutter/material.dart';
 /// 共用配色按用途命名，调整色值时不必随具体色相更改名称。
 /// 深色主题单独提供主色和已读标签色；其它界面颜色见下方 GtColors。
 abstract final class GtPalette {
-  // 两端共用「轻提亮」蓝色色阶，组件只引用下方按用途命名的颜色。
-  static const _blue100 = Color(0xffe4edf7);
-  static const _blue200 = Color(0xffcbddef);
-  static const _blue300 = Color(0xffa9c5e5);
-  static const _blue400 = Color(0xff83aad8);
-  static const _blue500 = Color(0xff5f90c7);
-  static const _blue600 = Color(0xff4871a5);
-  static const _blue700 = Color(0xff395d88);
-  static const _blue800 = Color(0xff2c4666);
-  static const _blue900 = Color(0xff1e334c);
-
-  static const primary = _blue600;
-  static const primaryDark = _blue300;
-  static const windowsNavSelectedLight = _blue700;
+  // A4 晴空蓝的蓝色与蓝灰共用一条 OKLCH 曲线，界面只按用途取色。
+  static const primary = _Sky.blue46;
+  static const primaryDark = _Sky.blue81;
+  static const windowsNavSelectedLight = _Sky.blue41;
   // Material 的旧控件仍会读取浅、深主色和次级标题底色。
-  static const primaryLightTone = _blue200;
-  static const primaryDeepTone = _blue700;
-  static const primarySoftTone = _blue100;
-  static const primarySoftToneDark = _blue900;
+  static const primaryLightTone = _Sky.blue86;
+  static const primaryDeepTone = _Sky.blue41;
+  static const primarySoftTone = _Sky.blue91;
+  static const primarySoftToneDark = _Sky.blue31;
 
   // 赞赏短笺的纸色与日景、夜景插画底部的渐变终点一致。
   static const letterLight = (
@@ -36,10 +28,10 @@ abstract final class GtPalette {
     ink: Color(0xff44372f),
     title: Color(0xff333337),
     brush: Color(0xffecc47a),
-    signature: Color(0xff3a5a7b),
+    signature: _Sky.muted46,
     heart: Color(0xffc36b4c),
-    button: _blue100,
-    label: Color(0xff315781),
+    button: _Sky.blue91,
+    label: _Sky.blue41,
   );
   static const letterDark = (
     paper: Color(0xff222b36),
@@ -48,10 +40,10 @@ abstract final class GtPalette {
     ink: Color(0xffe4e2df),
     title: Color(0xfffff1d5),
     brush: Color(0xffedb760),
-    signature: Color(0xffc4dafe),
+    signature: _Sky.blue86,
     heart: Color(0xffed997a),
-    button: _blue800,
-    label: Color(0xffd2e6ff),
+    button: _Sky.blue36,
+    label: _Sky.blue91,
   );
 
   // 选文和已保存的蓝色标注沿用原色，避免随应用主色变化。
@@ -81,49 +73,49 @@ abstract final class GtPalette {
   static const completed = Color(0xff8a5945);
   static const completedDark = Color(0xffd8aa91);
 
+  // 在读标签和选中分组使用同一组前景、背景，深色模式同时反转文字明暗。
+  static const _shelfAccent = (fill: primary, label: Colors.white);
+  static const _shelfAccentDark = (fill: primaryDark, label: _Sky.blue26);
+
   static ({Color fill, Color label}) shelfProgress({
     required bool dark,
     required bool finished,
     required bool unread,
   }) => switch ((dark, finished, unread)) {
-    (false, true, _) => const (fill: Color(0xff976d59), label: Colors.white),
-    (false, false, true) => const (
-      fill: Color(0xff69747f),
-      label: Colors.white,
-    ),
-    (false, false, false) => const (
-      fill: Color(0xff4a72a0),
-      label: Colors.white,
-    ),
+    (false, true, _) => const (fill: Color(0xffa35f40), label: Colors.white),
+    (false, false, true) => const (fill: _Sky.muted51, label: Colors.white),
+    (false, false, false) => _shelfAccent,
     (true, true, _) => const (
-      fill: Color(0xffc9a18a),
+      fill: Color(0xffecac86),
       label: Color(0xff291d19),
     ),
-    (true, false, true) => const (
-      fill: Color(0xff9ea4ab),
-      label: Color(0xff151d26),
-    ),
-    (true, false, false) => const (
-      fill: Color(0xff98bade),
-      label: Color(0xff172a40),
-    ),
+    (true, false, true) => const (fill: _Sky.muted71, label: _Sky.muted26),
+    (true, false, false) => _shelfAccentDark,
   };
 
-  // 第一档表示当天未阅读，沿用中性灰。日期方格和图例读取同一组颜色。
+  // 五档从未读到 60 分钟以上，每档相差 10 个明度百分点，深色主题反向取色。
+  // 普通趋势柱和日历的 30～59 分钟档共用颜色，选中柱仍用主色。
+  static const _trendBar = _Sky.blue66;
+  static const _trendBarDark = _Sky.blue61;
   static const calendarHeat = [
-    Color(0xfff1f2f3),
-    _blue100,
-    _blue200,
-    _blue300,
-    _blue500,
+    _Sky.blue96,
+    _Sky.blue86,
+    _Sky.blue76,
+    _trendBar,
+    _Sky.blue56,
   ];
   static const calendarHeatDark = [
-    Color(0xff292a2c),
-    _blue900,
-    _blue800,
-    _blue600,
-    _blue400,
+    _Sky.blue31,
+    _Sky.blue41,
+    _Sky.blue51,
+    _trendBarDark,
+    _Sky.blue71,
   ];
+
+  // 两种主题的明暗顺序相反，按选中格本身的亮度挑选边框。
+  static Color calendarSelectionBorder(Color cell) =>
+      cell.computeLuminance() < .18 ? Colors.white : GtColors.dark.canvas;
+
   static const roundAction = Color(0xffe3e5e8);
   static const roundActionDark = Color(0xff2d3034);
   static const coverBadge = Color(0xff747571);
@@ -134,7 +126,8 @@ abstract final class GtPalette {
     required bool dark,
     required bool selected,
   }) => switch ((dark, selected)) {
-    (_, true) => const (fill: _blue600, label: Colors.white),
+    (false, true) => _shelfAccent,
+    (true, true) => _shelfAccentDark,
     (false, false) => const (fill: Color(0xffe9ebee), label: Color(0xff515861)),
     (true, false) => const (fill: Color(0xff24272b), label: Color(0xffc1c4c9)),
   };
@@ -170,6 +163,8 @@ class GtColors extends ThemeExtension<GtColors> {
     required this.canvas,
     required this.surface,
     required this.subtle,
+    required this.home,
+    required this.disabledAction,
     required this.textPrimary,
     required this.textSecondary,
     required this.textMuted,
@@ -192,6 +187,19 @@ class GtColors extends ThemeExtension<GtColors> {
 
   /// 分组标签、输入背景 color.bg.subtle
   final Color subtle;
+
+  /// 三个主页的内容色单独设置，避免给未选中的按钮、导航和关闭的开关染色。
+  final ({
+    Color title,
+    Color secondary,
+    Color muted,
+    Color divider,
+    Color trendBar,
+  })
+  home;
+
+  /// 导入按钮的禁用底色。浅色用低色度蓝灰，深色沿用原中性色。
+  final Color disabledAction;
 
   /// 标题、主文字
   final Color textPrimary;
@@ -233,6 +241,14 @@ class GtColors extends ThemeExtension<GtColors> {
     canvas: GtPalette.background,
     surface: Color(0xFFFCFBFA),
     subtle: Color(0xFFEBECED),
+    home: (
+      title: _Sky.blue26,
+      secondary: _Sky.muted46,
+      muted: _Sky.muted51,
+      divider: _Sky.blue91,
+      trendBar: GtPalette._trendBar,
+    ),
+    disabledAction: _Sky.muted81,
     textPrimary: Color(0xFF232425),
     textSecondary: Color(0xFF4F5254),
     textMuted: Color(0xFF636669),
@@ -251,6 +267,14 @@ class GtColors extends ThemeExtension<GtColors> {
     canvas: Color(0xFF121314),
     surface: Color(0xFF1E1F20),
     subtle: Color(0xFF2A2B2D),
+    home: (
+      title: _Sky.blue96,
+      secondary: _Sky.muted86,
+      muted: _Sky.muted76,
+      divider: _Sky.muted36,
+      trendBar: GtPalette._trendBarDark,
+    ),
+    disabledAction: Color(0xFF47515D),
     textPrimary: Color(0xFFEFEBE6),
     textSecondary: Color(0xFFC1BBB3),
     textMuted: Color(0xFF9EA1A4),
@@ -270,6 +294,7 @@ class GtColors extends ThemeExtension<GtColors> {
     Color? canvas,
     Color? surface,
     Color? subtle,
+    Color? disabledAction,
     Color? textPrimary,
     Color? textSecondary,
     Color? textMuted,
@@ -287,6 +312,8 @@ class GtColors extends ThemeExtension<GtColors> {
       canvas: canvas ?? this.canvas,
       surface: surface ?? this.surface,
       subtle: subtle ?? this.subtle,
+      home: home,
+      disabledAction: disabledAction ?? this.disabledAction,
       textPrimary: textPrimary ?? this.textPrimary,
       textSecondary: textSecondary ?? this.textSecondary,
       textMuted: textMuted ?? this.textMuted,
@@ -309,6 +336,14 @@ class GtColors extends ThemeExtension<GtColors> {
       canvas: Color.lerp(canvas, other.canvas, t)!,
       surface: Color.lerp(surface, other.surface, t)!,
       subtle: Color.lerp(subtle, other.subtle, t)!,
+      home: (
+        title: Color.lerp(home.title, other.home.title, t)!,
+        secondary: Color.lerp(home.secondary, other.home.secondary, t)!,
+        muted: Color.lerp(home.muted, other.home.muted, t)!,
+        divider: Color.lerp(home.divider, other.home.divider, t)!,
+        trendBar: Color.lerp(home.trendBar, other.home.trendBar, t)!,
+      ),
+      disabledAction: Color.lerp(disabledAction, other.disabledAction, t)!,
       textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
       textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
       textMuted: Color.lerp(textMuted, other.textMuted, t)!,
@@ -327,6 +362,14 @@ class GtColors extends ThemeExtension<GtColors> {
 
 /// 动效 Token（motion.fast/normal/panel 与曲线）。
 class GtMotion extends ThemeExtension<GtMotion> {
+  static const pressDown = Duration(milliseconds: 110);
+  static const pressReturn = Duration(milliseconds: 300);
+  static const capsuleReturn = Duration(milliseconds: 470);
+  static const switchOn = Duration(milliseconds: 670);
+  static const switchOff = Duration(milliseconds: 630);
+  static const tabSlide = Duration(milliseconds: 340);
+  static const groupJump = Duration(milliseconds: 510);
+
   // 首屏书籍均分起步时间，书库再大也不延长动画。
   static const shelfBookRise = Duration(milliseconds: 360);
   static const shelfBookFade = Duration(milliseconds: 200);

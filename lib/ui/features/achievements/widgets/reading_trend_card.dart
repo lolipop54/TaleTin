@@ -23,7 +23,27 @@ class ReadingTrendCard extends StatefulWidget {
   State<ReadingTrendCard> createState() => _ReadingTrendCardState();
 }
 
-class _ReadingTrendCardState extends State<ReadingTrendCard> {
+class _ReadingTrendCardState extends State<ReadingTrendCard>
+    with SingleTickerProviderStateMixin {
+  late final _landing = AnimationController(
+    vsync: this,
+    duration: GtMotion.tabSlide,
+    value: 1,
+  );
+  double _direction = 1;
+
+  @override
+  void dispose() {
+    _landing.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) _landing.value = 1;
+  }
+
   var _period = ReadingTrendPeriod.week;
   late List<ReadingTrendBucket> _buckets = readingTrend(
     widget.summary,
@@ -83,10 +103,13 @@ class _ReadingTrendCardState extends State<ReadingTrendCard> {
   Widget _periodTabs(GtColors colors, Color surface, bool dark) => FTabs(
     control: FTabControl.lifted(
       index: _period.index,
+      // 指示面和柱状图同帧换到目标周期，只有选中面的边缘回弹。
       motion: const FTabMotion(duration: Duration.zero),
       onChange: (index) {
         final period = ReadingTrendPeriod.values[index];
         if (period == _period) return;
+        _direction = index > _period.index ? 1 : -1;
+        if (!MediaQuery.disableAnimationsOf(context)) _landing.forward(from: 0);
         setState(() {
           _period = period;
           _buckets = readingTrend(widget.summary, period);
@@ -101,14 +124,14 @@ class _ReadingTrendCardState extends State<ReadingTrendCard> {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            Color.lerp(surface, colors.actionPrimary, dark ? .06 : .026)!,
-            Color.lerp(surface, colors.actionPrimary, dark ? .12 : .05)!,
+            Color.lerp(surface, colors.textMuted, dark ? .06 : .026)!,
+            Color.lerp(surface, colors.textMuted, dark ? .12 : .05)!,
             surface,
           ],
           stops: const [0, .95, 1],
         ),
       ),
-      indicatorDecoration: _TrendTabIndicator(surface),
+      indicatorDecoration: _TrendTabIndicator(surface, _landing, _direction),
       labelTextStyle: FVariants.from(
         GtText.caption(
           colors.textMuted,
@@ -120,7 +143,7 @@ class _ReadingTrendCardState extends State<ReadingTrendCard> {
         ),
         variants: {
           [.selected]: .delta(
-            color: colors.textPrimary,
+            color: colors.home.title,
             fontWeight: FontWeight.w700,
           ),
         },
@@ -148,17 +171,36 @@ class _ReadingTrendCardState extends State<ReadingTrendCard> {
 
 /// 选中项上窄下宽，底边与当前周期的图表相接。
 class _TrendTabIndicator extends Decoration {
-  const _TrendTabIndicator(this.color);
+  const _TrendTabIndicator(this.color, this.motion, this.direction);
 
   final Color color;
+  final Animation<double> motion;
+  final double direction;
 
   @override
   BoxPainter createBoxPainter([VoidCallback? onChanged]) =>
-      _TrendTabPainter(color);
+      _TrendTabPainter(color, motion, direction, onChanged);
 }
 
 class _TrendTabPainter extends BoxPainter {
-  _TrendTabPainter(Color color) : _paint = Paint()..color = color;
+  _TrendTabPainter(
+    Color color,
+    this.motion,
+    this.direction,
+    VoidCallback? changed,
+  ) : _paint = Paint()..color = color,
+      super(changed) {
+    if (changed != null) motion.addListener(changed);
+  }
+
+  final Animation<double> motion;
+  final double direction;
+
+  @override
+  void dispose() {
+    if (onChanged != null) motion.removeListener(onChanged!);
+    super.dispose();
+  }
 
   final Paint _paint;
 
@@ -167,11 +209,22 @@ class _TrendTabPainter extends BoxPainter {
     final rect = offset & configuration.size!;
     final h = rect.height;
     final bend = math.min(h * .14, rect.width * .1);
-    final l = rect.left, r = rect.right, t = rect.top, b = rect.bottom;
+    final u = motion.value;
+    final wave = u == 1 ? 0.0 : math.sin(math.pi * u);
+    final lag = direction * wave * math.cos(u * math.pi) * rect.width * .26;
+    final l = rect.left, r = rect.right;
+    final t = rect.top, b = rect.bottom;
     // 上端从水平边缘圆滑转向斜边，下端向外收平，和图表背景接为一体。
     final path = Path()
       ..moveTo(l + bend, t)
-      ..lineTo(r - bend, t)
+      ..cubicTo(
+        l + rect.width * .32 + lag,
+        t + wave * (3.6 + 2.6 * direction),
+        r - rect.width * .32 + lag,
+        t + wave * (3.6 - 2.6 * direction),
+        r - bend,
+        t,
+      )
       ..cubicTo(r, t, r + bend * .6, t + h * .08, r + bend, t + h * .26)
       ..lineTo(r + bend * 1.9, t + h * .83)
       ..cubicTo(r + bend * 2.2, b, r + bend * 2.6, b, r + bend * 3.2, b)
@@ -255,7 +308,7 @@ class _TrendChartState extends State<_TrendChart> {
         magnitude *
         [1, 2, 5, 10].firstWhere((n) => n * magnitude >= desiredStep);
     final ceiling = step * 3 * divisor;
-    final labelStyle = GtText.caption(colors.textSecondary)
+    final labelStyle = GtText.caption(colors.home.secondary)
         .copyWith(fontSize: 11);
     final tooltipRoom = MediaQuery.textScalerOf(context).scale(12) + 16;
     final axisWidth =
@@ -276,7 +329,7 @@ class _TrendChartState extends State<_TrendChart> {
                 alignment: Alignment.centerRight,
                 child: Text(
                   '累计 ${readingDuration(total)}',
-                  style: GtText.caption(colors.textPrimary)
+                  style: GtText.caption(colors.home.title)
                       .copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -298,7 +351,7 @@ class _TrendChartState extends State<_TrendChart> {
                       right: 0,
                       top: tooltipRoom + _plotHeight * row / 3,
                       child: ColoredBox(
-                        color: colors.borderSubtle,
+                        color: colors.home.divider,
                         child: const SizedBox(height: 1),
                       ),
                     ),
@@ -441,12 +494,8 @@ class _TrendChartState extends State<_TrendChart> {
     required bool selected,
     required GtColors colors,
   }) {
-    final color = selected
-        ? colors.actionPrimary
-        : Color.alphaBlend(
-            colors.actionPrimary.withValues(alpha: .46),
-            colors.surface,
-          );
+    // 普通柱使用独立的实色，避免与卡片底色混合后偏灰。
+    final color = selected ? colors.actionPrimary : colors.home.trendBar;
     final dense = widget.period == ReadingTrendPeriod.month;
     return Semantics(
       label: '${_label(bucket.date)}，${_tooltipDuration(bucket.durationMs)}',

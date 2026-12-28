@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/concurrency/background_compute.dart';
 import '../../../../domain/models/annotation.dart';
 import '../../../../domain/models/bookmark.dart';
-import '../../../../domain/models/book_document.dart';
+import 'reader_note_title.dart';
 
 typedef NoteListInput = (List<Annotation>, String);
 final _notes = FutureProvider.autoDispose
@@ -36,7 +36,14 @@ List<Annotation> _filterNotes(NoteListInput input) {
       .toList();
 }
 
-typedef BookmarkListInput = (List<Bookmark>, List<Chapter>, String);
+final bookmarkTitlesProvider = Provider.autoDispose
+    .family<Map<String, String>, List<Bookmark>>(
+      (ref, items) => {
+        for (final b in items)
+          b.id: ref.watch(locationTitleProvider(b.locator)) ?? '',
+      },
+    );
+typedef BookmarkListInput = (List<Bookmark>, Map<String, String>, String);
 typedef BookmarkList = ({List<Bookmark> bookmarks, Map<String, String> titles});
 final _bookmarks = FutureProvider.autoDispose
     .family<BookmarkList, BookmarkListInput>(
@@ -49,11 +56,7 @@ final bookmarkListProvider = Provider.autoDispose
           : ref.watch(_bookmarks(input));
     });
 BookmarkList _filterBookmarks(BookmarkListInput input) {
-  final (bookmarks, chapters, query) = input;
-  final titles = <String, String>{};
-  for (final chapter in chapters) {
-    titles.putIfAbsent(chapter.id, () => chapter.title);
-  }
+  final (bookmarks, titles, query) = input;
   final keyword = query.trim();
   return (
     bookmarks: keyword.isEmpty
@@ -62,7 +65,7 @@ BookmarkList _filterBookmarks(BookmarkListInput input) {
               .where(
                 (b) =>
                     b.quote.contains(keyword) ||
-                    (titles[b.locator.chapterId] ?? '').contains(keyword),
+                    (titles[b.id] ?? '').contains(keyword),
               )
               .toList(),
     titles: titles,

@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../../app/di/app_providers.dart';
 import '../../../../../core/diagnostics/bookmark_trace.dart';
 import '../../../../../domain/models/bookmark.dart';
-import '../../../../../domain/models/book_document.dart';
 import '../../../../core/theme/gt_tokens.dart';
 import '../../../../core/widgets/gt_icon.dart';
 import '../../../../core/widgets/state_views.dart';
@@ -54,7 +53,7 @@ class _BookmarkTabState extends ConsumerState<BookmarkTab> {
     final prepared = ref.watch(
       bookmarkListProvider((
         bookmarks,
-        session?.chapters ?? const <Chapter>[],
+        ref.watch(bookmarkTitlesProvider(bookmarks)),
         query,
       )),
     );
@@ -78,7 +77,7 @@ class _BookmarkTabState extends ConsumerState<BookmarkTab> {
             key: ValueKey(bookmark.id),
             date: _dateLabel(bookmark.createdAt),
             quote: bookmark.quote.isEmpty ? '（无摘录）' : bookmark.quote,
-            location: _shown!.titles[bookmark.locator.chapterId] ?? '',
+            location: _shown!.titles[bookmark.id] ?? '',
             onJump: () async {
               traceBookmark('jump-request', {
                 'id': bookmark.id,

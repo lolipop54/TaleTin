@@ -1,5 +1,7 @@
 part of 'reader_image_gallery.dart';
 
+typedef ShownPhoto = ({ui.Image image, String resource});
+
 /// 双页和条漫共用。正在准备首图时快速重复点击不会打开多层相册。
 class PictureGalleryOpener {
   bool _opening = false;
@@ -18,8 +20,9 @@ class PictureGalleryOpener {
     PictureReading reading,
     String bookId,
     String chapterId,
-    bool Function(Locator) visible,
-  ) {
+    bool Function(Locator) visible, {
+    ShownPhoto? shown,
+  }) {
     if (_opening || ReaderDisplayTransition.isCovering(context)) return;
     _opening = true;
     unawaited(
@@ -30,6 +33,7 @@ class PictureGalleryOpener {
         chapterId,
         chapterId: chapterId,
         pictures: reading,
+        shown: shown,
         isImageVisible: visible,
       ).whenComplete(() => _opening = false),
     );
@@ -71,6 +75,47 @@ class _PictureGalleryPages extends ListBase<ReaderImageEntry> {
   void operator []=(int index, ReaderImageEntry value) =>
       throw UnsupportedError('图片目录只读');
 
+  ReaderGalleryFrame frame(int index, ImageInfo info, {String? upgrade}) {
+    final fallback = RawImage(image: info.image, fit: BoxFit.contain);
+    final book = session.book;
+    // 原图可能在弹窗创建前就已下载完。首次构建和对应页升级时都查当前路径。
+    // frameBuilder 保持上一幅图直到解码成功，缩放和左右滑动仍由同一个视口处理。
+    final image = upgrade == null
+        ? fallback
+        : StreamBuilder<int>(
+            stream: reading.index.upgraded.where((i) => i == index),
+            builder: (context, _) {
+              final path = contents.resourceAbsolutePath(
+                book.id,
+                book.contentVersion,
+                upgrade,
+              );
+              if (path.isEmpty ||
+                  reading.index.pendingOriginal.contains(index)) {
+                return fallback;
+              }
+              final pixels =
+                  MediaQuery.sizeOf(context) *
+                  (2 * MediaQuery.devicePixelRatioOf(context));
+              return Image(
+                image: PictureRaster(path, pixels, cover: true),
+                fit: BoxFit.contain,
+                frameBuilder: (_, child, number, _) =>
+                    number == null ? fallback : child,
+                errorBuilder: (_, _, _) => fallback,
+              );
+            },
+          );
+    return ReaderGalleryFrame(
+      image,
+      info.dispose,
+      imageSize: Size(
+        info.image.width.toDouble(),
+        info.image.height.toDouble(),
+      ),
+    );
+  }
+
   Future<ReaderGalleryFrame> load(String id, BuildContext context) async {
     final index = reading.index.byId[id]!;
     final page = reading.index.pages[index];
@@ -87,18 +132,17 @@ class _PictureGalleryPages extends ListBase<ReaderImageEntry> {
         content.blocks.single.resourcePath!,
       );
       try {
-        final frame = await PictureRaster(
+        final info = await PictureRaster(
           path,
           pixels,
           cover: true,
         ).galleryFrame();
-        return ReaderGalleryFrame(
-          RawImage(image: frame.image, fit: BoxFit.contain),
-          frame.dispose,
-          imageSize: Size(
-            frame.image.width.toDouble(),
-            frame.image.height.toDouble(),
-          ),
+        return frame(
+          index,
+          info,
+          upgrade: reading.index.pendingOriginal.contains(index)
+              ? content.blocks.single.resourcePath
+              : null,
         );
       } on Exception {
         // 单张坏图占住原来的页号，用户仍能继续滑到后面的图片。
@@ -106,7 +150,11 @@ class _PictureGalleryPages extends ListBase<ReaderImageEntry> {
     }
     return ReaderGalleryFrame(
       Center(
-        child: Icon(Icons.broken_image_outlined, color: GtColors.dark.textMuted, size: 36),
+        child: Icon(
+          Icons.broken_image_outlined,
+          color: GtColors.dark.textMuted,
+          size: 36,
+        ),
       ),
       () {},
       imageSize: Size(page.width.toDouble(), page.height.toDouble()),

@@ -109,7 +109,7 @@ class _SettingsHome extends StatelessWidget {
     final pane = context
         .dependOnInheritedWidgetOfExactType<WindowsSettingsPane>()!;
     final colors = context.gtColors;
-    final shape = _paneShape(colors);
+    final shape = _paneShape(colors.home.divider);
     final cardDecoration = BoxDecoration(
       borderRadius: shape.borderRadius,
       boxShadow: [
@@ -188,9 +188,9 @@ class _SettingsHome extends StatelessWidget {
   }
 }
 
-RoundedRectangleBorder _paneShape(GtColors colors) => RoundedRectangleBorder(
+RoundedRectangleBorder _paneShape(Color border) => RoundedRectangleBorder(
   borderRadius: BorderRadius.circular(12),
-  side: BorderSide(color: colors.borderSubtle),
+  side: BorderSide(color: border),
 );
 
 class WindowsSettingsDetail extends StatelessWidget {
@@ -217,7 +217,7 @@ class WindowsSettingsDetail extends StatelessWidget {
               size: size,
               child: Material(
                 color: colors.surface,
-                shape: _paneShape(colors),
+                shape: _paneShape(colors.borderSubtle),
                 clipBehavior: Clip.antiAlias,
                 child: MediaQuery(
                   data: MediaQuery.of(context).copyWith(size: size),

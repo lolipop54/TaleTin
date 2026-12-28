@@ -18,6 +18,7 @@ import '../../../../core/diagnostics/listening_follow_diagnostics.dart';
 import '../../../../core/diagnostics/reader_recovery_diagnostics.dart';
 import '../../../../data/services/toc_index_compute.dart';
 
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -84,6 +85,8 @@ part 'reader_spread_order.dart';
 part 'reader_image_navigation.dart';
 part 'reader_progress_navigation.dart';
 part 'reader_visual_confirmation.dart';
+part 'reader_content_updates.dart';
+part 'reader_chapter_navigation.dart';
 
 class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
     with
@@ -93,7 +96,8 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
         _ReaderScrollPosition,
         _ReaderSpeechFollow,
         _ReaderDisplayPosition,
-        _ReaderTocNavigation {
+        _ReaderTocNavigation,
+        _SessionContent {
   ReaderSessionNotifier(this.bookId);
   _SpreadOrder? _spreadOrder;
   ReaderSession get _scanSession => state.requireValue;
@@ -114,6 +118,7 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
   ({String chapterId, String? blockId, double progress, Completer<void> done})?
   _tocLanding;
   int _progressRequest = 0;
+  Completer<void>? _preparingProgress;
 
   /// 阅读显示器登记的预载取消入口；不读取原书Provider，避免释放时重新建会话。
   void Function()? cancelOriginalProgressPreparation;
@@ -149,6 +154,8 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
   /// 新的阅读动作接管导航；旧等待正常结束，但失去保存和撤图资格。
   @override
   void cancelProgressNavigation() {
+    _preparingProgress?.complete();
+    _preparingProgress = null;
     ++_progressRequest;
     ++_originalChapterRequest;
     cancelOriginalProgressPreparation?.call();
@@ -285,20 +292,28 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
         .version(bookId);
     final books = ref.watch(bookRepositoryProvider);
     final contents = ref.watch(chapterContentRepositoryProvider);
-    final book = await traceTurnStep('load book', () => books.findById(bookId));
-    if (book?.status == BookStatus.sourceChanged) {
+    final found = await traceTurnStep(
+      'load book',
+      () => books.findById(bookId),
+    );
+    if (found?.status == BookStatus.sourceChanged) {
       throw const ContentFailure(ContentErrorCode.sourceChanged, '源文件已改变');
     }
-    if (book == null || book.status != BookStatus.active) {
+    if (found == null || found.status != BookStatus.active) {
       throw const ReaderFailure('这本书已不在书架中');
     }
+    final stream = contents.session(bookId);
+    var catalog = stream?.current.value;
+    var book = catalog?.describe(found) ?? found;
     if (ref.mounted && book.format.usesOriginalWebView) {
       ref.onDispose(ref.read(publicationFontLoaderProvider).retainBook(book));
     }
-    final chapters = await traceTurnStep(
-      'load chapters',
-      () => books.chaptersOf(bookId),
-    );
+    List<Chapter> chapters =
+        catalog?.chapters ??
+        await traceTurnStep<List<Chapter>>(
+          'load chapters',
+          () => books.chaptersOf(bookId),
+        );
     if (!ref.mounted) throw const LayoutCancelled();
     if (chapters.isEmpty) {
       throw const ReaderFailure('这本书没有可阅读的正文，请重新导入');
@@ -310,6 +325,7 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
       () => ref.read(readerSettingsProvider(bookId).future),
     );
     if (!ref.mounted) throw const LayoutCancelled();
+    if (stream != null) _configureContent(stream, settings);
     _mode = book.format.supportsOriginalLayout
         ? settings.settings.layoutMode
         : ReadingLayoutMode.simplified;
@@ -326,8 +342,25 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
       'reader.restore_progress',
       () => _restoreOpeningProgress(book, chapters, start < 0 ? 0 : start),
     );
+    if (!ref.mounted) throw const LayoutCancelled();
+    catalog = stream?.current.value;
+    if (catalog != null) {
+      chapters = catalog.chapters;
+      book = catalog.describe(book);
+      final exact = chapters.indexWhere(
+        (c) => c.id == _pendingAnchor?.chapterId,
+      );
+      if (exact >= 0) chapterIndex = exact;
+    }
+    chapterIndex = _openingChapter(
+      chapterIndex,
+      stream?.selected,
+      stream?.previous,
+    );
+    _bindContent(stream);
     final opening = ref.read(annotationOpeningProvider.notifier).take(bookId);
-    if (opening != null) {
+    if (opening != null &&
+        chapters.any((c) => c.id == opening.start.chapterId)) {
       chapterIndex = chapters.indexWhere(
         (c) => c.id == opening.start.chapterId,
       );
@@ -434,6 +467,14 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
   // 新播放取当前可见位置；历史听书点只负责恢复画面和保存，暂停续播由服务负责。
   Locator? get listeningStartAnchor {
     final session = state.value;
+    final target = _titleTarget;
+    if (session != null &&
+        target != null &&
+        !session.scrolling &&
+        session.chapter.id == target.chapterId &&
+        session.layout?.pageIndexOf(target) == session.pageIndex) {
+      return target;
+    }
     if (session == null || !session.usesSimplifiedSpread) {
       return session?.currentAnchor;
     }
@@ -458,6 +499,7 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
       _beginManualReading().whenComplete(() => _manualHandoff = null);
 
   Future<void> _beginManualReading() async {
+    _titleTarget = null;
     final coordinator = ref.read(readingPositionCoordinatorProvider);
     final service = ref.read(listeningServiceProvider);
     // 定时停止已经释放保存权，但页面仍需最后一次追赶。用户主动翻页时
@@ -616,17 +658,26 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
       return PageTurnResult.interrupted;
     }
     if (target == null) {
+      if (forward && !confirmsEnd(session)) {
+        retryScan();
+        return PageTurnResult.interrupted;
+      }
       return forward ? PageTurnResult.atBookEnd : PageTurnResult.atBookStart;
     }
     final chapterId = target.layout.chapterId;
     if (chapterId == session.chapter.id) {
       state = AsyncData(
-        session.copyWith(layout: target.layout, pageIndex: target.pageIndex),
+        state.requireValue.copyWith(
+          layout: target.layout,
+          pageIndex: target.pageIndex,
+        ),
       );
       unawaited(persist());
     } else {
+      final chapter = state.requireValue.chapters.indexWhere((c) => c.id == chapterId);
+      if (chapter < 0) return PageTurnResult.interrupted;
       final moved = await _layoutChapter(
-        chapterIndex: session.chapters.indexWhere((c) => c.id == chapterId),
+        chapterIndex: chapter,
         options: _options,
         anchor: null,
         atChapterEnd: !forward,
@@ -637,128 +688,20 @@ class ReaderSessionNotifier extends AsyncNotifier<ReaderSession>
     return PageTurnResult.moved;
   }
 
-  /// 跳到指定章节（目录跳转、上一章/下一章按钮）。
   @override
-  Future<void> goToChapter(int index) async {
-    cancelProgressNavigation();
-    await beginManualReading();
-    _clearRestoredPosition();
-    final session = state.value;
-    if (session == null) return;
-    if (index < 0 || index >= session.chapters.length) return;
-    if (session.scrolling) {
-      await requestScrollChapter(index);
-      return;
-    }
-    if (index == session.chapterIndex) return;
-    // 原书模式不做简化排版：切章 + 章首落点，正文由 WebView 画
-    if (_mode.isOriginal) {
-      await jumpToOriginalChapter(index, fraction: 0);
-      return;
-    }
-    await _layoutChapter(
-      chapterIndex: index,
-      options: _options,
-      anchor: null,
-      targetFirst:
-          session.book.format == BookFormat.txt &&
-          _options?.settings.spreadEnabled == false,
-    );
-  }
-
-  /// 按章节 ID 跳转（目录里的章节带的是 ID，不是序号）
-  Future<void> goToChapterId(String chapterId) async {
-    final session = state.value;
-    if (session == null) return;
-    final index = session.chapters.indexWhere((c) => c.id == chapterId);
-    if (index < 0) return;
-    await goToChapter(index);
-  }
-
+  Future<void> goToChapter(int index) => _goToChapter(index);
+  Future<void> goToChapterId(String id) => _goToChapterId(id);
   @override
   Future<void> goToLocator(
     Locator locator, {
     bool restoringListening = false,
     bool manual = true,
-  }) async {
-    cancelProgressNavigation();
-    traceBookmark('locator-request', {
-      'target': bookmarkTraceLocator(locator),
-      'from': bookmarkTraceLocator(state.value?.currentAnchor),
-      'manual': manual,
-      'restoringListening': restoringListening,
-      'mode': _mode.name,
-    });
-    if (locator.needsRelocation) {
-      final chapters = state.value?.chapters;
-      if (chapters == null) return;
-      final resolved = await ref
-          .read(sourcePositionResolverProvider)
-          .resolve(locator, chapters);
-      if (resolved == null) throw const ReaderFailure('原文已变化，无法准确定位，记录已保留');
-      locator = resolved;
-      traceBookmark('locator-resolved', {
-        'target': bookmarkTraceLocator(locator),
-      });
-    }
-    if (manual && !restoringListening) await beginManualReading();
-    if (!restoringListening) _clearRestoredPosition();
-    final session = state.value;
-    if (session == null) return;
-    final index = session.chapters.indexWhere((c) => c.id == locator.chapterId);
-    if (index < 0) return;
-    // 通用原书入口把Locator折成章内比例；书签走goToBookmark的精确DOM落点。
-    if (session.scrolling) {
-      requestScrollPosition(locator);
-      return;
-    }
-    if (_mode.isOriginal) {
-      final fraction = await _fractionOfLocatorIn(index, locator);
-      if (fraction == null) return;
-      await jumpToOriginalChapter(
-        index,
-        fraction: session.book.format == BookFormat.pdf
-            ? (await _contentFor(session.chapters[index]))!.pdfPage!
-                  .yOf(locator)
-            : fraction,
-        exact:
-            session.book.format == BookFormat.pdf ||
-                ReaderDeliveryExperiments.contentTarget
-            ? locator
-            : null,
-      );
-      return;
-    }
-    if (index == session.chapterIndex && session.layout != null) {
-      final prepared = await session.layout!.ensureTarget(locator);
-      if (!ref.mounted ||
-          state.value?.layout?.identity != session.layout!.identity) {
-        return;
-      }
-      final page = prepared.pageIndexOf(locator);
-      if (page != null) {
-        state = AsyncData(
-          state.requireValue.copyWith(
-            layout: prepared,
-            pageIndex: page,
-            spreadTarget:
-                session.book.format.isImageArchive ||
-                    prepared.options.settings.spreadEnabled ||
-                    prepared.rightToLeft
-                ? locator
-                : null,
-          ),
-        );
-        if (manual && !restoringListening) await persist();
-        return;
-      }
-    }
-    await _layoutChapter(
-      chapterIndex: index,
-      options: _options,
-      anchor: locator,
-    );
-  }
+  }) => _goToLocator(
+    locator,
+    restoringListening: restoringListening,
+    manual: manual,
+  );
+  void _publishLocation(ReaderSession session) => state = AsyncData(session);
 }
 
 /// 阅读会话 Provider：按书隔离，退出阅读页即释放（设计文档 4.2）。

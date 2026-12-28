@@ -22,6 +22,13 @@ class TrackedListeningSource implements ListeningSource {
     }
   }
 
+  UpdatingListeningChapters? directoryOf(ListeningBook? current) {
+    final source = current is _TrackedBook ? current.book : current;
+    return source is UpdatingListeningChapters
+        ? source as UpdatingListeningChapters
+        : null;
+  }
+
   Future<void> drain(String id) async {
     while (_pending[id]?.isNotEmpty == true) {
       await Future.wait(_pending[id]!.toList());
@@ -33,18 +40,22 @@ class TrackedListeningSource implements ListeningSource {
     while (_pending.isNotEmpty) {
       await Future.wait(_pending.values.expand((tasks) => tasks).toList());
     }
-    for (final book in _books.toList()) { await book.close(); }
+    for (final book in _books.toList()) {
+      await book.close();
+    }
   }
 
   @override
-  Future<ListeningBook> open(String bookId, int contentVersion) => read(
-    bookId,
-    () async {
-      final book = _TrackedBook(this, bookId, await delegate.open(bookId, contentVersion));
-      _books.add(book);
-      return book;
-    },
-  );
+  Future<ListeningBook> open(String bookId, int contentVersion) =>
+      read(bookId, () async {
+        final book = _TrackedBook(
+          this,
+          bookId,
+          await delegate.open(bookId, contentVersion),
+        );
+        _books.add(book);
+        return book;
+      });
 }
 
 class _TrackedBook implements ListeningBook {

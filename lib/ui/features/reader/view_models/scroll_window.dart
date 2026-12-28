@@ -80,7 +80,7 @@ class ScrollWindow extends ChangeNotifier {
   ScrollWindow({
     required this.bookId,
     required this.version,
-    required this.chapters,
+    required this._chapters,
     required this.load,
     required this.onPosition,
     this.loadSections,
@@ -93,7 +93,38 @@ class ScrollWindow extends ChangeNotifier {
   });
   final String bookId;
   final int version;
-  final List<Chapter> chapters;
+  List<Chapter> _chapters;
+  List<Chapter> get chapters => _chapters;
+  bool _changingContent = false;
+
+  /// 只刷新字数时保留滚动手感。尾章变长、拆章或新增后续章节时，旧尾页的
+  /// 留白和分段也可能改变。保留旧画面，等 open 按可见段落准备好再一次替换。
+  bool updateChapters(List<Chapter> next) {
+    final old = chapters;
+    if (identical(old, next)) return false;
+    _chapters = next;
+    bool changed(int index) =>
+        index >= next.length ||
+        index >= old.length ||
+        old[index].id != next[index].id ||
+        !old[index].estimatedLength &&
+            old[index].textLength != next[index].textLength ||
+        index == old.length - 1 && old.length != next.length;
+    _recent.removeWhere((key, _) => changed(key.$1));
+    _sectionSources.removeWhere((index, _) => changed(index));
+    _sections.removeWhere((key, _) => changed(key.$1));
+    if (!_opening &&
+        entries.isNotEmpty &&
+        !entries.any((entry) => changed(entry.index)) &&
+        !(busy && changed(entries.last.index + 1))) {
+      return false;
+    }
+    _changingContent = true;
+    _request++;
+    _pageToken.cancel();
+    return true;
+  }
+
   final Future<ChapterContent> Function(Chapter) load;
   final Future<ChapterSections?> Function(Chapter)? loadSections;
   final PreparePublicationFonts? prepareFonts;
@@ -125,7 +156,8 @@ class ScrollWindow extends ChangeNotifier {
     final visibleKeys = {for (final entry in next) entry.key};
     for (final entry in entries) {
       // 两章共用现有块测量缓存的段数和字数预算；超长章离屏后正常释放。
-      if (!entry.layout.isComplete ||
+      if (_changingContent ||
+          !entry.layout.isComplete ||
           visibleKeys.contains(entry.key) ||
           entry.layout.content.displaySourceJson == null ||
           entry.layout.cells.length > _measurements.capacity ~/ 2 ||
@@ -139,6 +171,7 @@ class ScrollWindow extends ChangeNotifier {
     }
     _recent.removeWhere((key, _) => visibleKeys.contains(key));
     entries = next;
+    _changingContent = false;
     final offsets = <double>[0];
     final indices = Map<ScrollCell, int>.identity();
     // 换章时一次遍历同时生成高度和位置索引，避免为每一段再从窗口开头找所属章节。
@@ -162,7 +195,8 @@ class ScrollWindow extends ChangeNotifier {
   final _sections = <(int, int), Future<_ScrollSection>>{};
   bool get reachesBookEnd =>
       entries.isNotEmpty && entries.last.atEnd(chapters.length);
-  bool get isReady => options != null && !_opening && !isLanding;
+  bool get isReady =>
+      options != null && !_changingContent && !_opening && !isLanding;
   bool get isLanding => _placement != _ScrollPlacement.idle;
 
   /// 增删章节只校正坐标，和重新打开或跳转到另一个位置分开处理。
@@ -239,7 +273,8 @@ class ScrollWindow extends ChangeNotifier {
     int request, {
     bool extend = false,
   }) async {
-    if (options?.layoutSignature == value.layoutSignature) {
+    if (!_changingContent &&
+        options?.layoutSignature == value.layoutSignature) {
       final held = entries.where((entry) => entry.key == key).firstOrNull;
       if (held != null && held.layout.isComplete) return held;
       final recent = _recent[key];
@@ -256,6 +291,9 @@ class ScrollWindow extends ChangeNotifier {
     final loaded = source == null
         ? null
         : await _section(index, section, source);
+    if (_disposed || request != _request) {
+      throw const ScrollPreparationCancelled();
+    }
     final partCount = loaded?.count ?? 1;
     final content =
         loaded?.contentOf(part) ??
@@ -263,6 +301,9 @@ class ScrollWindow extends ChangeNotifier {
           'simplified.scroll.load',
           () => load(chapters[index]),
         );
+    if (_disposed || request != _request) {
+      throw const ScrollPreparationCancelled();
+    }
     final chapterStart = section == 0 && part == 0;
     final chapterEnd =
         section + 1 == (source?.count ?? 1) && part + 1 == partCount;
@@ -394,7 +435,8 @@ class ScrollWindow extends ChangeNotifier {
       if (_disposed || request != _request) return;
       final key = (index, section, part);
       final held =
-          options?.layoutSignature == value.layoutSignature &&
+          !_changingContent &&
+              options?.layoutSignature == value.layoutSignature &&
               (entries.isEmpty || entries.last.layout.isComplete)
           ? entries.where((e) => e.key == key).firstOrNull
           : null;
@@ -590,7 +632,7 @@ class ScrollWindow extends ChangeNotifier {
   }
 
   void report() {
-    if (_opening || isLanding) return;
+    if (_changingContent || _opening || isLanding) return;
     final current = visible();
     if (current == null || current.entry.layout.cells.isEmpty) return;
     final layout = current.entry.layout;
@@ -618,7 +660,7 @@ class ScrollWindow extends ChangeNotifier {
   _ScrollKey? _failedLookAhead;
 
   Future<void> maintain() async {
-    if (busy || isLanding || options == null) return;
+    if (_changingContent || busy || isLanding || options == null) return;
     final current = visible();
     if (current == null) return;
     final key = current.entry.key;

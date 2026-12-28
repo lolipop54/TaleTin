@@ -11,9 +11,12 @@ int _bookTotalChars(ReaderSession session) {
 }
 
 /// 内容偏移 → 页序：用章内百分比换算，够准且与排版无关
-int _pageForChapterOffset(ChapterLayout layout, int offset) {
-  if (layout.totalLength <= 0 || layout.pageCount == 0) return 0;
-  final fraction = (offset / layout.totalLength).clamp(0.0, 1.0);
+int _pageForChapterOffset(ChapterLayout layout, Chapter chapter, int offset) {
+  final length = chapter.estimatedLength
+      ? chapter.textLength
+      : layout.totalLength;
+  if (length <= 0 || layout.pageCount == 0) return 0;
+  final fraction = (offset / length).clamp(0.0, 1.0);
   final index = (fraction * layout.pageCount).floor();
   return index.clamp(0, layout.pageCount - 1);
 }
@@ -29,16 +32,52 @@ extension _ReaderProgressNavigation on ReaderSessionNotifier {
     final request = _progressRequest;
     await traceReaderWork('reader.progress.stop_automatic', beginManualReading);
     if (!_sessionRef.mounted || request != _progressRequest) return;
+    // 进度分母尚为估计值时，只等到目标章节可用。用户继续翻页会撤回这次跳转。
+    final input = _sessionRef
+        .read(chapterContentRepositoryProvider)
+        .session(bookId);
+    if (input != null && !input.current.complete) {
+      final stop = _preparingProgress = Completer<void>();
+      try {
+        while (input.current.phase == ContentPhase.preparing) {
+          final snapshot = input.current;
+          final catalog = snapshot.value!;
+          final available = catalog.chapters
+              .take(snapshot.stableCount)
+              .fold<int>(0, (sum, c) => sum + c.textLength);
+          if (fraction <= 0 || available >= fraction * catalog.textLength) {
+            break;
+          }
+          await input.advance(snapshot.revision, cancelled: stop.future);
+          if (!_sessionRef.mounted || request != _progressRequest) return;
+        }
+        if (input.current.error case final error?) throw error;
+      } finally {
+        if (identical(_preparingProgress, stop)) _preparingProgress = null;
+      }
+    }
     _clearRestoredPosition();
     final session = _progressSession;
     if (session == null || session.chapters.isEmpty) return;
     if (session.book.format.isImageArchive) {
-      final location = session.pictures!.locate(
+      final pictures = session.pictures!;
+      ({int page, double? y, ImageSide? side}) locate() => pictures.locate(
         fraction,
         scrolling: session.scrolling,
         spread: session.usesSimplifiedSpread,
       );
+      var location = locate();
       final page = location.page;
+      if (pictures.options.split != PictureSplit.off &&
+          !session.usesSimplifiedSpread &&
+          pictures.index.pendingOriginal.contains(page)) {
+        // 同一原图的前、后半页共用一个页号；等到真实宽高再确定左右侧和图内位置。
+        await _sessionRef
+            .read(chapterContentRepositoryProvider)
+            .chapterForDisplay(bookId, session.chapters[page]);
+        if (!_sessionRef.mounted || request != _progressRequest) return;
+        location = locate();
+      }
       final point = Locator(
         bookId: bookId,
         contentVersion: session.book.contentVersion,
@@ -204,7 +243,11 @@ extension _ReaderProgressNavigation on ReaderSessionNotifier {
             session.layout != null &&
             !session.layout!.readsBySection) {
           // 章内按同口径换算到页
-          final page = _pageForChapterOffset(session.layout!, within);
+          final page = _pageForChapterOffset(
+            session.layout!,
+            session.chapters[i],
+            within,
+          );
           _publishScan(session.copyWith(pageIndex: page));
           return;
         }

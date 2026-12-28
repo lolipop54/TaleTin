@@ -663,6 +663,7 @@ class ChapterPaginator {
         current,
         baseline: 0,
         intervening: intervening,
+        viewportExtent: pageHeight,
       );
     }
     final custom = gapBefore;

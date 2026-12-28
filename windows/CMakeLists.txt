@@ -56,6 +56,17 @@ add_subdirectory("runner")
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
+
+# The plugin and the runner's WinRT headers still use <experimental/coroutine>.
+# Restrict this compatibility setting to these two targets on MSVC 2026.
+if(MSVC_VERSION GREATER_EQUAL 1950)
+  foreach(GT_TARGET IN ITEMS flutter_inappwebview_windows_plugin ${BINARY_NAME})
+    if(TARGET ${GT_TARGET})
+      target_compile_definitions(${GT_TARGET} PRIVATE
+        _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+    endif()
+  endforeach()
+endif()
 include(cmake/webview_shutdown.cmake)
 
 
@@ -72,6 +83,15 @@ endif()
 
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
+
+# Flutter encodes --dart-define values in generated_config.cmake.
+file(READ "${FLUTTER_MANAGED_DIR}/ephemeral/generated_config.cmake" GT_CONFIG)
+if(NOT GT_CONFIG MATCHES "R1RfSU5DTFVERV9PUEVOTElTVD1mYWxzZQ==")
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/openlist/dist/taletin_openlist.dll"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/openlist/LICENSE.OpenList.txt"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+endif()
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)

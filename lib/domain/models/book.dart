@@ -90,6 +90,12 @@ class Book {
   /// 来源唯一标识：新本地书籍存完整file URI；旧书保留原SHA-256。
   /// 保留历史字段名，避免迁移时改写旧书的身份与阅读记录。
   final String sourceHash;
+
+  /// 在线书只记录不包含账号、密码或下载地址的来源标识。
+  bool get isOnline => isOnlineSource(sourceHash);
+  static const onlineSourcePrefix = 'cloud:';
+  static bool isOnlineSource(String sourceHash) =>
+      sourceHash.startsWith(onlineSourcePrefix);
   String? get localSourcePath => sourceHash.startsWith('file:')
       ? Uri.parse(sourceHash).toFilePath()
       : null;

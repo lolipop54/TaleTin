@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../domain/models/reading_settings.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_button.dart';
+import '../../../core/widgets/gt_press_surface.dart';
 import '../../settings/widgets/font_choices.dart';
 import 'reader_sheet.dart';
 
@@ -55,25 +56,28 @@ class ReaderFontControls extends StatelessWidget {
           alignment: Alignment.center,
           constraints: const BoxConstraints(minHeight: 48),
           padding: EdgeInsets.symmetric(horizontal: font ? 12 : 4),
-          child: Container(
-            width: double.infinity,
-            alignment: Alignment.center,
-            padding: EdgeInsets.symmetric(
-              horizontal: font ? 8 : 2,
-              vertical: 6,
-            ),
+          child: GtPressSurface(
+            enabled: action != null,
             decoration: BoxDecoration(
               color: fill,
               borderRadius: BorderRadius.circular(24),
             ),
-            child: Text(
-              text,
-              semanticsLabel: font ? null : description,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                color: action == null ? colors.textMuted : colors.textPrimary,
+            child: Container(
+              width: double.infinity,
+              alignment: Alignment.center,
+              padding: EdgeInsets.symmetric(
+                horizontal: font ? 8 : 2,
+                vertical: 6,
+              ),
+              child: Text(
+                text,
+                semanticsLabel: font ? null : description,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: action == null ? colors.textMuted : colors.textPrimary,
+                ),
               ),
             ),
           ),

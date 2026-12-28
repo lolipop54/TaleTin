@@ -44,7 +44,8 @@ class BookSearchSource {
     if (book == null || book.status != BookStatus.active) {
       throw StateError('原书不可用，请重新导入原文件');
     }
-    final chapters = await books.chaptersOf(bookId);
+    final content = contents.session(bookId)?.current;
+    final chapters = content?.value?.chapters ?? await books.chaptersOf(bookId);
     // 数据库读取也会让出执行权；交接可能已完成，不能拿旧快照重开文件。
     if (epoch != generation(bookId) || _suspended.contains(bookId)) {
       throw StateError('正文已经变化，请重新搜索');
@@ -54,8 +55,12 @@ class BookSearchSource {
         jsonEncode([
           book.sourceHash,
           book.contentVersion,
-          for (final c in chapters)
-            [c.id, c.title, c.contentPath, c.textLength],
+          // 增量目录增长不改变文件身份，沿用前面已完成章节的搜索命中。
+          if (content != null)
+            content.version.toString()
+          else
+            for (final c in chapters)
+              [c.id, c.title, c.contentPath, c.textLength],
         ]),
       ),
     );

@@ -61,10 +61,12 @@ class PublicationCache {
   // content68：重新取得原书超链接的颜色规则，区分它与正文的继承色。
   // content69：恢复 EPUB 图片占位，重新生成缺少外链图片的章节。
   // content70：重新解析被 XHTML 自闭合脚本、样式或标题截断的章节。
-  static const _contentRevision = 'content70';
+  // content71：重新读取旧章中的脚注错链和占位回链，不改变原文坐标。
+  static const _contentRevision = 'content71';
   static String get contentRevision => _contentRevision;
   static final processEpoch = DateTime.now().microsecondsSinceEpoch.toString();
   static const budget = 64 * 1024 * 1024;
+  static const checkInterval = 8 * 1024 * 1024;
   final String root, directory, epoch;
   final bool epubStyleTree;
   // 图片与旧版共用。章节读取、写入和正在阅读的文件保护都使用同一子目录。
@@ -226,6 +228,10 @@ class PublicationCache {
     }
   }
 
+  /// 在线分块和长章分节由各自的写入器发布，也要计入同一目录的容量。
+  /// 覆盖旧文件时允许暂时多算，真正淘汰前会核实实际大小。
+  void recordWrite(int bytes) => _added += bytes;
+
   /// 缩略图写入期间由整书任务保护，写好即可参与回收。正文资源通常需保留到章节登记。
   /// 使用独立临时文件，多个后台任务可以同时生成同一份不可变资源。
   void write(File target, List<int> bytes, {bool retainUntilPinned = true}) {
@@ -237,11 +243,11 @@ class PublicationCache {
       next.writeAsBytesSync(bytes, flush: false);
       try {
         next.renameSync(target.path);
+        recordWrite(bytes.length);
       } on FileSystemException {
         if (!target.existsSync()) rethrow;
         next.deleteSync();
       }
-      _added += bytes.length;
     } finally {
       if (next.existsSync()) next.deleteSync();
     }
@@ -274,92 +280,140 @@ class PublicationCache {
     }
   }
 
+  /// 普通检查合并新增字节。force 用于明确要求跳过统计值、按实际文件复核。
   void trim({bool force = false}) {
     if (_preparationDepth > 0 || !_leaseAvailable) return;
-    if (!force && _checked && _added < 8 * 1024 * 1024) return;
+    if (!force && !_closed && _checked && _added < checkInterval) return;
     final directory = Directory(root);
     if (!directory.existsSync()) return;
     final guard = _trimGuard;
+    final pins = guard.parent;
+    final usage = File(p.join(pins.path, '$epoch-bytes'));
+    final recount = File(p.join(pins.path, '$epoch-recount'));
     var locked = false;
     try {
-      guard.parent.createSync(recursive: true);
+      pins.createSync(recursive: true);
       // 清理不排队；只在能立即取得发布保护记录的互斥文件时执行。
       // 文件名含进程epoch，进程异常退出也不会阻塞下一次启动。
       guard.createSync(exclusive: true);
       locked = true;
-      final protected = <String>{};
-      final pins = Directory(p.join(root, '.pins'));
-      if (pins.existsSync()) {
-        for (final file
-            in pins.listSync(followLinks: false).whereType<File>()) {
-          if (!p.basename(file.path).startsWith('$epoch-')) {
-            // All writable workers receive the main process epoch. Read-only
-            // listening workers never create leases. Prior-process leases can
-            // therefore be reclaimed without expiring an active reader.
-            try {
-              file.deleteSync();
-            } on FileSystemException {
-              /* Closing. */
-            }
-            continue;
-          }
-          if (!file.path.endsWith('.json')) {
-            continue;
-          }
-          try {
-            for (final path in jsonDecode(file.readAsStringSync()) as List) {
-              if (path is String && p.isWithin(root, path)) protected.add(path);
-            }
-          } on FileSystemException {
-            // Another worker has closed; its lease no longer protects a file.
-          } on FormatException {
-            // Failed atomic lease read: leave cache intact for this round.
+      // 静态变量无法跨 isolate 共用。沿用保护记录的互斥文件，每个缓存根和
+      // 进程只做一次初始盘点。换书、关书和网盘落盘通常只需合并新增字节。
+      if (recount.existsSync()) {
+        recount.deleteSync();
+        force = true;
+      }
+      if (usage.existsSync()) {
+        if (!force) {
+          final previous = int.tryParse(usage.readAsStringSync());
+          if (previous != null &&
+              previous >= 0 &&
+              previous + _added <= budget) {
+            if (_added > 0) usage.writeAsStringSync('${previous + _added}');
+            _checked = true;
+            _added = 0;
             return;
           }
         }
+        // 盘点中断时，下一次不能沿用旧的统计值。
+        usage.deleteSync();
       }
-      final files = <(File, int, DateTime)>[];
-      var total = 0;
-      for (final file
-          in directory
-              .listSync(recursive: true, followLinks: false)
-              .whereType<File>()) {
-        if (p.isWithin(p.join(root, '.pins'), file.path) ||
-            p.basename(file.path) == '.trim-lock' ||
-            file.path.endsWith('.pending')) {
-          continue;
-        }
-        try {
-          final stat = file.statSync();
-          if (stat.type != FileSystemEntityType.file) continue;
-          total += stat.size;
-          files.add((file, stat.size, stat.modified));
-        } on FileSystemException {
-          /* A parallel trim already removed it. */
-        }
-      }
-      files.sort((a, b) => a.$3.compareTo(b.$3));
-      for (final entry in files) {
-        if (total <= budget) break;
-        if (protected.any(
-          (path) => path == entry.$1.path || p.isWithin(path, entry.$1.path),
-        )) {
-          continue;
-        }
-        try {
-          entry.$1.deleteSync();
-          total -= entry.$2;
-        } on FileSystemException {
-          /* In use or already reclaimed. */
-        }
-      }
+      final total = _measureAndTrim(directory, pins);
+      if (total == null) return;
+      // 仍在显示的资源可能暂时超限。保留真实大小，关闭释放保护后重试。
+      usage.writeAsStringSync('$total');
       _checked = true;
       _added = 0;
     } on FileSystemException {
-      // Cleanup cannot turn a prepared chapter into a reading failure.
+      // 另一后台任务正在持锁时不阻塞正文。当前写入者可能马上关闭，
+      // 留下标记让下一位接手的任务重新核实，不能直接丢弃这批增量。
+      if (_added > 0) {
+        try {
+          recount.createSync();
+        } on FileSystemException {
+          // 磁盘故障不影响已准备好的正文。
+        }
+      }
     } finally {
       if (locked) guard.deleteSync();
     }
+  }
+
+  /// 首次盘点或估算超限后才进入这里。按真实大小决定是否淘汰，
+  /// 避免覆盖、用户手动清理等造成的高估提前删除可复用文件。
+  int? _measureAndTrim(Directory directory, Directory pins) {
+    final protected = <String>{};
+    if (pins.existsSync()) {
+      for (final file in pins.listSync(followLinks: false).whereType<File>()) {
+        if (!p.basename(file.path).startsWith('$epoch-')) {
+          // All writable workers receive the main process epoch. Read-only
+          // listening workers never create leases. Prior-process leases can
+          // therefore be reclaimed without expiring an active reader.
+          try {
+            file.deleteSync();
+          } on FileSystemException {
+            /* Closing. */
+          }
+          continue;
+        }
+        if (!file.path.endsWith('.json')) {
+          continue;
+        }
+        try {
+          for (final path in jsonDecode(file.readAsStringSync()) as List) {
+            if (path is String && p.isWithin(root, path)) protected.add(path);
+          }
+        } on FileSystemException {
+          // Another worker has closed; its lease no longer protects a file.
+        } on FormatException {
+          // Failed atomic lease read: leave cache intact for this round.
+          return null;
+        }
+      }
+    }
+    final files = <(File, int, DateTime)>[];
+    var total = 0;
+    for (final file
+        in directory
+            .listSync(recursive: true, followLinks: false)
+            .whereType<File>()) {
+      if (p.isWithin(pins.path, file.path) ||
+          p.basename(file.path) == '.trim-lock' ||
+          file.path.endsWith('.pending')) {
+        continue;
+      }
+      try {
+        final stat = file.statSync();
+        if (stat.type != FileSystemEntityType.file) continue;
+        total += stat.size;
+        files.add((file, stat.size, stat.modified));
+      } on FileSystemException {
+        /* A parallel trim already removed it. */
+      }
+    }
+    if (total <= budget) {
+      return total;
+    }
+    files.sort((a, b) => a.$3.compareTo(b.$3));
+    // 小文件占满预算时，若只腾出本次写入量，每换一本书又要遍历所有文件。
+    // 真正超限后最多多腾出一个检查周期。不能为留空而删掉一整张大图。
+    const target = budget - checkInterval;
+    for (final entry in files) {
+      if (total <= target) break;
+      if (protected.any(
+        (path) => path == entry.$1.path || p.isWithin(path, entry.$1.path),
+      )) {
+        continue;
+      }
+      if (total <= budget && total - entry.$2 < target) break;
+      try {
+        entry.$1.deleteSync();
+        total -= entry.$2;
+      } on FileSystemException {
+        /* In use or already reclaimed. */
+      }
+    }
+    return total;
   }
 
   void close() {
@@ -371,6 +425,6 @@ class PublicationCache {
     } on FileSystemException {
       // 缓存关闭不影响源书交接；下次进程启动会回收旧保护记录。
     }
-    if (_checked || _added > 0 || _chapters.isNotEmpty) trim(force: true);
+    if (_checked || _added > 0 || _chapters.isNotEmpty) trim();
   }
 }

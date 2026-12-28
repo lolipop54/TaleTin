@@ -1,16 +1,18 @@
-import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../app/di/app_providers.dart';
+import '../../../../core/diagnostics/app_errors.dart';
 import '../../../../core/diagnostics/reader_work_trace.dart';
-
 import '../../../../domain/models/annotation.dart';
-import '../../../../domain/models/book.dart';
 import '../../../../domain/models/locator.dart';
+import '../../../../domain/repositories/chapter_content_repository.dart';
 import 'automatic_reading.dart';
 import 'book_search_navigation.dart';
 import 'original_layout_controller.dart';
 import 'reader_session_view_model.dart';
 import 'reader_view_model.dart';
+
+typedef ReaderReturnPoint = ({Locator anchor, Object source, Object? version});
 
 class ReaderProgressReturnState {
   const ReaderProgressReturnState({
@@ -18,7 +20,7 @@ class ReaderProgressReturnState {
     this.busy = false,
     this.fromSlider = false,
   });
-  final ({Book book, Locator anchor})? saved;
+  final ReaderReturnPoint? saved;
   Locator? get origin => saved?.anchor;
   final bool busy, fromSlider;
 }
@@ -39,10 +41,18 @@ class ReaderProgressReturn extends Notifier<ReaderProgressReturnState> {
   Future<void> Function()? finishJumpCover;
   Future<void> Function()? finishImmediateJumpCover;
 
-  ({Book book, Locator anchor})? _captureOrigin() {
+  ReaderReturnPoint? _captureOrigin() {
     final session = ref.read(readerSessionProvider(bookId)).value;
     final anchor = session?.currentAnchor;
-    return anchor == null ? null : (book: session!.book, anchor: anchor);
+    if (session == null || anchor == null) return null;
+    // 补齐目录会替换 Book，但不会更换正文会话和文件版本。没有增量会话时，
+    // 继续用本次打开的 Book 区分刷新前后的正文，同一路径也可能已换书。
+    final input = ref.read(chapterContentRepositoryProvider).session(bookId);
+    return (
+      anchor: anchor,
+      source: input ?? session.book,
+      version: input?.current.version,
+    );
   }
 
   /// 上下章只改变位置，不创建“返回原进度”，但仍等待完整交接。
@@ -153,8 +163,8 @@ class ReaderProgressReturn extends Notifier<ReaderProgressReturnState> {
 
   Future<void> returnToOrigin() async {
     final previous = state;
-    final origin = previous.origin;
-    if (origin == null || previous.busy) return;
+    final saved = previous.saved;
+    if (saved == null || previous.busy) return;
     final trace = ReaderWorkTrace.start('reader.progress.return');
     var status = 'incomplete';
     state = ReaderProgressReturnState(
@@ -168,44 +178,10 @@ class ReaderProgressReturn extends Notifier<ReaderProgressReturnState> {
       await prepareJumpCover?.call();
       trace?.mark('old_page_cover');
       final session = ref.read(readerSessionProvider(bookId).notifier);
-      final current = ref.read(readerSessionProvider(bookId)).value;
-      // 这个位置来自本次阅读，正文刷新会替换 Book 对象。仍在原正文的 TXT
-      // 可以使用现成锚点；跨章读取仍由正文仓库核验源文件。
-      final direct =
-          current != null &&
-          current.book.format == BookFormat.txt &&
-          (current.scrolling || current.layout != null) &&
-          !origin.needsRelocation &&
-          identical(current.book, previous.saved?.book);
-      Future<void> jump() => session.goToAnnotation(
-        Annotation(
-          id: '__progress_return__',
-          bookId: bookId,
-          kind: AnnotationKind.highlight,
-          start: origin,
-          end: origin,
-          quote: '',
-          createdAt: DateTime.utc(1970),
-        ),
-        persistRelocation: false,
-      );
-      // 复用精确落点流程，原书保留旧画面直到目标就绪；临时范围不保存为笔记。
-      final hold = session.usesOriginalWebView
-          ? ref.read(originalLayoutProvider(bookId)).value?.holdPageDuringJump
-          : null;
-      if (direct) {
-        final reader = ref.read(readerProvider.notifier);
-        reader.clearSelection();
-        await session.goToLocator(origin);
-        if (current.scrolling && ref.mounted) {
-          await session.waitForScrollPosition();
-          if (ref.mounted) await session.persist();
-        }
-        if (ref.mounted) reader.closePanel();
-      } else if (hold == null) {
-        await jump();
+      if (session.layoutMode.isOriginal) {
+        await _returnOriginal(session, saved.anchor);
       } else {
-        await hold(jump);
+        await _returnSimplified(session, saved);
       }
       trace?.mark('restore_position');
       if (ref.mounted) {
@@ -222,6 +198,58 @@ class ReaderProgressReturn extends Notifier<ReaderProgressReturnState> {
     } finally {
       trace?.finish(status: status);
     }
+  }
+
+  Future<void> _returnSimplified(
+    ReaderSessionNotifier session,
+    ReaderReturnPoint saved,
+  ) async {
+    final current = ref.read(readerSessionProvider(bookId)).requireValue;
+    final input = ref.read(chapterContentRepositoryProvider).session(bookId);
+    final snapshot = input?.current;
+    if (snapshot?.phase == ContentPhase.invalidated) {
+      throw const ReaderFailure('源文件已改变');
+    }
+    final origin = saved.anchor;
+    final sameContent =
+        identical(saved.source, input ?? current.book) &&
+        saved.version == snapshot?.version &&
+        origin.contentVersion == current.book.contentVersion;
+    // 纯背景页有章首位置，却没有可供笔记匹配的段落。按阅读位置返回，
+    // 章节重新分段由 goToLocator 换算，正文更换后只接受唯一的原文匹配。
+    final reader = ref.read(readerProvider.notifier);
+    reader.clearSelection();
+    await session.goToLocator(
+      sameContent ? origin : origin.copyWith(needsRelocation: true),
+    );
+    if (!ref.mounted) return;
+    // 跨章加载失败会记在阅读会话里，不能当成返回成功清掉原位置。
+    final landed = ref.read(readerSessionProvider(bookId)).requireValue;
+    if (landed.scrolling) {
+      await session.waitForScrollPosition();
+      if (ref.mounted) await session.persist();
+    }
+    if (ref.mounted) reader.closePanel();
+  }
+
+  // 原书仍通过临时选区确认精确落点，保留旧画面直到目标就绪。
+  Future<void> _returnOriginal(ReaderSessionNotifier session, Locator origin) {
+    Future<void> jump() => session.goToAnnotation(
+      Annotation(
+        id: '__progress_return__',
+        bookId: bookId,
+        kind: AnnotationKind.highlight,
+        start: origin,
+        end: origin,
+        quote: '',
+        createdAt: DateTime.utc(1970),
+      ),
+      persistRelocation: false,
+    );
+    final hold = session.usesOriginalWebView
+        ? ref.read(originalLayoutProvider(bookId)).value?.holdPageDuringJump
+        : null;
+    return hold == null ? jump() : hold(jump);
   }
 
   void dismiss() {

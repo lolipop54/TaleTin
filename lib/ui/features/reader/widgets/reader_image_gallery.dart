@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:ui' as ui show Image;
 
 import 'package:taletin/core/diagnostics/app_errors.dart';
 import 'package:flutter/material.dart';
@@ -61,6 +62,7 @@ Future<bool> tryReaderImageGallery(
   String? chapterId,
   String? blockId,
   PictureReading? pictures,
+  ShownPhoto? shown,
   bool Function(Locator)? isImageVisible,
   Future<ReaderGalleryFrame> Function(String, BuildContext) loadFrame =
       ReaderGalleryFrame.load,
@@ -72,6 +74,21 @@ Future<bool> tryReaderImageGallery(
       ? null
       : _PictureGalleryPages(session, pictures, contents);
   final imageChapters = <String, Chapter>{};
+  final chapterById = {for (final c in session.chapters) c.id: c};
+  ReaderImageSequence remember(ReaderImageSequence value) {
+    for (final image in value.images) {
+      imageChapters[image.path] = chapterById[image.locator.chapterId]!;
+    }
+    final extend = value.extend;
+    return extend == null
+        ? value
+        : ReaderImageSequence(
+            value.images,
+            value.initialIndex,
+            extend: (i) async => remember(await extend(i)),
+          );
+  }
+
   Future<ReaderImageSequence?> sequence({
     bool currentOnly = false,
     bool Function()? isActive,
@@ -84,16 +101,10 @@ Future<bool> tryReaderImageGallery(
       resourcePath: resourcePath,
       blockId: blockId,
       currentOnly: currentOnly,
+      available: contents.session(bookId)?.available,
       isActive: isActive,
     );
-    if (result != null) {
-      for (final image in result.images) {
-        imageChapters[image.path] = session.chapters.firstWhere(
-          (chapter) => chapter.id == image.locator.chapterId,
-        );
-      }
-    }
-    return result;
+    return result == null ? null : remember(result);
   }
 
   Future<ReaderGalleryFrame> preparedFrame(
@@ -116,10 +127,17 @@ Future<bool> tryReaderImageGallery(
   if (!context.mounted) return true;
   ReaderGalleryFrame first;
   try {
-    first = await preparedFrame(
-      initial.images[initial.initialIndex].path,
-      context,
-    );
+    // 图片已解码时立即复用像素，原图就绪后在弹窗内补清晰度。
+    first = archive != null && shown != null
+        ? archive.frame(
+            initial.initialIndex,
+            ImageInfo(image: shown.image.clone()),
+            upgrade: shown.resource,
+          )
+        : await preparedFrame(
+            initial.images[initial.initialIndex].path,
+            context,
+          );
   } catch (appError, appStack) {
     AppErrors.report(appError, appStack, operation: '打开图片失败', notify: false);
     if (context.mounted) {
@@ -141,6 +159,7 @@ Future<bool> tryReaderImageGallery(
       // 漫画的翻页方向按书设置，文字书继续跟随当前排版。
       reverseReading: pictures?.rtl ?? session.layout?.rightToLeft ?? false,
       first: first,
+      pending: archive?.reading.index.pendingOriginal.contains,
       loadSequence: archive == null
           ? (isActive) => sequence(isActive: isActive)
           : null,
@@ -234,10 +253,12 @@ class ReaderImageGallery extends StatefulWidget {
     required this.first,
     required this.onClose,
     this.loadSequence,
+    this.pending,
     this.loadFrame = ReaderGalleryFrame.load,
   });
   final bool reverseReading;
   final ReaderImageSequence sequence;
+  final bool Function(int)? pending;
   final ReaderGalleryFrame first;
   final Future<void> Function(Locator locator) onClose;
   final Future<ReaderImageSequence?> Function(bool Function() isActive)?
@@ -251,7 +272,7 @@ class _ReaderImageGalleryState extends State<ReaderImageGallery> {
   late ReaderImageSequence _sequence = widget.sequence;
   late int _index = widget.sequence.initialIndex;
   late bool _discovering = widget.loadSequence != null;
-  bool _loading = false, _closing = false;
+  bool _closing = false;
   String? _error;
 
   @override
@@ -265,7 +286,7 @@ class _ReaderImageGalleryState extends State<ReaderImageGallery> {
     final load = widget.loadSequence;
     if (load == null || !mounted) return;
     try {
-      final complete = await load(() => mounted);
+      final complete = await load(() => mounted && !_closing);
       if (!mounted) return;
       if (complete == null) throw StateError('图片顺序无法读取');
       setState(() {
@@ -284,16 +305,45 @@ class _ReaderImageGalleryState extends State<ReaderImageGallery> {
     }
   }
 
+  bool _expanding = false;
+  Future<void> _more() async {
+    if (_expanding || _closing || _sequence.extend == null) return;
+    _expanding = true;
+    final at = _index;
+    final origin = _sequence.initialIndex;
+    try {
+      final snapshot = await _sequence.extend!(at);
+      if (!mounted || _closing) return;
+      setState(() {
+        _index += snapshot.initialIndex - _sequence.initialIndex;
+        _sequence = snapshot;
+      });
+      if (_index - snapshot.initialIndex != at - origin) {
+        scheduleMicrotask(_more);
+      }
+    } catch (e, s) {
+      if (mounted && !_closing) {
+        AppErrors.report(e, s, operation: '读取相邻图片失败', notify: false);
+      }
+    } finally {
+      _expanding = false;
+    }
+  }
+
   Future<void> _close() async {
-    if (_closing || _loading) return;
+    // 关闭只按已显示的图定位，不能让邻图下载或横滑收尾锁住返回键。
+    if (_closing) return;
     setState(() => _closing = true);
     try {
       await widget.onClose(_sequence.images[_index].locator);
       if (mounted) Navigator.of(context).pop();
     } catch (_) {
-      if (mounted) setState(() => _error = '正文定位失败，请重试关闭图片');
-    } finally {
-      if (mounted) setState(() => _closing = false);
+      if (mounted) {
+        setState(() {
+          _error = '正文定位失败，请重试关闭图片';
+          _closing = false;
+        });
+      }
     }
   }
 
@@ -318,17 +368,21 @@ class _ReaderImageGalleryState extends State<ReaderImageGallery> {
                 AbsorbPointer(
                   absorbing: _closing,
                   child: ReaderGalleryPager(
+                    pending: widget.pending,
                     reverseReading: widget.reverseReading,
                     first: widget.first,
                     initialIndex: _sequence.initialIndex,
                     count: _sequence.images.length,
                     load: (index, context) =>
                         widget.loadFrame(_sequence.images[index].path, context),
-                    onChanged: (index) => setState(() {
-                      _index = index;
-                      _error = null;
-                    }),
-                    onBusy: (busy) => _loading = busy,
+                    closing: _closing,
+                    onChanged: (index) {
+                      setState(() {
+                        _index = index;
+                        _error = null;
+                      });
+                      unawaited(_more());
+                    },
                     onError: () => setState(() => _error = '图片无法打开，请重试'),
                     onBlankTap: _close,
                   ),
@@ -347,7 +401,8 @@ class _ReaderImageGalleryState extends State<ReaderImageGallery> {
                     icon: const Icon(Icons.close),
                   ),
                 ),
-                if (_discovering || _sequence.images.length > 1)
+                if (_discovering ||
+                    (_sequence.extend == null && _sequence.images.length > 1))
                   Positioned(
                     bottom: 16,
                     left: 0,

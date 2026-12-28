@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'locator.dart';
 
 /// 搜索命中使用原正文位置；上下文中的强调区间为左闭右开。
@@ -42,7 +44,12 @@ class BookSearchUpdate {
 /// 前台查询与下一批预取分别持有取消令牌。
 class SearchCancellation {
   bool cancelled = false;
-  void cancel() => cancelled = true;
+  final _signal = Completer<void>();
+  Future<void> get whenCancelled => _signal.future;
+  void cancel() {
+    cancelled = true;
+    if (!_signal.isCompleted) _signal.complete();
+  }
 }
 
 const bookSearchHelp =

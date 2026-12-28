@@ -9,14 +9,15 @@ typedef PictureBand = ({int page, int top, int bottom, int width, int height});
 /// 每页只累计一次高宽比。缩放只改图宽，页间距始终按设置的像素数计算。
 class PictureStrip {
   PictureStrip(this.index, this.width, this.gap, {this.reading})
-    : _ratios = [0],
+    : revision = index.revision,
+      _ratios = [0],
       _slots = [],
       _first = [] {
     for (final (i, page) in index.pages.indexed) {
       _first.add(_slots.length);
       void add(ImageSide? side) {
         final crop = PictureCrop(page.width, side);
-        _slots.add((page: i, crop: crop));
+        _slots.add((page: i, crop: crop, rows: page.height));
         _ratios.add(_ratios.last + page.height / crop.columns);
       }
 
@@ -32,12 +33,15 @@ class PictureStrip {
     this._ratios,
     this._slots,
     this._first,
+    this.revision,
     this.reading,
   );
 
   // 滚动几何按显示顺序，解码、相册、目录仍使用原图序号。
   final PictureReading? reading;
-  final List<({int page, PictureCrop crop})> _slots;
+  final List<({int page, PictureCrop crop, int rows})> _slots;
+  final int revision;
+  bool get outdated => revision != index.revision;
   final List<int> _first;
   int get length => _slots.length;
   int original(int slot) => _slots[slot].page;
@@ -51,8 +55,16 @@ class PictureStrip {
   final PictureIndex index;
   final double width, gap;
   final List<double> _ratios;
-  PictureStrip resized(double width) =>
-      PictureStrip._(index, width, gap, _ratios, _slots, _first, reading);
+  PictureStrip resized(double width) => PictureStrip._(
+    index,
+    width,
+    gap,
+    _ratios,
+    _slots,
+    _first,
+    revision,
+    reading,
+  );
   double start(int i) => _ratios[i] * width + gap * i;
   double get height => start(length) - gap;
 
@@ -63,8 +75,7 @@ class PictureStrip {
     return target.offset(p.page, p.fraction) + extra;
   }
 
-  double pageHeight(int i) =>
-      width * index.pages[original(i)].height / crop(i).columns;
+  double pageHeight(int i) => width * _slots[i].rows / crop(i).columns;
   double offset(int i, double fraction) => start(i) + pageHeight(i) * fraction;
   ({int page, double fraction}) position(double y) {
     var first = 0, end = length;
@@ -98,8 +109,8 @@ class PictureStrip {
   Iterable<PictureBand> bands(double from, double to, double ratio) sync* {
     for (var i = position(from).page; i < length && start(i) < to; i++) {
       final ordinal = original(i);
-      final page = index.pages[ordinal];
       final part = crop(i);
+      final page = (width: part.width, height: _slots[i].rows);
       // 两半共享原图行，画面靠左右裁剪区分。相同的行只需解码一次。
       final w = math.min(
         page.width,

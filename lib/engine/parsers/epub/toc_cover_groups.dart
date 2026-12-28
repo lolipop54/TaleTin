@@ -14,13 +14,39 @@ Map<String, int> tocBookCoverBoundaries(
   List<Chapter> chapters, {
   Set<String>? knownCoverPaths,
 }) {
+  return publicationCoverBoundaries(package, raw, chapterIds, chapters, (path) {
+    if (knownCoverPaths != null && chapterIds.containsKey(path)) {
+      return knownCoverPaths.contains(path);
+    }
+    final parsed = XhtmlBlockBuilder(
+      legacyMobi: archive.legacyMobi,
+      basePath: path,
+      buildTextMap: false,
+      statisticsOnly: true,
+      resolveImage: (p) => archive.contains(p)
+          ? ResolvedImage(resourcePath: 'res/$p', width: -1, height: -1)
+          : null,
+    ).convertBytes(archive.readBytes(path));
+    return parsed.singleImagePath != null;
+  });
+}
+
+/// 同一个分册判定既能用已有统计，也能由旧书在需要时读取辅助封面。
+Map<String, int> publicationCoverBoundaries(
+  EpubPackage package,
+  List<RawTocEntry> raw,
+  Map<String, String> chapterIds,
+  List<Chapter> chapters,
+  bool Function(String path) isCover,
+) {
   if (raw.any((n) => n.children.isNotEmpty)) return const {};
   final indexes = {for (var i = 0; i < chapters.length; i++) chapters[i].id: i};
   final starts = <String, int>{};
   var next = chapters.length;
   for (final item in package.navigationSpine.reversed) {
     next = indexes[chapterIds[item.entryPath]] ?? next;
-    starts[item.entryPath] = next;
+    // 只有 XHTML 才需要检查是否为分册封面。独立图片保持原目录落点。
+    if (item.isXhtml) starts[item.entryPath] = next;
   }
   final result = <String, int>{};
   for (var i = 0; i < raw.length; i++) {
@@ -34,20 +60,7 @@ Map<String, int> tocBookCoverBoundaries(
         end <= start + (chapterIds.containsKey(path) ? 1 : 0)) {
       continue;
     }
-    var isCover = knownCoverPaths?.contains(path) ?? false;
-    if (knownCoverPaths == null || !chapterIds.containsKey(path)) {
-      final parsed = XhtmlBlockBuilder(
-        legacyMobi: archive.legacyMobi,
-        basePath: path,
-        buildTextMap: false,
-        statisticsOnly: true,
-        resolveImage: (p) => archive.contains(p)
-            ? ResolvedImage(resourcePath: 'res/$p', width: -1, height: -1)
-            : null,
-      ).convertBytes(archive.readBytes(path));
-      isCover = parsed.singleImagePath != null;
-    }
-    if (isCover) result[path] = start;
+    if (isCover(path)) result[path] = start;
   }
   return result;
 }

@@ -5,8 +5,14 @@ import 'package:go_router/go_router.dart';
 import '../../../../app/di/app_providers.dart';
 import '../../../../app/router/app_router.dart';
 import '../../../../domain/models/book.dart';
+import '../../../../data/cloud/webdav.dart';
+import '../../../../data/cloud/downloads.dart';
+import '../../cloud/cloud_model.dart';
+import '../../cloud/cloud_view.dart';
+import '../../cloud/online_reader.dart';
 import '../../../../platform/channels/system_toast.dart';
 import '../../../../core/diagnostics/reader_work_trace.dart';
+import '../../../../core/diagnostics/cloud_opening_trace.dart';
 import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_dialog_action.dart';
 import '../view_models/bookshelf_view_model.dart';
@@ -15,8 +21,11 @@ import '../view_models/bookshelf_view_model.dart';
 Future<void> openShelfBook(
   BuildContext context,
   WidgetRef ref,
-  Book book,
-) async {
+  Book book, {
+  DavEntry? remote,
+  String? image,
+}) async {
+  if (book.isOnline) CloudOpeningTrace.start();
   BookOpeningTrace.begin(
     book.id,
     entry: 'shelf',
@@ -44,6 +53,29 @@ Future<void> openShelfBook(
       !ref.read(bookshelfProvider).permits(current) ||
       current.status == BookStatus.removed) {
     BookOpeningTrace.finish(book.id, status: 'unavailable');
+    return;
+  }
+  if (current.isOnline) {
+    BookOpeningTrace.mark(book.id, 'navigation_requested');
+    try {
+      final OnlineTarget target = (entry: remote, image: image);
+      final download = await context.push<DavEntry>(
+        AppRoutes.reader(current.id),
+        extra: target,
+      );
+      if (download != null && context.mounted) {
+        final model = await ref.read(cloudProvider.future);
+        final link = model.store.link(current.id);
+        if (!context.mounted) return;
+        final task = model.downloads.start(link.account, download);
+        await showCloudSheet(context, ref, download: task);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(cloudMessage(e))));
+      }
+    }
     return;
   }
   if (current.status == BookStatus.active ||

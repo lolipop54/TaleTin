@@ -47,9 +47,50 @@ mixin _ReaderTocNavigation
         AsyncNotifier<ReaderSession>,
         _ReaderOriginalPosition,
         _ReaderScrollPosition {
+  // 旧版目录同一页可能先有上一章末尾。明确点章后，听书优先从所点标题开始。
+  Locator? _titleTarget;
+
   Future<void> beginManualReading();
   Future<void> goToChapter(int index);
   Future<void> waitForTocPosition();
+  ValueListenable<ReaderScanProgress?>? get scanProgress;
+
+  // 扫描时仍可跳目录。只在新章表已经发布、屏幕仍显示旧分段的短暂交接期，
+  // 等当前原文位置排好，避免把新目录的序号交给旧画面。
+  Future<void> _waitForTocCatalog(ContentSession? source) async {
+    final next = source?.current;
+    final shown = state.value;
+    final progress = scanProgress;
+    if (next == null ||
+        !next.complete ||
+        shown == null ||
+        progress == null ||
+        progress.value == null ||
+        next.value?.chapters.any((c) => c.id == shown.chapter.id) != false) {
+      return;
+    }
+    final done = Completer<void>();
+    void finish() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    void check() {
+      if (progress.value == null || progress.value!.canRetry) finish();
+    }
+
+    final remove = ref.onDispose(finish);
+    progress.addListener(check);
+    check();
+    try {
+      await done.future;
+      if (ref.mounted && progress.value?.canRetry == true) {
+        throw const ReaderFailure('暂时无法恢复原文位置');
+      }
+    } finally {
+      remove();
+      progress.removeListener(check);
+    }
+  }
 
   int _tocPresentationToken = 0;
   ({int token, int chapter, Completer<void> done})? _tocPresentation;
@@ -100,8 +141,10 @@ mixin _ReaderTocNavigation
     String? anchorId,
     required bool exactLink,
   }) async {
-    final sectionBlock = TxtChapterSections.blockOfAnchor(anchorId);
     final before = state.value;
+    final sectionBlock = anchorId?.startsWith('gt-txt:') == true
+        ? anchorId!.substring(7)
+        : TxtChapterSections.blockOfAnchor(anchorId);
     if (before != null && before.book.format.isImageArchive) {
       // 卷名和缩略图已有精确目标，直接定位，避免为查同名文字再解压一遍。
       await goToLocator(
@@ -116,25 +159,63 @@ mixin _ReaderTocNavigation
       return;
     }
     if (before?.book.format == BookFormat.txt && sectionBlock != null) {
-      // 分节定位沿用原章号和真实段落号，直接走通用的跳转及保存流程。
-      await goToLocator(
-        Locator(
-          bookId: bookId,
-          contentVersion: before!.book.contentVersion,
-          chapterId: chapterId,
-          blockId: sectionBlock,
-          utf16Offset: 0,
-        ),
+      final target = Locator(
+        bookId: bookId,
+        contentVersion: before!.book.contentVersion,
+        chapterId: chapterId,
+        blockId: sectionBlock,
+        utf16Offset: 0,
       );
+      await goToLocator(target);
+      if (ref.mounted && anchorId?.startsWith('gt-txt:') == true) {
+        _titleTarget = target;
+      }
       return;
     }
     cancelProgressNavigation();
     await beginManualReading();
     _clearRestoredPosition();
+    final source = ref.read(chapterContentRepositoryProvider).session(bookId);
+    if (source != null) await _waitForTocCatalog(source);
+    if (!ref.mounted) return;
     final session = state.value;
     if (session == null || (!_mode.isOriginal && !session.isReady)) return;
-    final index = session.chapters.indexWhere((c) => c.id == chapterId);
-    if (index < 0) return;
+    var index = session.chapters.indexWhere((c) => c.id == chapterId);
+    if (index < 0) {
+      // 弹层已经显示了旧目录，用户落指时刚完成重新分段。章首仍交给原文定位，
+      // 带锚点的条目先核对原文坐标，再尝试唯一的标题与锚点组合。
+      if (source == null) return;
+      if (anchorId == null || anchorId.isEmpty) {
+        await goToLocator(
+          Locator(
+            bookId: bookId,
+            contentVersion: session.book.contentVersion,
+            chapterId: chapterId,
+            blockId: '',
+            utf16Offset: 0,
+          ),
+          manual: false,
+        );
+        return;
+      }
+      Iterable<String> matching(List<TocNode> nodes) sync* {
+        for (final node in nodes) {
+          if (node.chapterId != null &&
+              node.title == title &&
+              node.fragment == anchorId) {
+            yield node.chapterId!;
+          }
+          yield* matching(node.children);
+        }
+      }
+
+      final id =
+          source.revisedLinkChapter(chapterId, anchorId) ??
+          matching(source.current.value?.toc ?? const []).singleOrNull;
+      index = session.chapters.indexWhere((c) => c.id == id);
+      if (index < 0) throw const ReaderFailure('无法确认原目录位置');
+      chapterId = session.chapters[index].id;
+    }
     final scrollChapterEntry =
         !exactLink &&
         session.scrolling &&
@@ -146,7 +227,10 @@ mixin _ReaderTocNavigation
       return;
     }
     Future<void> land(Locator target) async {
-      if (scrollChapterEntry) {
+      if (source != null) await _waitForTocCatalog(source);
+      if (!ref.mounted) return;
+      if (scrollChapterEntry &&
+          state.value?.chapters.any((c) => c.id == target.chapterId) == true) {
         requestScrollPosition(target, chapterOpening: true);
       } else {
         await goToLocator(target);

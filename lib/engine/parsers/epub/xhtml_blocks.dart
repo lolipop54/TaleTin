@@ -91,6 +91,33 @@ class XhtmlBlockBuilder {
     () => NativeHtml.bytes(source, previewMath: onFirstMath != null),
   );
 
+  /// 网络文件要异步预取，本地文件可以在转换回调中直接读取。两者从相同的
+  /// HTML 解析器取引用，避免另外一套 DOM 规则漏掉图片、内联导入或媒体样式。
+  static ({Set<String> images, Set<String> styles}) dependencies(
+    String source,
+    String path,
+  ) {
+    final native = NativeHtml(source);
+    try {
+      final refs = native.references;
+      final images = <String>{}, styles = <String>{};
+      for (final raw in (refs['images'] as List).whereType<String>()) {
+        if (resolveEntryPath(path, raw) case final entry?) images.add(entry);
+      }
+      resolvePublicationCssSources(
+        path,
+        refs['css'] as List? ?? const [],
+        styleTextResolver: (name) {
+          styles.add(name);
+          return null;
+        },
+      );
+      return (images: images, styles: styles);
+    } finally {
+      native.close();
+    }
+  }
+
   /// 本章实际使用的样式（全书 + 本章引用的文件 + 内联 `<style>`）。
   ///
   /// 统计、导入和读章三条路径必须用同一份结果，否则颜色／字号切出的 run 边界

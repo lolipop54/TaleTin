@@ -33,6 +33,7 @@ class BookCover extends StatelessWidget {
     this.imageBytes,
     this.format,
     this.pinned = false,
+    this.online = false,
     this.radius = GtRadius.cover,
     this.displayWidth,
     this.bound = false,
@@ -105,6 +106,7 @@ class BookCover extends StatelessWidget {
   /// 书架传入格式；阅读记录等微型封面省略底部标识。
   final BookFormat? format;
   final bool pinned;
+  final bool online;
   final double radius;
 
   /// 按固定宽高比显示的书架封面，直接复用网格列宽或列表缩略图宽。
@@ -242,7 +244,11 @@ class BookCover extends StatelessWidget {
           Positioned(
             right: 0,
             bottom: 0,
-            width: CoverLabelMetrics.width(labelStyle) + labelPadding * 2,
+            width:
+                (CoverLabelMetrics.width(labelStyle) +
+                        labelPadding * 2 +
+                        (online ? 15 : 0))
+                    .clamp(0.0, w),
             // 紧贴右下角，只给对角两端圆角；标签不接收点击或长按。
             child: IgnorePointer(
               child: DecoratedBox(
@@ -252,13 +258,30 @@ class BookCover extends StatelessWidget {
                     horizontal: labelPadding,
                     vertical: 2,
                   ),
-                  child: Text(
-                    format.label,
-                    maxLines: 1,
-                    textAlign: TextAlign.center,
-                    // 与封面文字一样按封面尺寸缩放，避免小封面标签溢出。
-                    textScaler: TextScaler.noScaling,
-                    style: labelStyle,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (online) ...[
+                          const Icon(
+                            Icons.cloud_outlined,
+                            size: 13,
+                            color: Colors.white,
+                            semanticLabel: '在线书籍',
+                          ),
+                          const SizedBox(width: 2),
+                        ],
+                        Text(
+                          format.label,
+                          maxLines: 1,
+                          textAlign: TextAlign.center,
+                          // 与封面文字一样按封面尺寸缩放，避免小封面标签溢出。
+                          textScaler: TextScaler.noScaling,
+                          style: labelStyle,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

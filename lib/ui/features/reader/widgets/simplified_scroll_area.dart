@@ -210,6 +210,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
                 ? entry.textOffset
                 : null,
             atEnd:
+                _session.confirmsEnd(widget.session) &&
                 _window.reachesBookEnd &&
                 _window.controller.offset >=
                     _window.controller.position.maxScrollExtent - .5,
@@ -357,6 +358,7 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
   }
 
   void _prepare(LayoutOptions options) {
+    if (_window.updateChapters(widget.session.chapters)) _signature = null;
     final jump = widget.session.scrollJump;
     if (_signature == options.layoutSignature && _jump == jump?.token) return;
     _paperDrag.cancel();
@@ -624,10 +626,14 @@ class SimplifiedScrollAreaState extends ConsumerState<SimplifiedScrollArea>
                   unawaited(_session.beginManualReading());
                 }
                 if (event is ScrollEndNotification && !_autoTicker.isActive) {
-                  if (_completionDrag &&
+                  if (_completionDrag && _window.isReady &&
                       _window.reachesBookEnd &&
                       event.metrics.extentAfter < 1) {
-                    ref.read(readerProvider.notifier).showNotice('已到全书末尾');
+                    if (_session.confirmsEnd(widget.session)) {
+                      ref.read(readerProvider.notifier).showNotice('已到全书末尾');
+                    } else {
+                      _session.retryScan();
+                    }
                   }
                   WidgetsBinding.instance.addPostFrameCallback(
                     (_) => _prepareNearbyText(),

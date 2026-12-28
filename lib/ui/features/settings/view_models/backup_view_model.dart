@@ -1,4 +1,5 @@
 import 'package:taletin/core/diagnostics/app_errors.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -91,11 +92,17 @@ class BackupViewModel extends Notifier<BackupViewState> {
       await action(_operation!);
     } catch (error, appStack) {
       AppErrors.report(error, appStack, operation: '备份操作失败');
-      state = BackupViewState(snapshot: state.snapshot, message: '$error',
-        failed: !isExpectedAppCancellation(error));
+      state = BackupViewState(
+        snapshot: state.snapshot,
+        message: '$error',
+        failed: !isExpectedAppCancellation(error),
+      );
     } finally {
-      state = BackupViewState(snapshot: state.snapshot, message: state.message,
-        failed: state.failed);
+      state = BackupViewState(
+        snapshot: state.snapshot,
+        message: state.message,
+        failed: state.failed,
+      );
       _operation = null;
     }
   }
@@ -115,54 +122,72 @@ class BackupViewModel extends Notifier<BackupViewState> {
     message: '正在删除快照',
   );
 
-  Future<void> prepare() => _run((operation) async {
-    final release = await ref.read(automaticReadingTasksProvider).suspendAll();
-    try {
-      await ref.read(listeningAudioHandlerProvider).pause();
-      await ref.read(readingPositionCoordinatorProvider).flush();
-      await ref.read(readingStatisticsServiceProvider).flush();
-      final service = BackupSnapshotService(
-        database: ref.read(appDatabaseProvider),
-        root: Directory(ref.read(libraryRootPathProvider)).parent,
-        work: Directory('${ref.read(cacheRootPathProvider)}/backup'),
-        gate: ref.read(libraryFileGateProvider),
-        availableBytes: ref.read(documentPlatformProvider).availableBytes,
-      );
-      final next = await service.create(operation);
-      _snapshot = next;
-      final old = state.snapshot;
-      state = BackupViewState(busy: true, snapshot: next);
-      if (old != null) await old.directory.delete(recursive: true);
-    } finally {
-      release();
-    }
-  });
-
-  Future<void> save([BackupSnapshot? saved]) => _run((operation) async {
-    final snapshot = saved ?? state.snapshot!;
-    final service = BackupExportService(
-      documents,
-      ref.read(documentPlatformProvider).availableBytes,
-    );
-    final file = await service.pack(snapshot, operation);
-    try {
-      operation.check();
-      final date = snapshot.manifest.createdAt
-          .toLocal()
-          .toIso8601String()
-          .replaceAll(':', '-');
-      final uri = await documents.create('TaleTin-$date.zip', 'application/zip');
-      if (uri == null) {
-        state = BackupViewState(
-          snapshot: state.snapshot,
-          message: '已取消选择保存位置，快照仍可重新保存。',
+  Future<BackupSnapshot?> prepare() async {
+    BackupSnapshot? prepared;
+    await _run((operation) async {
+      final release = await ref
+          .read(automaticReadingTasksProvider)
+          .suspendAll();
+      try {
+        await ref.read(listeningAudioHandlerProvider).pause();
+        await ref.read(readingPositionCoordinatorProvider).flush();
+        await ref.read(readingStatisticsServiceProvider).flush();
+        final service = BackupSnapshotService(
+          database: ref.read(appDatabaseProvider),
+          root: Directory(ref.read(libraryRootPathProvider)).parent,
+          work: Directory('${ref.read(cacheRootPathProvider)}/backup'),
+          gate: ref.read(libraryFileGateProvider),
+          availableBytes: ref.read(documentPlatformProvider).availableBytes,
         );
-        return;
+        final next = await service.create(operation);
+        _snapshot = next;
+        final old = state.snapshot;
+        state = BackupViewState(busy: true, snapshot: next);
+        if (old != null) await old.directory.delete(recursive: true);
+        prepared = next;
+      } finally {
+        release();
       }
-      await service.write(file, uri, operation);
-      state = BackupViewState(snapshot: state.snapshot, message: '备份已完整保存。');
-    } finally {
-      if (await file.exists()) await file.delete();
-    }
-  });
+    });
+    return prepared;
+  }
+
+  Future<void> save(BackupSnapshot snapshot, {required bool ordinaryOnly}) =>
+      _run((operation) async {
+        final service = BackupExportService(
+          documents,
+          ref.read(documentPlatformProvider).availableBytes,
+        );
+        final file = await service.pack(
+          snapshot,
+          operation,
+          ordinaryOnly: ordinaryOnly,
+        );
+        try {
+          operation.check();
+          final date = snapshot.manifest.createdAt
+              .toLocal()
+              .toIso8601String()
+              .replaceAll(':', '-');
+          final prefix = ordinaryOnly ? 'TaleTin-普通书籍' : 'TaleTin';
+          final uri = await documents.create(
+            '$prefix-$date.zip',
+            'application/zip',
+          );
+          if (uri == null) {
+            state = BackupViewState(
+              snapshot: state.snapshot,
+              message: '已取消选择保存位置，快照仍可重新保存。',
+            );
+            return;
+          }
+          await service.write(file, uri, operation);
+          state = BackupViewState(
+            snapshot: state.snapshot,
+            message: '备份已完整保存。',
+          );
+        } finally {
+          if (await file.exists()) await file.delete();
+        }
+      });
 }

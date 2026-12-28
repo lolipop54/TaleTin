@@ -65,8 +65,10 @@ class BookSearchController extends Notifier<BookSearchState> {
 
   void close() {
     final running = state.busy;
-    // 关闭页面取消前台查询，已完成查询的下一批仍可供结果导航使用。
+    // 保留已完成的命中和游标，退出后不让未完成的预取继续占用连接。
     _query.cancel();
+    _prefetch.cancel();
+    _prefetching = null;
     if (running) ++_version;
     state = state.copyWith(busy: false, cancelled: running);
     if (!running && state.complete) state = state.copyWith(cancelled: false);
@@ -168,7 +170,9 @@ class BookSearchController extends Notifier<BookSearchState> {
       } catch (_) {
         // 预取失败不影响当前列表，实际点击时走正常查询并展示原因。
       } finally {
-        if (ref.mounted && version == _version) _prefetching = null;
+        if (ref.mounted && version == _version && identical(token, _prefetch)) {
+          _prefetching = null;
+        }
       }
     }();
   }

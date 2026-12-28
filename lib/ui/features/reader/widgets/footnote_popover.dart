@@ -4,6 +4,11 @@
 /// 注释取自链接目标或多看图标自身的 alt。
 library;
 
+import 'dart:async';
+
+import '../../../../data/services/publication_documents.dart';
+import '../view_models/reader_view_model.dart';
+
 import 'reader_link_ink.dart';
 
 import 'package:flutter/material.dart';
@@ -48,8 +53,57 @@ Future<bool> openReaderLink(
   LayoutOptions? readingOptions,
   bool allowBackLink = true,
 }) async {
+  final container = ProviderScope.containerOf(context, listen: false);
+  final repo = container.exists(chapterContentRepositoryProvider)
+      ? ref.read(chapterContentRepositoryProvider)
+      : null;
+  final active = activeDocuments(repo, bookId);
+  final task = _resolveReaderLink(
+    context,
+    ref: ref,
+    bookId: bookId,
+    chapters: chapters,
+    link: link,
+    footnote: footnote,
+    numberedNote: numberedNote,
+    anchor: anchor,
+    theme: theme,
+    readingOptions: readingOptions,
+    allowBackLink: allowBackLink,
+    active: active,
+  );
+  if (active == null || !allowBackLink) return task;
+  // 点击已经命中了链接。网络和弹窗的生命周期不能占住本页翻页手势。
+  unawaited(
+    task.then((shown) {
+      if (!shown &&
+          context.mounted &&
+          identical(activeDocuments(repo, bookId)?.identity, active.identity)) {
+        ref
+            .read(readerProvider.notifier)
+            .showNotice(footnote ? '没有找到脚注内容' : '书内链接读取失败，请重试');
+      }
+    }),
+  );
+  return true;
+}
+
+Future<bool> _resolveReaderLink(
+  BuildContext context, {
+  required WidgetRef ref,
+  required PublicationDocuments? active,
+  required String bookId,
+  required List<Chapter> chapters,
+  required String link,
+  required bool footnote,
+  String? numberedNote,
+  required Offset anchor,
+  required ReadingTheme theme,
+  LayoutOptions? readingOptions,
+  bool allowBackLink = true,
+}) async {
   final hash = link.lastIndexOf('#');
-  final entryPath = hash < 0 ? link : link.substring(0, hash);
+  var entryPath = hash < 0 ? link : link.substring(0, hash);
   final fragment = hash < 0 ? '' : link.substring(hash + 1);
   if (footnote && fragment.isEmpty) return false;
   final navigator = Navigator.of(context);
@@ -77,16 +131,26 @@ Future<bool> openReaderLink(
   }
 
   // 本次查询期间保留原书服务；气泡关闭后再释放
-  final subscription = ref.listenManual(
-    originalLayoutProvider(bookId),
-    (_, _) {},
-  );
+  final subscription = active == null
+      ? ref.listenManual(originalLayoutProvider(bookId), (_, _) {})
+      : null;
   try {
-    final controller = await ref.read(originalLayoutProvider(bookId).future);
-    final ordinal = controller.source.ordinalOfEntry(entryPath);
-    if (ordinal == null || ordinal >= chapters.length) return false;
+    final docs =
+        active ??
+        PublicationDocuments.fromSession(
+          (await ref.read(originalLayoutProvider(bookId).future)).source,
+        );
+    entryPath = await docs.target?.call(entryPath, fragment) ?? entryPath;
+    final ordinal = docs.ordinal(entryPath);
+    if (ordinal == null && !footnote) return false;
+    if (ordinal != null && ordinal >= chapters.length) return false;
+    final document = docs.document;
+
     if (!current()) return true;
     if (!footnote) {
+      if (ordinal == null) return false;
+      await docs.prepare?.call(ordinal);
+      if (!current()) return true;
       await ref
           .read(readerSessionProvider(bookId).notifier)
           .goToChapterFromToc(
@@ -102,21 +166,17 @@ Future<bool> openReaderLink(
         ? readingOptions
         : null;
     StyledFootnote? styled;
-    if (originalOptions != null) {
+    if (originalOptions != null && docs.styled != null) {
       try {
+        final env = (
+          width: originalOptions.contentWidth,
+          height: originalOptions.contentHeight,
+          fontSize: originalOptions.settings.fontSize,
+          dark: originalOptions.cssDark,
+        );
         styled = await traceReaderWork(
           'footnote.styles',
-          () => controller.source.styledFootnote(
-            ordinal,
-            fragment,
-            numberedNote,
-            (
-              width: originalOptions.contentWidth,
-              height: originalOptions.contentHeight,
-              fontSize: originalOptions.settings.fontSize,
-              dark: originalOptions.cssDark,
-            ),
-          ),
+          () => docs.styled!(entryPath, fragment, numberedNote, env),
         );
       } on ContentFailure {
         rethrow;
@@ -125,9 +185,7 @@ Future<bool> openReaderLink(
       }
     }
     if (!current()) return true;
-    final html = styled == null
-        ? await controller.source.chapterDocument(ordinal)
-        : null;
+    final html = styled == null ? await document(entryPath) : null;
     var backHref = styled?.backHref;
     final content = styled != null
         ? (text: styled.text, backLink: styled.backLink)
@@ -142,14 +200,11 @@ Future<bool> openReaderLink(
     var mismatchedBacklink = false;
     if (backHref case final href?) {
       final back = numberedNoteTarget(entryPath, href);
-      final backOrdinal = back == null
+      final source = back == null
           ? null
-          : controller.source.ordinalOfEntry(back.$1);
-      final source = backOrdinal == null
-          ? null
-          : backOrdinal == ordinal
-          ? html ?? await controller.source.chapterDocument(ordinal)
-          : await controller.source.chapterDocument(backOrdinal);
+          : back.$1 == entryPath
+          ? html ?? await document(entryPath)
+          : await document(back.$1);
       mismatchedBacklink =
           source == null ||
           !numberedNoteReferenceMatches(
@@ -163,7 +218,7 @@ Future<bool> openReaderLink(
     }
     if (!current()) return true;
     if (content.backLink || mismatchedBacklink) {
-      if (!allowBackLink) return false;
+      if (!allowBackLink || ordinal == null) return false;
       // 点的是注释里的“返回正文”链接：按普通书内跳转回原位置，并保留返回原进度
       await ref
           .read(readerSessionProvider(bookId).notifier)
@@ -187,7 +242,7 @@ Future<bool> openReaderLink(
               bookId,
               note.faces,
               note.ranges.expand((range) => range.families ?? const <String>[]),
-              source: controller.source,
+              source: docs.identity,
             ),
       );
     }
@@ -201,21 +256,23 @@ Future<bool> openReaderLink(
       readingOptions: readingOptions,
       fonts: fonts,
       fontRanges: styled?.ranges ?? const [],
-      onJump: () {
-        ref
-            .read(readerSessionProvider(bookId).notifier)
-            .goToChapterFromToc(
-              chapters[ordinal].id,
-              anchorId: fragment,
-              exactLink: true,
-            );
-      },
+      onJump: ordinal == null
+          ? null
+          : () {
+              ref
+                  .read(readerSessionProvider(bookId).notifier)
+                  .goToChapterFromToc(
+                    chapters[ordinal].id,
+                    anchorId: fragment,
+                    exactLink: true,
+                  );
+            },
     );
     return true;
   } on Object {
     return false;
   } finally {
-    subscription.close();
+    subscription?.close();
   }
 }
 

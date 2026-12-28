@@ -246,6 +246,7 @@ Future<void> _run(_Start start) async {
           ? p.join(contentDirectory, 'publication')
           : bookSourcePath(p.join(start.libraryRoot, start.bookId), 'epub'),
       directory: mobi,
+      allowBitmapSpine: sourceCheck?.index.imagePages.isNotEmpty == true,
       digests: sourceCheck?.index.publication ?? const {},
       entryArchive: sourceCheck?.index.directMobi == true
           ? openIndexedPublication(

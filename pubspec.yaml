@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.3.0+65
+version: 1.3.1+66
 
 environment:
   sdk: ^3.13.2
@@ -160,6 +160,22 @@ flutter:
     - tools/mobi_native/third_party/MINIZ-LICENSE
     - tools/vertical_native/third_party/HarfBuzz-COPYING
     - assets/icons/alert-circle.svg
+    - assets/icons/cloud-add.svg
+    - assets/icons/cloud-back.svg
+    - assets/icons/cloud-book.svg
+    - assets/icons/cloud-chevron.svg
+    - assets/icons/cloud-close.svg
+    - assets/icons/cloud-download.svg
+    - assets/icons/cloud-download-small.svg
+    - assets/icons/cloud-drive.svg
+    - assets/icons/cloud-edit.svg
+    - assets/icons/cloud-folder.svg
+    - assets/icons/cloud-image.svg
+    - assets/icons/cloud-person.svg
+    - assets/icons/cloud-refresh.svg
+    - assets/icons/cloud-server.svg
+    - assets/icons/cloud-star.svg
+    - assets/icons/cloud-star-filled.svg
     - assets/icons/group-lock.svg
     - assets/icons/group-folder.svg
     - assets/icons/group-inbox.svg

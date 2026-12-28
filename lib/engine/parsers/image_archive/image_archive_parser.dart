@@ -152,21 +152,14 @@ class ImageArchiveParser {
       for (final id in locations.keys) {
         final i = chapters.length;
         final path = entries[i];
-        final parent = p.posix.dirname(path);
         chapters.add(
-          Chapter(
+          pictureEntry(
             id: id,
-            ordinal: i,
-            title:
-                info.bookmarks[i] ??
-                (i == cover
-                    ? '封面'
-                    : parent == '.'
-                    ? p.posix.basenameWithoutExtension(path)
-                    : p.posix.basename(parent)),
+            index: i,
+            path: path,
+            info: info,
+            cover: cover,
             contentPath: 'content/${request.contentVersion}/$id.json',
-            href: path,
-            textLength: 1,
           ),
         );
       }

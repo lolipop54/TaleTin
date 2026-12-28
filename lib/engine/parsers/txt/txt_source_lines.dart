@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:direct_read_rust/direct_read_rust.dart';
@@ -16,7 +17,8 @@ class TxtSourceLine {
 }
 
 class TxtSourceLines {
-  TxtSourceLines(this.path, this.charset, {this.preparedPath});
+  TxtSourceLines(this.path, this.charset, {this.preparedPath, this.input});
+  final Stream<Uint8List>? input;
   final String path, charset;
   final String? preparedPath;
   String digest = '';
@@ -48,7 +50,7 @@ class TxtSourceLines {
     ];
 
     try {
-      await for (final bytes in File(path).openRead()) {
+      await for (final bytes in input ?? File(path).openRead()) {
         if (nativeHash) {
           // The scanner hashes the same bytes during feed; no extra FFI or read.
         } else if (timing == null) {
@@ -65,6 +67,12 @@ class TxtSourceLines {
                 () => scan.feed(bytes),
               );
         batch.addAll(convert(lines));
+        // 按需文件一次只发一批已验证的字节。残缺字符和未结束的行由原扫描器保留。
+        if (input != null) {
+          if (batch.isNotEmpty) yield batch;
+          batch = [];
+          continue;
+        }
         while (batch.length >= batchSize) {
           yield batch.sublist(0, batchSize);
           batch = batch.sublist(batchSize);

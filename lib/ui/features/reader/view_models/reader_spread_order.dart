@@ -634,7 +634,13 @@ class _SpreadOrder {
   }
 }
 
-/// 预取和动画准备的排版只能交给同一本书、同一目标章及同一版式。
+// TXT 临时尾章会沿用相同章号继续增长。移动到它之前，要确认预排的是最新正文。
+bool _matchesTextChapter(ChapterLayout layout, Chapter chapter) =>
+    layout.chapterTitle == chapter.title &&
+    (layout.task?.chapter.textLength ?? layout.totalLength) ==
+        chapter.textLength;
+
+/// 单页和双页预排均按同一本书、同一份目标章及同一版式交接。
 ChapterLayout? _matchingChapterLayout(
   ChapterLayout? layout,
   ReaderSession session,
@@ -646,6 +652,8 @@ ChapterLayout? _matchingChapterLayout(
         layout.bookId == session.book.id &&
         layout.contentVersion == session.book.contentVersion &&
         layout.chapterId == session.chapters[index].id &&
+        (session.book.format != BookFormat.txt ||
+            _matchesTextChapter(layout, session.chapters[index])) &&
         layout.options.layoutSignature == options.layoutSignature
     ? layout
     : null;

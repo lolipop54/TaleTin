@@ -15,6 +15,7 @@ class SettingsRow extends StatelessWidget {
     this.trailing,
     this.onTap,
     this.divider = true,
+    this.mainPage = false,
     this.scaleValueDown = false,
   });
 
@@ -25,6 +26,7 @@ class SettingsRow extends StatelessWidget {
 
   final VoidCallback? onTap;
   final bool divider;
+  final bool mainPage;
 
   /// 格式清单优先使用标签以外的宽度，放不下时只缩小右侧文字。
   final bool scaleValueDown;
@@ -32,17 +34,17 @@ class SettingsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.gtColors;
+    final ink = mainPage ? colors.home.title : colors.textPrimary;
+    final secondary = mainPage ? colors.home.secondary : colors.textSecondary;
+    final line = mainPage ? colors.home.divider : colors.borderSubtle;
     final title = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          label,
-          style: GtText.body(colors.textPrimary).copyWith(fontSize: 14),
-        ),
+        Text(label, style: GtText.body(ink).copyWith(fontSize: 14)),
         if (subtitle != null) ...[
           const SizedBox(height: 2),
-          Text(subtitle!, style: GtText.caption(colors.textSecondary)),
+          Text(subtitle!, style: GtText.caption(secondary)),
         ],
       ],
     );
@@ -56,13 +58,13 @@ class SettingsRow extends StatelessWidget {
             overflow: scaleValueDown
                 ? TextOverflow.clip
                 : TextOverflow.ellipsis,
-            style: GtText.caption(colors.textSecondary).copyWith(fontSize: 12),
+            style: GtText.caption(secondary).copyWith(fontSize: 12),
           );
     final row = Container(
       constraints: const BoxConstraints(minHeight: 48),
       decoration: divider
           ? BoxDecoration(
-              border: Border(bottom: BorderSide(color: colors.borderSubtle)),
+              border: Border(bottom: BorderSide(color: line)),
             )
           : null,
       child: Row(

@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "file_drop_target.h"
+#include "cloud_channel.h"
 #include "reader_window_trace.h"
 #include "flutter/generated_plugin_registrant.h"
 
@@ -97,6 +98,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterCloudVault(flutter_controller_->engine()->messenger());
   close_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "taletin/window_close",
       &flutter::StandardMethodCodec::GetInstance());

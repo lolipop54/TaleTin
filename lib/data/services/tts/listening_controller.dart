@@ -21,6 +21,7 @@ import 'listening_audio_focus.dart';
 import 'tracked_listening_source.dart';
 
 part 'listening_event_handler.dart';
+part 'listening_chapter_navigation.dart';
 part 'listening_window_preparation.dart';
 part 'listening_sleep_policy.dart';
 part 'listening_interruption.dart';
@@ -309,10 +310,15 @@ class ListeningController implements ListeningService {
       ),
     );
     await _guard(epoch, () async {
-      await cancelTimer;
-      await pauseAutomaticReading?.call();
+      try {
+        await cancelTimer;
+        await pauseAutomaticReading?.call();
+        // 切书时旧文件句柄可能仅由听书持有，先写完最后的定位再断开。
+        if (oldBook != null && _current(epoch)) await positions?.flush();
+      } finally {
+        await oldBook?.close();
+      }
       if (!_current(epoch)) return;
-      await oldBook?.close();
       await _command(epoch, () async {
         await engine.stop();
         await positions?.begin(bookId);
@@ -346,9 +352,13 @@ class ListeningController implements ListeningService {
   Future<void> _advance(int epoch) async {
     await _fillWindow(epoch);
     if (!_current(epoch)) return;
-    // B3 已按目录锚点切开 unit；检查逻辑章而不是正文文件或章名。
-    if (_sleepChapter != null &&
-        (_window.isEmpty || _window.first.logicalChapterId != _sleepChapter)) {
+    // 队列里的下一句可能在目录补齐前就已切好，只校正所属章，保留语音和位置。
+    final directory = source.directoryOf(_book);
+    final next = _window.firstOrNull;
+    final nextChapter = next == null
+        ? null
+        : directory?.chapterIdAt(next.startLocator) ?? next.logicalChapterId;
+    if (_sleepChapter != null && nextChapter != _sleepChapter) {
       await stop();
       return;
     }
@@ -360,9 +370,7 @@ class ListeningController implements ListeningService {
     _unit = _window.removeAt(0);
     _resumeOffset = 0;
     final unit = _unit!;
-    final chapter = _book!.chapters.firstWhere(
-      (c) => c.id == unit.logicalChapterId,
-    );
+    final chapter = _book!.chapters.firstWhere((c) => c.id == nextChapter);
     _emit(
       snapshot.copyWith(
         logicalChapterId: chapter.id,
@@ -495,108 +503,6 @@ class ListeningController implements ListeningService {
   Future<void> previousChapter() => _jump(-1);
   @override
   Future<void> nextChapter() => _jump(1);
-
-  Future<void> _jump(int direction) async {
-    await _readingHandoff;
-    if (_book == null && snapshot.hasSession && !snapshot.followReading) {
-      // 手动接管已关闭旧正文；以新的阅读落点准备目录，全程保持暂停。
-      final epoch = _epoch + 1;
-      await _start(
-        snapshot.bookId,
-        snapshot.resumeLocator!,
-        playImmediately: false,
-      );
-      if (!_current(epoch) || snapshot.status != TtsStatus.paused) return;
-    }
-    final book = _book;
-    if (book == null) return;
-    final entries = book.chapters;
-    final current = entries.indexWhere(
-      (c) => c.id == (_targetChapter ?? snapshot.logicalChapterId),
-    );
-    if (current < 0) return;
-    final target = current + direction;
-    if (target < 0 || target >= entries.length) {
-      _emit(snapshot.copyWith(error: direction < 0 ? '已经是第一章' : '已经是最后一章'));
-      return;
-    }
-    // 必须先记录目标再 await，连续两次下一章才会走两章。
-    final cancelledChapterTimer = _sleepChapter != null;
-    if (cancelledChapterTimer) {
-      _sleepChapter = null;
-      _emit(
-        snapshot.copyWith(
-          sleepPolicy: const SleepPolicy.off(),
-          remaining: null,
-          notice: '手动换章，已取消读完本章定时',
-        ),
-      );
-    }
-    _targetChapter = entries[target].id;
-    _targetDirection = direction;
-    final epoch = _invalidate();
-    _unit = null;
-    _window.clear();
-    _next = null;
-    _emit(
-      snapshot.copyWith(
-        status: TtsStatus.preparing,
-        sessionEpoch: epoch,
-        confirmedLocator: null,
-        activeUnit: null,
-        error: null,
-      ),
-    );
-    await _guard(epoch, () async {
-      await _command(epoch, () async {
-        await engine.stop();
-        await positions?.flush();
-      });
-      if (_current(epoch)) await _loadTarget(epoch);
-    });
-  }
-
-  Future<void> _loadTarget(int epoch) async {
-    final book = _book!;
-    Locator locator;
-    SpeechWindow page;
-    while (true) {
-      final target = _targetChapter!;
-      locator = await book.chapterStart(target);
-      if (!_current(epoch)) return;
-      page = await book.window(
-        locator,
-        sentenceStart: false,
-        maxLength: _maxLength,
-      );
-      if (!_current(epoch)) return;
-      while (page.units.isEmpty && page.next != null) {
-        page = await book.window(
-          page.next!,
-          sentenceStart: false,
-          maxLength: _maxLength,
-        );
-        if (!_current(epoch)) return;
-      }
-      final entries = book.chapters;
-      final index = entries.indexWhere((c) => c.id == target);
-      if (_targetDirection < 0 &&
-          index > 0 &&
-          (page.units.isEmpty || page.units.first.logicalChapterId != target)) {
-        // 往前换章遇到图片/空范围，要继续向前找，不能又跳回原来的章。
-        _targetChapter = entries[index - 1].id;
-        continue;
-      }
-      break;
-    }
-    _targetChapter = null;
-    _window.addAll(page.units);
-    _next = page.next;
-    _nextSentenceStart = false;
-    // 新目标已准备好才通知阅读页；准备期间不再用上一章的确认位置跳回去。
-    _emit(snapshot.copyWith(resumeLocator: locator, confirmedLocator: locator));
-    await _advance(epoch);
-  }
 
   @override
   Future<void> stop() {

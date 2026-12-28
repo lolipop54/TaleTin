@@ -65,11 +65,7 @@ final prepareSourceBookProvider = Provider<PrepareSourceBook>((ref) {
       );
       if (!await options.exists()) return null;
       final value = jsonDecode(await options.readAsString()) as Map;
-      return TxtImportChoice(
-        charset: value['charset'] as String?,
-        chapterPattern: value['chapterPattern'] as String?,
-        forceSectionFallback: value['forceSectionFallback'] == true,
-      );
+      return TxtImportChoice.fromJson(value);
     },
   );
 });
@@ -81,7 +77,9 @@ final prepareSavedAnnotationProvider =
       final books = ref.watch(bookRepositoryProvider);
       final contents = ref.watch(chapterContentRepositoryProvider);
       return (note) async {
-        await prepare(note.bookId);
+        final book = await prepare(note.bookId);
+        // 网盘正文在进入阅读路由后才可用，不能提前用本地文件校正锚点。
+        if (book.isOnline) return note;
         return refreshSavedAnnotation(
           db,
           books,
@@ -188,7 +186,7 @@ final prepareSourceReadingProvider = Provider<Future<Book> Function(String)>((
       () => prepare(id),
       {'bookId': id},
     );
-    if (book.status == BookStatus.active) {
+    if (book.status == BookStatus.active && !book.isOnline) {
       await traceReaderWork(
         'source.restore-saved-locations',
         () => refreshSavedAnnotations(

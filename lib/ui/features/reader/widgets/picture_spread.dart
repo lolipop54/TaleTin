@@ -1,20 +1,81 @@
 part of '../views/reader_view.dart';
 
 extension _PictureSpread on _ReaderSpreadAreaState {
+  // 预览与原图使用不同路径。先解码整幅原图，确认读者仍在这页再替换。
+  Future<void> _updatePhoto() async {
+    final pair = _pair;
+    if (!mounted ||
+        pair == null ||
+        _moving ||
+        _updatingPhoto ||
+        !_materials.any((page) => page.originalAvailable)) {
+      return;
+    }
+    final pictures = pair.pictures!;
+    final i = pictures.index.byId[pair.left.layout.chapterId]!;
+    final spread = widget.settings.settings.spreadEnabled;
+    final partner = pair.right == null
+        ? i
+        : pictures.index.byId[pair.right!.layout.chapterId];
+    if (spread
+        ? pictures.partner(i) != partner
+        : pictures.splits(i) != (pair.shownSide != null)) {
+      // 预览宽高有取整误差，恰好跨过横图阈值时，原图需要重新配对或拆页。
+      _refreshPhotoPair();
+      return;
+    }
+    _updatingPhoto = true;
+    final old = _materials;
+    try {
+      final pages = await _load(pair);
+      if (!mounted ||
+          _moving ||
+          !identical(old, _materials) ||
+          pages.any((p) => p.archiveFrame == null)) {
+        for (final p in pages) {
+          p.dispose();
+        }
+        return;
+      }
+      for (final i in _spreadImages.values) {
+        i.dispose();
+      }
+      _spreadImages.clear();
+      _replacePhoto(pages);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final p in old) {
+          p.dispose();
+        }
+      });
+    } finally {
+      _updatingPhoto = false;
+    }
+  }
+
   Future<SpreadPages> _picturePair(
     SpreadPageRef target,
     PictureReading reading,
   ) async {
     final index = reading.index.byId[target.layout.chapterId]!;
-    final other = widget.settings.settings.spreadEnabled
-        ? reading.partner(index)
-        : index;
-    if (other == index) return (left: target, right: null);
-    final nearby = await _reader.adjacentSpreadPage(target, other > index);
-    if (nearby == null ||
-        reading.index.byId[nearby.layout.chapterId] != other) {
-      throw const LayoutCancelled(LayoutCancellationReason.requestSuperseded);
+    if (!widget.settings.settings.spreadEnabled) {
+      return (left: target, right: null);
     }
+    // 候选页可能还没有真实尺寸。拿到它后按同一规则复查；若成了单独横图，
+    // 另一侧才可能是正确搭档。最多读取左右各一页，不为首次配对读取整本书。
+    final adjacent = <int, SpreadPageRef>{};
+    var other = reading.partner(index);
+    while (other != index && !adjacent.containsKey(other)) {
+      final page = await _reader.adjacentSpreadPage(target, other > index);
+      if (!mounted ||
+          page == null ||
+          reading.index.byId[page.layout.chapterId] != other) {
+        throw const LayoutCancelled(LayoutCancellationReason.requestSuperseded);
+      }
+      adjacent[other] = page;
+      other = reading.partner(index);
+    }
+    if (other == index) return (left: target, right: null);
+    final nearby = adjacent[other]!;
     return other > index
         ? (left: target, right: nearby)
         : (left: nearby, right: target);
@@ -40,6 +101,7 @@ extension _PictureSpread on _ReaderSpreadAreaState {
         identical(_pair?.pictures, pictures) &&
         identical(_pair?.left.layout, page.layout) &&
         _materials.length == 1 &&
+        !_materials.first.originalAvailable &&
         _materials.first.archiveFrame != null) {
       return _materials.first.cloneFor(canvas);
     }
@@ -96,6 +158,16 @@ extension _PictureSpread on _ReaderSpreadAreaState {
             mounted &&
             isReady &&
             _materials.any((m) => m.page.layout.chapterId == target.chapterId),
+        shown:
+            pictures.index.pendingOriginal.contains(
+                  pictures.index.byId[page.page.layout.chapterId],
+                ) ||
+                page.previewKey != null && page.originalAvailable
+            ? (
+                image: image,
+                resource: page.page.layout.content.blocks.single.resourcePath!,
+              )
+            : null,
       );
       return true;
     }

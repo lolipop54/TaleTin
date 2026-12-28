@@ -3,7 +3,7 @@
 /// 三件事：
 /// 1. **虚拟源**：所有资源都挂在 `https://gtbook.internal/<bookId>/<版本>/<归档内路径>`。
 ///    域名不存在，每个请求都由拦截器直接应答（本地字节或 404），因此书里写的外网
-///    图片、外链样式也不会有任何真实网络请求（docs/原书排版260929-261016/原书排版模式实现计划.md 3.2）。
+///    图片、外链样式也不会有任何真实网络请求。
 /// 2. **解出内容落盘**：章节净化后、字体解混淆后写 `cache/original/...`，
 ///    属可重建缓存（设计文档 7.3）。这是必须的：归档层「一个条目只能读一次」
 ///    （见 [EpubSourceReader.readEntry]），不落盘第二次请求就没法应答。
@@ -110,7 +110,10 @@ class EpubSourceRepository {
     );
   }
 
-  Future<void Function()> prepareContentChange(String bookId) async {
+  Future<void Function()> prepareContentChange(
+    String bookId, {
+    bool deleting = false,
+  }) async {
     if (!_changing.add(bookId)) throw StateError('这本书正在更新正文');
     try {
       await _waitOpening(bookId);
@@ -119,15 +122,18 @@ class EpubSourceRepository {
         await session.close();
       }
       // bookId 与正文规则版本不会因源文件编辑而变化。关闭旧读取后清掉旧网页、字体和图片缓存。
-      final cached = Directory(p.join(cacheRoot, 'original', bookId));
-      if (await cached.exists()) await cached.delete(recursive: true);
-      for (final name in ['reading', 'mobi']) {
-        final root = p.join(cacheRoot, name);
-        final cached = Directory(p.join(root, bookId));
-        if (!p.isWithin(root, cached.path)) {
-          throw const FormatException('缓存书籍路径越界');
-        }
+      // 删除时让存储层在主库提交后统一回收，提前删除会漏算释放的空间。
+      if (!deleting) {
+        final cached = Directory(p.join(cacheRoot, 'original', bookId));
         if (await cached.exists()) await cached.delete(recursive: true);
+        for (final name in ['reading', 'mobi']) {
+          final root = p.join(cacheRoot, name);
+          final cached = Directory(p.join(root, bookId));
+          if (!p.isWithin(root, cached.path)) {
+            throw const FormatException('缓存书籍路径越界');
+          }
+          if (await cached.exists()) await cached.delete(recursive: true);
+        }
       }
       await preparations.clear(bookId);
     } catch (_) {

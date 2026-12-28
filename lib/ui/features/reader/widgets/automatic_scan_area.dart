@@ -14,10 +14,13 @@ class AutomaticScanArea extends ConsumerStatefulWidget {
   const AutomaticScanArea({super.key, required this.bookId, required this.page,
     required this.ready, required this.prepare, required this.bounds,
     required this.paper, required this.line, required this.child, this.frameBounds,
-    this.columns = 1, this.secondsPerColumn = false, this.vertical = false});
+    this.columns = 1, this.secondsPerColumn = false, this.vertical = false,
+    this.catalog, this.canFinish});
   final String bookId;
   final ScanPage page;
   final bool Function() ready;
+  final Object? catalog;
+  final bool Function()? canFinish;
   final Future<ScanPreparation> Function(ValueChanged<ui.Image> cover) prepare;
   final Rect bounds;
   final Rect? frameBounds;
@@ -42,6 +45,7 @@ class AutomaticScanAreaState extends ConsumerState<AutomaticScanArea>
   ui.Image? _cover;
   Future<void>? _flight;
   bool _running = false, _committing = false;
+  bool _waitingForContent = false;
   int _version = 0;
   double _seconds = 8;
   double get progress => _scan?.progress ?? 0;
@@ -76,8 +80,11 @@ class AutomaticScanAreaState extends ConsumerState<AutomaticScanArea>
   }
 
   Future<void> _prepare() async {
+    _waitingForContent = false;
     _automatic.reportAdvancing(false);
     final version = ++_version;
+    final catalog = widget.catalog;
+    final canFinish = widget.canFinish;
     final scan = _scan = AutomaticScan(widget.page);
     final task = scan.prepare();
     final prepared = await widget.prepare((image) {
@@ -85,6 +92,16 @@ class AutomaticScanAreaState extends ConsumerState<AutomaticScanArea>
       setState(() { _cover?.dispose(); _cover = image.clone(); });
     });
     if (!mounted || version != _version) { prepared.dispose(); return; }
+    if (prepared.commit == null &&
+        (!identical(catalog, widget.catalog) || canFinish?.call() == false)) {
+      // 当前读到的只是已扫描部分的最后一页。等章表更新再准备，不空转、
+      // 不累计阅读时间，也不让暂停和退出等待网络请求。
+      prepared.dispose();
+      setState(_release);
+      _waitingForContent = true;
+      if (!identical(catalog, widget.catalog)) _resumeAfterUpdate();
+      return;
+    }
     setState(() {
       _prepared = prepared; _cover?.dispose(); _cover = null;
       scan.prepared(task, prepared.commit == null ? null : (bookId: widget.page.bookId,
@@ -93,6 +110,21 @@ class AutomaticScanAreaState extends ConsumerState<AutomaticScanArea>
       if (!_running) scan.pause();
     });
     if (_running) _ticker.start();
+  }
+
+  void _resumeAfterUpdate() {
+    final version = _version;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _flight;
+      if (!mounted || !_running || !_waitingForContent || version != _version) return;
+      try {
+        await (_flight = _prepare().whenComplete(() => _flight = null));
+      } catch (error) {
+        if (!mounted) return;
+        _running = false;
+        _automatic.finish('自动阅读暂停：$error');
+      }
+    });
   }
 
   void _tick(Duration elapsed) {
@@ -155,6 +187,11 @@ class AutomaticScanAreaState extends ConsumerState<AutomaticScanArea>
   @override
   void didUpdateWidget(AutomaticScanArea oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_waitingForContent && _running &&
+        !identical(oldWidget.catalog, widget.catalog)) {
+      _resumeAfterUpdate();
+      return;
+    }
     if (oldWidget.page.layout != widget.page.layout ||
         (!_committing && oldWidget.page != widget.page)) {
       final active = _running;

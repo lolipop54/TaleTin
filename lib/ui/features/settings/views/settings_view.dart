@@ -101,6 +101,7 @@ class SettingsView extends ConsumerWidget {
   ) => switch (category) {
     SettingsCategory.appearance => [
       SettingsRow(
+        mainPage: true,
         label: '主题',
         value: theme.label,
         onTap: () => openSettingsPage(
@@ -116,6 +117,7 @@ class SettingsView extends ConsumerWidget {
         ),
       ),
       SettingsRow(
+        mainPage: true,
         label: '自定义封面',
         onTap: () => WindowsSettingsPane.contains(context)
             ? openSettingsPage(
@@ -136,6 +138,7 @@ class SettingsView extends ConsumerWidget {
     ],
     SettingsCategory.reading => [
       SettingsRow(
+        mainPage: true,
         label: '字体与排版',
         onTap: () => openSettingsPage(
           context,
@@ -145,6 +148,7 @@ class SettingsView extends ConsumerWidget {
       ),
       if (offlineDictionaryIncluded)
         SettingsRow(
+          mainPage: true,
           label: '词典',
           onTap: () => openSettingsPage(
             context,
@@ -153,6 +157,7 @@ class SettingsView extends ConsumerWidget {
           ),
         ),
       SettingsRow(
+        mainPage: true,
         label: '更多设置',
         onTap: () => openSettingsPage(
           context,
@@ -162,8 +167,9 @@ class SettingsView extends ConsumerWidget {
       ),
     ],
     SettingsCategory.data => [
-      SettingsRow(label: '导出错误日志', onTap: exportErrorLog),
+      SettingsRow(mainPage: true, label: '导出错误日志', onTap: exportErrorLog),
       SettingsRow(
+        mainPage: true,
         label: '阅读统计设置',
         onTap: () => openSettingsPage(
           context,
@@ -172,6 +178,7 @@ class SettingsView extends ConsumerWidget {
         ),
       ),
       SettingsRow(
+        mainPage: true,
         label: '存储占用',
         onTap: () => openSettingsPage(
           context,
@@ -182,6 +189,7 @@ class SettingsView extends ConsumerWidget {
         ),
       ),
       SettingsRow(
+        mainPage: true,
         label: '导出备份',
         onTap: () => openSettingsPage(
           context,
@@ -190,10 +198,12 @@ class SettingsView extends ConsumerWidget {
         ),
       ),
       SettingsRow(
+        mainPage: true,
         label: '恢复备份',
         onTap: () => openSettingsPage(context, const RestoreView()),
       ),
       SettingsRow(
+        mainPage: true,
         label: '导出阅读笔记',
         onTap: () => openSettingsPage(
           context,
@@ -204,15 +214,19 @@ class SettingsView extends ConsumerWidget {
     ],
     SettingsCategory.about => [
       const SettingsRow(
+        mainPage: true,
         label: '支持格式',
         value: 'EPUB · TXT · MOBI · AZW3 · PDF · CBZ · ZIP',
         scaleValueDown: true,
       ),
       SettingsRow(
+        mainPage: true,
         label: '赞赏作者',
-        onTap: () => openSettingsPage(context, AppreciationView.prepare(context)),
+        onTap: () =>
+            openSettingsPage(context, AppreciationView.prepare(context)),
       ),
       SettingsRow(
+        mainPage: true,
         label: '检查更新',
         onTap: () => openSettingsPage(
           context,
@@ -221,6 +235,7 @@ class SettingsView extends ConsumerWidget {
         ),
       ),
       SettingsRow(
+        mainPage: true,
         label: '版本、许可与隐私',
         onTap: () => openSettingsPage(
           context,

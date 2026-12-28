@@ -85,6 +85,16 @@ final _cssImportTokens = RegExp(
   caseSensitive: false,
 );
 
+/// 需要异步预取的网盘章节与本地解析器使用相同的 @import 路径规则。
+Iterable<String> importedStyleSheets(String path, String text) sync* {
+  for (final match in _cssImportTokens.allMatches(text)) {
+    final target = match.group(1) ?? match.group(2) ?? match.group(3);
+    if (target == null) continue;
+    final entry = resolveEntryPath(path, target);
+    if (entry != null) yield entry;
+  }
+}
+
 /// 按 HTML 里 `<link>`／`<style>` 的真实顺序读出全部原始 CSS。
 ///
 /// 外链文本同时放进 [cssFiles]，让 Rust 在规则原位置展开 `@import`；调用方
@@ -103,11 +113,8 @@ resolvePublicationCssSources(
   final seenImports = <String>{};
   void addImports(String path, String text) {
     // 只递归读取本章真正会展开的 @import，不把全书 CSS 都塞进每次转换的元数据。
-    for (final match in _cssImportTokens.allMatches(text)) {
-      final target = match.group(1) ?? match.group(2) ?? match.group(3);
-      if (target == null) continue;
-      final entry = resolveEntryPath(path, target);
-      if (entry == null || !seenImports.add(entry)) continue;
+    for (final entry in importedStyleSheets(path, text)) {
+      if (!seenImports.add(entry)) continue;
       final imported = resolver(entry);
       if (imported == null) continue;
       files[entry] = imported;

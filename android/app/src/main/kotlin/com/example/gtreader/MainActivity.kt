@@ -32,6 +32,7 @@ import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : AudioServiceActivity(), DocumentPicker {
     private val resumeDiagnostics by lazy { AppResumeDiagnostics(this) }
     private var privateAuth: PrivateAuth? = null
+    private var cloudChannel: CloudChannel? = null
 
     // 诊断包只记触摸边界，对照 Android 收到事件与 Flutter 接到事件的时差。
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -95,6 +96,7 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
 
     override fun onDestroy() {
         privateAuth?.dispose()
+        cloudChannel?.dispose()
         resumeDiagnostics.destroy()
         ReaderTurnLog.detach()
         PageCapture.setForeground(false)
@@ -151,6 +153,7 @@ class MainActivity : AudioServiceActivity(), DocumentPicker {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         privateAuth = PrivateAuth(this, flutterEngine.dartExecutor.binaryMessenger)
+        cloudChannel = CloudChannel(this, flutterEngine)
         ExternalBookOpen.register(flutterEngine)
         PictureRegions.register(flutterEngine)
         backupDocuments = BackupDocuments(this, flutterEngine)

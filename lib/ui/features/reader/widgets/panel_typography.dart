@@ -1,4 +1,5 @@
 import 'package:taletin/ui/core/widgets/gt_button.dart';
+import 'package:taletin/ui/core/widgets/gt_press_surface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -243,32 +244,34 @@ class PanelTypography extends ConsumerWidget {
     showTooltipOnWindows: false,
     borderRadius: BorderRadius.circular(24),
     onPressed: onTap,
-    child: Container(
-      constraints: const BoxConstraints(minHeight: 44),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    child: GtPressSurface(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
         color: context.gtColors.subtle,
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GtText.body(context.gtColors.textPrimary)
-                  .copyWith(fontSize: 13),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 44),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GtText.body(context.gtColors.textPrimary)
+                    .copyWith(fontSize: 13),
+              ),
             ),
-          ),
-          const SizedBox(width: 4),
-          GtIcon(
-            GtIcons.chevronRight,
-            size: 16,
-            color: context.gtColors.textSecondary,
-          ),
-        ],
+            const SizedBox(width: 4),
+            GtIcon(
+              GtIcons.chevronRight,
+              size: 16,
+              color: context.gtColors.textSecondary,
+            ),
+          ],
+        ),
       ),
     ),
   );

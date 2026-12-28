@@ -1,5 +1,6 @@
 import java.io.FileInputStream
 import java.util.Properties
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.Base64
 import groovy.json.JsonOutput
@@ -49,6 +50,8 @@ val includeReadingFonts = enabledByDefault("GT_INCLUDE_PRESET_FONTS")
 val offlineDictionaryIncluded = enabledByDefault("GT_INCLUDE_OFFLINE_DICTIONARY").get()
 
 android {
+    // 由 Android 在安装时解压 .so，减少 APK 传输体积。字体仍按下方规则独立处理。
+    packaging.jniLibs.useLegacyPackaging = true
     // 仅让补字用的霞鹜文楷可直接映射。Flutter 将中文文件名以 UTF-8 百分号编码写进 APK。
     androidResources.noCompress += "%E9%9C%9E%E9%B9%9C%E6%96%87%E6%A5%B7.ttf"
     namespace = "com.example.gtreader"
@@ -125,8 +128,16 @@ kotlin {
 }
 
 dependencies {
+    if (enabledByDefault("GT_INCLUDE_OPENLIST").get()) {
+        val openList = rootProject.file("../tools/openlist/dist/openlist.aar")
+        check(openList.isFile) {
+            "请先按 tools/openlist/README.md 构建 OpenList，或指定 --dart-define=GT_INCLUDE_OPENLIST=false"
+        }
+        implementation(files(openList))
+    }
     // 后台执行 WebView 启动中允许离开界面线程的部分，不创建空白页面预热。
-    if (originalLayoutIncluded) implementation("androidx.webkit:webkit:1.16.0")
+    // 百度授权也需要独立的 WebView Profile；简化排版包同样要保留。
+    implementation(if (originalLayoutIncluded) "androidx.webkit:webkit:1.16.0" else "androidx.webkit:webkit:1.15.0")
     // pigeon 生成的 Kotlin 代码用 suspend 函数回调 Dart（见 TtsApi.g.kt），
     // 需要协程运行时。这是编译期硬依赖，不是可选项：不加这一行
     // com.example.gtreader.tts.TtsApi.g.kt 根本编译不过。
@@ -249,6 +260,15 @@ val verifyReleaseApk = tasks.register("verifyReleaseApk") {
                 check(missing.isEmpty()) {
                     "${apk.name} 缺少启动必需文件：${missing.joinToString()}。" +
                         "请确认没有构建期间清理缓存，并重新构建。"
+                }
+                // 手工核对旧包时仍允许未压缩的库，新构建则逐个验证最终 APK。
+                if (apkToVerify == null) {
+                    val uncompressed = zip.entries().asSequence().filter {
+                        it.name.startsWith("lib/") && it.name.endsWith(".so") && it.method != ZipEntry.DEFLATED
+                    }.map { it.name }.toList()
+                    check(uncompressed.isEmpty()) {
+                        "${apk.name} 中这些原生库未压缩：${uncompressed.joinToString()}"
+                    }
                 }
                 // 内置端侧 TTS 已退役，最终包不得残留模型或推理库。
                 val retiredTts = zip.entries().asSequence().filter {

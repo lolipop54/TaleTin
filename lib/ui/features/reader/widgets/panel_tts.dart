@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../domain/models/tts_state.dart';
+import '../../../../domain/models/book.dart';
+import '../../../../domain/services/toc_entry_index.dart';
 import '../view_models/listening_panel_view_model.dart';
 import '../view_models/listening_view_state.dart';
 import '../view_models/reader_session_view_model.dart';
@@ -32,6 +34,36 @@ class PanelTts extends ConsumerWidget {
     final all = ref.watch(listeningViewStateProvider).value;
     final speech = all?.bookId == id ? all! : const ListeningState();
     final commands = ref.watch(listeningPanelProvider(id));
+    var chapterTitle = speech.chapterTitle.isEmpty
+        ? session?.chapter.title ?? ''
+        : speech.chapterTitle;
+    if (session != null &&
+        session.book.format == BookFormat.txt &&
+        (!speech.hasSession ||
+            !speech.followReading ||
+            speech.chapterTitle.isEmpty)) {
+      final entries = ref.watch(progressTitlesProvider(id)).value;
+      final start = ref
+          .read(readerSessionProvider(id).notifier)
+          .listeningStartAnchor;
+      chapterTitle = session.book.title;
+      if (entries != null && entries.isNotEmpty) {
+        final selected = entries.indexWhere(
+          (e) =>
+              e.chapterId == start?.chapterId &&
+              e.anchorId == 'gt-txt:${start?.blockId}',
+        );
+        final index = selected >= 0
+            ? selected
+            : tocEntryIndexAt(
+                entries,
+                position: session.tocContentProgress,
+                chapterId: session.chapter.id,
+                allowAnchorTolerance: false,
+              );
+        chapterTitle = entries[index].title;
+      }
+    }
     final ready = session != null && all != null;
     final canPlay =
         all?.voice != null &&
@@ -52,9 +84,7 @@ class PanelTts extends ConsumerWidget {
                 children: [
                   const SizedBox(height: GtSpacing.s2),
                   Text(
-                    speech.chapterTitle.isEmpty
-                        ? session.chapter.title
-                        : speech.chapterTitle,
+                    chapterTitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GtText.body(colors.textSecondary)

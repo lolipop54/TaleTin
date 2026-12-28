@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/diagnostics/app_errors.dart';
+import '../../core/diagnostics/cloud_opening_trace.dart';
 import '../../core/diagnostics/reader_work_trace.dart';
 import '../../domain/models/book.dart';
 import '../../domain/models/book_document.dart';
@@ -17,9 +18,23 @@ import '../../engine/styles/css_layout_styles.dart';
 import '../../platform/reading_font_binding.dart';
 import 'epub_source_repository.dart';
 
+typedef FontResourceReader =
+    Future<({Uint8List bytes, String digest})?> Function(
+      String entry, {
+      required void Function() onAbsent,
+    });
+
 /// 从当前章的 CSS 找到实际需要的书内字体。读取、解混淆和缓存沿用书籍资源服务。
 class PublicationFontLoader {
-  PublicationFontLoader(this._openSource, {this.sourceIdentity});
+  PublicationFontLoader(
+    this._openSource, {
+    this.sourceIdentity,
+    this.activeResources,
+  });
+
+  // 只借用当前打开的书，关闭和版本校验归阅读会话。缓存键不持有网盘连接。
+  final ({Object identity, FontResourceReader read})? Function(String)?
+  activeResources;
 
   final Future<EpubSourceSession?> Function(String) _openSource;
   final Future<Object?> Function(String, Book?)? sourceIdentity;
@@ -90,9 +105,11 @@ class PublicationFontLoader {
           if (names.contains(name.toLowerCase())) raw,
     ];
     if (faces.isEmpty) return PublicationFontSet.empty;
+    final resources = activeResources?.call(bookId);
     final identity = (
       bookId,
-      await sourceIdentity?.call(bookId, _reading[bookId]?.book) ??
+      resources?.identity ??
+          await sourceIdentity?.call(bookId, _reading[bookId]?.book) ??
           (_localSources[source] ??= Object()),
     );
     final key = (identity, jsonEncode(faces));
@@ -101,9 +118,18 @@ class PublicationFontLoader {
       identity,
       faces,
       source is EpubSourceSession ? source : null,
+      resources?.read,
     );
     try {
-      return await task;
+      final result = await task;
+      if (resources != null && CloudOpeningTrace.enabled) {
+        CloudOpeningTrace.mark(
+          'fonts-ready',
+          faces.length,
+          result.families.length,
+        );
+      }
+      return result;
     } finally {
       if (identical(_pending[key], task)) _pending.remove(key);
     }
@@ -114,6 +140,7 @@ class PublicationFontLoader {
     Object sourceKey,
     List<Map> faces,
     EpubSourceSession? borrowedSource,
+    FontResourceReader? resourceReader,
   ) async {
     EpubSourceSession? source;
     final window = _reading[bookId];
@@ -150,14 +177,17 @@ class PublicationFontLoader {
             final task = _pendingResources[key] ??= () async {
               // The popup already holds its chapter session until it opens.
               // Borrow it without closing or parking it in the font window.
-              final archive =
-                  borrowedSource ??
-                  (source ??=
-                      window?.take(sourceKey) ?? await _openSource(bookId));
-              if (archive == null) return null;
+              final read =
+                  resourceReader ??
+                  (borrowedSource ??
+                          (source ??=
+                              window?.take(sourceKey) ??
+                              await _openSource(bookId)))
+                      ?.fontResource;
+              if (read == null) return null;
               var unusable = false;
               final value = await _registerResource(
-                archive,
+                read,
                 entry,
                 () => unusable = true,
               );
@@ -226,12 +256,12 @@ class PublicationFontLoader {
   }
 
   Future<String?> _registerResource(
-    EpubSourceSession source,
+    FontResourceReader read,
     String entry,
     void Function() onUnusable,
   ) async {
     try {
-      final data = await source.fontResource(entry, onAbsent: onUnusable);
+      final data = await read(entry, onAbsent: onUnusable);
       if (data == null) return null;
       final bytes = data.bytes;
       if (bytes.length < 12) {

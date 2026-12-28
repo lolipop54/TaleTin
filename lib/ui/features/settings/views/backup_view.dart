@@ -15,71 +15,101 @@ import '../../../../data/services/backup_snapshot.dart';
 import '../../bookshelf/widgets/private_pin.dart';
 import '../widgets/settings_progress.dart';
 
-class BackupView extends ConsumerWidget {
+class BackupView extends ConsumerStatefulWidget {
   const BackupView({super.key});
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(backupViewProvider);
-    final vm = ref.read(backupViewProvider.notifier);
-    final manifest = state.snapshot?.manifest;
-    Future<void> save([BackupSnapshot? saved]) async {
-      final snapshot = saved ?? state.snapshot!;
-      if (snapshot.manifest.storageVersion == 3) {
-        final Map<String, dynamic>? original, current;
-        try {
-          original = snapshot.savedPassword();
-          current = await ref.read(privatePasswordProvider).read();
-        } catch (e, stack) {
-          AppErrors.report(e, stack, operation: '读取备份密码失败');
-          return;
-        }
-        if (!context.mounted) return;
+  ConsumerState<BackupView> createState() => _BackupViewState();
+}
+
+class _BackupViewState extends ConsumerState<BackupView> {
+  bool _choosing = false;
+
+  Future<void> _save([BackupSnapshot? saved]) async {
+    final state = ref.read(backupViewProvider);
+    if (_choosing || state.busy) return;
+    setState(() => _choosing = true);
+    try {
+      final vm = ref.read(backupViewProvider.notifier);
+      var snapshot = saved ?? state.snapshot!;
+      if (snapshot.manifest.storageVersion < 3) {
+        await vm.save(snapshot, ordinaryOnly: false);
+        return;
+      }
+
+      // 格式 3 也可能只剩密码记录。只有快照中仍有隐私书时才询问。
+      final info = await snapshot.privacy();
+      if (!mounted) return;
+      if (!info.hasBooks) {
+        await vm.save(snapshot, ordinaryOnly: true);
+        return;
+      }
+
+      final original = info.password;
+      final include = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => GtDialog(
+          kind: GtDialogKind.warning,
+          title: Text(original == null ? '隐私分组未设置密码' : '选择备份范围'),
+          content: Text(
+            original == null
+                ? '是否直接导出隐私分组？ZIP 备份未加密，其他工具可以读取其中的原书和笔记。'
+                : 'ZIP 备份未加密，其他工具可以读取其中的原书和笔记。',
+          ),
+          actions: [
+            GtDialogAction(
+              label: '仅导出普通书籍',
+              onPressed: () => Navigator.pop(ctx, false),
+            ),
+            GtDialogAction(
+              label: original == null ? '直接导出全部' : '包含隐私分组',
+              onPressed: () => Navigator.pop(ctx, true),
+            ),
+            GtDialogAction(label: '取消', onPressed: () => Navigator.pop(ctx)),
+          ],
+        ),
+      );
+      if (!mounted || include == null) return;
+      if (include && original != null) {
+        final password = ref.read(privatePasswordProvider);
+        final current = await password.read();
+        if (!mounted) return;
+        final different = original['salt'] != current?['salt'];
         final group = await ref
             .read(bookGroupRepositoryProvider)
             .privateGroup();
-        if (!context.mounted) return;
-        final different =
-            original != null && original['salt'] != current?['salt'];
-        if (!await verifyPrivate(
-              context,
-              ref,
-              different ? '快照原分组密码' : group.name,
-              saved: different ? original : null,
-            ) ||
-            !context.mounted) {
-          return;
-        }
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => GtDialog(
-            kind: GtDialogKind.warning,
-            title: const Text('导出隐私数据？'),
-            content: const Text('ZIP 备份未加密，其他工具可以读取其中的原书和笔记。'),
-            actions: [
-              GtDialogAction(
-                label: '取消',
-                onPressed: () => Navigator.pop(ctx, false),
-              ),
-              GtDialogAction(
-                label: '继续导出',
-                onPressed: () => Navigator.pop(ctx, true),
-              ),
-            ],
-          ),
+        if (!mounted) return;
+        final verified = await verifyPrivate(
+          context,
+          ref,
+          different ? '快照原分组密码' : group.name,
+          saved: different ? original : null,
         );
-        if (!context.mounted || confirmed != true) return;
-        // 准备之后首次设密或找回密码时，重新生成快照才能把最新校验资料一起带走。
+        if (!mounted || !verified) return;
+        // 使用找回密码时只允许导出重新准备成功的快照。取消不算错误，
+        // 但也绝不能拿重新准备前的旧书库继续打包。
         if (saved == null &&
-            original?['salt'] !=
-                (await ref.read(privatePasswordProvider).read())?['salt']) {
-          if (!context.mounted) return;
-          await vm.prepare();
-          if (!context.mounted || ref.read(backupViewProvider).failed) return;
+            !different &&
+            original['salt'] != (await password.read())?['salt']) {
+          if (!mounted) return;
+          final refreshed = await vm.prepare();
+          if (!mounted || refreshed == null) return;
+          snapshot = refreshed;
         }
       }
-      await vm.save(saved);
+      await vm.save(snapshot, ordinaryOnly: !include);
+    } catch (error, stack) {
+      AppErrors.report(error, stack, operation: '确认备份范围失败');
+    } finally {
+      if (mounted) setState(() => _choosing = false);
     }
+  }
 
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(backupViewProvider);
+    final vm = ref.read(backupViewProvider.notifier);
+    final manifest = state.snapshot?.manifest;
+    final locked = state.busy || _choosing;
     final saved = ref.watch(savedBackupsProvider);
     final c = context.gtColors;
     // 操作结果用短提示，不在按钮之间临时插入文字。
@@ -155,12 +185,12 @@ class BackupView extends ConsumerWidget {
                       const SizedBox(height: 12),
                     ],
                     GtButton.outlined(
-                      onPressed: state.busy ? null : vm.prepare,
+                      onPressed: locked ? null : vm.prepare,
                       child: Text(manifest == null ? '准备备份' : '重新准备备份'),
                     ),
                     const SizedBox(height: 8),
                     GtButton.filled(
-                      onPressed: state.busy || manifest == null ? null : save,
+                      onPressed: locked || manifest == null ? null : _save,
                       child: const Text('选择位置并保存'),
                     ),
                     if (state.busy && state.canCancel)
@@ -196,23 +226,23 @@ class BackupView extends ConsumerWidget {
                                 .copyWith(fontSize: 13),
                           ),
                           subtitle: Text(
-                            '${snapshot.manifest.bookCount} 本书 · ${formatBytes(snapshot.manifest.totalBytes)}',
+                            '${snapshot.bookCount} 本书 · ${formatBytes(snapshot.manifest.totalBytes)}',
                             style: GtText.caption(c.textSecondary),
                           ),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               GtButton(
-                                onPressed: state.busy
+                                onPressed: locked
                                     ? null
-                                    : () => save(snapshot),
+                                    : () => _save(snapshot),
                                 child: const Text('导出'),
                               ),
                               GtButton(
                                 style: TextButton.styleFrom(
                                   foregroundColor: c.danger,
                                 ),
-                                onPressed: state.busy
+                                onPressed: locked
                                     ? null
                                     : () async {
                                         final accepted = await showDialog<bool>(

@@ -16,7 +16,8 @@ class ListeningProgress {
     if (book == null || book.contentVersion != locator.contentVersion) {
       throw StateError('听书正文版本已变化');
     }
-    final chapters = await books.chaptersOf(book.id);
+    final catalog = contents.session(book.id)?.current.value;
+    final chapters = catalog?.chapters ?? await books.chaptersOf(book.id);
     final index = chapters.indexWhere((c) => c.id == locator.chapterId);
     if (index < 0) throw StateError('听书章节已不存在');
     final content = await contents.chapter(
@@ -30,7 +31,7 @@ class ListeningProgress {
       progressBasis: ReadingProgressBasis.content,
       progress: bookProgressAt(
         chapters,
-        book.textLength,
+        catalog?.textLength ?? book.textLength,
         index,
         fractionOfLocator(
           content: content,
