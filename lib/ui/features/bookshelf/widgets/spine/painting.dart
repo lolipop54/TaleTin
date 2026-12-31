@@ -44,13 +44,14 @@ class _Art extends CustomPainter {
       points[0],
       points[2],
     ).expandToInclude(Rect.fromPoints(points[1], points[3]));
+    final shadowHeight = b.h * b.heightScale;
     c.drawImageRect(
       cache.shadow,
       const Rect.fromLTWH(0, 0, 128, 64),
       Rect.fromCenter(
-        center: base.center + Offset(b.h * .068, -b.h * .016),
-        width: base.width + b.h * .32,
-        height: b.h * .145,
+        center: base.center + Offset(shadowHeight * .068, -shadowHeight * .016),
+        width: base.width + shadowHeight * .32,
+        height: shadowHeight * .145,
       ),
       paint,
     );
@@ -76,22 +77,10 @@ class _Art extends CustomPainter {
         : const Color(0xfffffcf6);
     final top = cache.paper.pages(c, b, ink);
     c.drawPath(b.spine, Paint()..color = ink);
-    final rect = b.spine.getBounds();
     // 印刷排版只使用实体宽高。整块文字与书脊使用完全相同的投影。
-    if (rect.width > .35) {
-      final denom = b.lens - b.depth;
-      final rotation = b.sine;
-      final m = Matrix4.zero()
-        ..setEntry(0, 0, b.cosine * b.lens / denom)
-        ..setEntry(0, 3, b.x * b.lens / denom)
-        ..setEntry(1, 0, -b.eye * rotation / denom)
-        ..setEntry(1, 1, b.lens / denom)
-        ..setEntry(1, 3, (b.eye - h) * b.lens / denom - b.eye)
-        ..setEntry(2, 2, 1)
-        ..setEntry(3, 0, rotation / denom)
-        ..setEntry(3, 3, 1);
+    if (b.foot[1].dx - b.foot[0].dx > .35) {
       c.save();
-      c.transform(m.storage);
+      c.transform(b.projection(forSpine: true).storage);
       final rect = Rect.fromLTWH(-t / 2, 0, t, h);
       final no = b.index % stage.count + 1;
       cache.printOn(c, (book.title, no, pale, t, h), rect, (c) {
