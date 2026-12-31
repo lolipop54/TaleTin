@@ -149,7 +149,21 @@ class EpubArchive {
     final input = InputFileStream(path);
     final Archive archive;
     try {
-      archive = ZipDecoder().decodeStream(input);
+      archive = ZipDecoder().decodeStream(
+        input,
+        callback: (entry) {
+          // 流式 ZIP 的尾部尺寸可能截断。archive 会用它覆盖中央目录的值，
+          // 导入统计、延迟加载的图片和正文读取都按中央目录里的大小检查。
+          final raw = entry.rawContent;
+          if (raw is ZipFile && raw.flags & 8 != 0) {
+            final size = raw.header?.uncompressedSize;
+            if (size == null || size < 0) {
+              throw const FormatException('ZIP 目录中的文件大小无效');
+            }
+            entry.size = size;
+          }
+        },
+      );
     } catch (error) {
       input.closeSync();
       throw ImportFailure(ImportErrorCode.invalidContainer, 'ZIP 解析失败');
@@ -260,6 +274,22 @@ class EpubArchive {
     // 保留指向 ZIP 原文件的压缩条目，只返回本次解压的字节。
     // 不把解压结果挂在 ArchiveFile 上，也不 clear 掉再次读取所需的信息。
     final raw = entry.rawContent;
+    // 保留 ZipFile 上原始的尾部记录。只有两处尺寸冲突时才额外核验 CRC，
+    // 使用本次解压的完整字节，不能只验证调用方要求的文件头。
+    final header = raw is ZipFile ? raw.header : null;
+    final verify =
+        raw is ZipFile &&
+        header != null &&
+        (raw.uncompressedSize != header.uncompressedSize ||
+            raw.compressedSize != header.compressedSize);
+    if (verify &&
+        raw.compressionMethod == CompressionType.none &&
+        header.compressedSize != entry.size) {
+      throw ImportFailure(
+        ImportErrorCode.invalidContainer,
+        '条目长度不符：$entryPath',
+      );
+    }
     Uint8List? bytes;
     // Keep archive's ZIP indexing and encryption handling. Only replace raw
     // DEFLATE expansion; stored/BZip2 entries keep their existing behavior.
@@ -270,8 +300,17 @@ class EpubArchive {
       final position = compressed.position;
       try {
         _inflater ??= NativeInflater();
-        bytes = _inflater!.decode(compressed.toUint8List(), maxEntryBytes);
+        bytes = _inflater!.decode(
+          compressed.toUint8List(),
+          verify ? entry.size : maxEntryBytes,
+        );
       } on NativeInflateLimit {
+        if (verify && entry.size < maxEntryBytes) {
+          throw ImportFailure(
+            ImportErrorCode.invalidContainer,
+            '条目长度不符：$entryPath',
+          );
+        }
         throw const ImportFailure(ImportErrorCode.unsafeArchive, '单条资源过大');
       } on FormatException {
         throw const ImportFailure(ImportErrorCode.invalidContainer, '条目无法解压');
@@ -286,6 +325,13 @@ class EpubArchive {
     }
     if (bytes.length > maxEntryBytes) {
       throw ImportFailure(ImportErrorCode.unsafeArchive, '单条资源过大');
+    }
+    if (verify &&
+        (bytes.length != entry.size || getCrc32(bytes) != header.crc32)) {
+      throw ImportFailure(
+        ImportErrorCode.invalidContainer,
+        '条目内容校验失败：$entryPath',
+      );
     }
     _totalWritten += bytes.length;
     if (_totalWritten > maxTotalBytes) {

@@ -205,6 +205,14 @@ internal class NativeTtsEngine(
             )
         }
 
+        // 所有引擎都只合成原速音频。不要把播放器倍率再叠加到系统语速上。
+        if (tts?.setSpeechRate(1f) != TextToSpeech.SUCCESS) {
+            release()
+            return TtsInitResultDto(
+                ok = false, enginePackage = want.orEmpty(),
+                errorCode = TtsErrorCode.INIT, message = "无法设置语音合成原速",
+            )
+        }
         enginePackage = if (want != null) want else resolveDefaultEngine()
         tts?.setAudioAttributes(AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -282,11 +290,9 @@ internal class NativeTtsEngine(
         return engine.voice?.name == voiceName
     }
 
-    /** 语速倍率，相对引擎默认语速。 */
+    /** 与 stop、speak 在同一队列按顺序执行，重新开播前记住倍率即可。 */
     fun setRate(rate: Double) {
-        check(tts?.setSpeechRate(rate.toFloat()) == TextToSpeech.SUCCESS) {
-            "语速设置失败"
-        }
+        check(handler.post { audioPlayer.rate = rate.toFloat() }) { "听书播放器已关闭" }
     }
 
     /** 当前引擎是否支持该语言（BCP-47 形如 zh-CN）。 */

@@ -86,6 +86,10 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 
 # Flutter encodes --dart-define values in generated_config.cmake.
 file(READ "${FLUTTER_MANAGED_DIR}/ephemeral/generated_config.cmake" GT_CONFIG)
+# GT_WINDOWS_ISOLATED_TEST_LIBRARY=true，主窗口与 Dart 必须选择同一书库。
+if(GT_CONFIG MATCHES "R1RfV0lORE9XU19JU09MQVRFRF9URVNUX0xJQlJBUlk9dHJ1ZQ==")
+  target_compile_definitions(${BINARY_NAME} PRIVATE GT_ISOLATED_LIBRARY)
+endif()
 if(NOT GT_CONFIG MATCHES "R1RfSU5DTFVERV9PUEVOTElTVD1mYWxzZQ==")
   install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/openlist/dist/taletin_openlist.dll"

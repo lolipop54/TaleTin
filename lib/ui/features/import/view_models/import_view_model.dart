@@ -15,143 +15,105 @@ import '../../../../domain/services/book_parser.dart';
 import '../../../../domain/services/document_platform.dart';
 import '../../../../domain/use_cases/import_books.dart';
 
-/// 导入队列中的一条文件记录。
-class ImportItem {
-  const ImportItem({
-    required this.document,
-    this.format,
-    this.stage = ImportStage.waiting,
-    this.copiedBytes = 0,
-    this.parseFraction,
-    this.bookId,
-    this.failure,
-    this.note,
-    this.charset,
-    this.charsetConfident = false,
-    this.sample,
-    this.txtChoice,
-    this.coverBytes,
-  });
-
-  final PickedDocument document;
-
-  /// 文件头探测出的真实格式；null 表示暂未探测或不支持
-  final BookFormat? format;
-  final ImportStage stage;
-
-  /// 已复制字节（复制阶段）
-  final int copiedBytes;
-
-  /// 解析进度 0–1；null 表示不定进度
-  final double? parseFraction;
-  final String? bookId;
-  final Uint8List? coverBytes;
-
-  final ImportFailure? failure;
-  final String? note;
-
-  /// TXT 识别出的编码与置信度
-  final String? charset;
-  final bool charsetConfident;
-
-  /// 供编码预览使用的文件头样本
-  final Uint8List? sample;
-
-  /// 用户在预览面板里确认过的编码与章节规则
-  final TxtImportChoice? txtChoice;
-
-  String get key => document.uri;
-
-  bool get isRunning =>
-      stage == ImportStage.copying ||
-      stage == ImportStage.parsing ||
-      stage == ImportStage.committing;
-
-  bool get isTxt => format == BookFormat.txt;
-
-  /// 「已选 3 本 · 128 MB」中的体积部分
-  String get sizeLabel => _formatBytes(document.sizeBytes);
-
-  /// 复制进度 0–1；大小未知时为 null
-  double? get copyFraction {
-    final total = document.sizeBytes;
-    if (total == null || total <= 0) return null;
-    return (copiedBytes / total).clamp(0.0, 1.0);
-  }
-
-  ImportItem copyWith({
-    BookFormat? format,
-    ImportStage? stage,
-    int? copiedBytes,
-    double? parseFraction,
-    String? bookId,
-    ImportFailure? failure,
-    bool clearFailure = false,
-    String? note,
-    bool clearNote = false,
-    String? charset,
-    bool? charsetConfident,
-    Uint8List? sample,
-    TxtImportChoice? txtChoice,
-    Uint8List? coverBytes,
-  }) {
-    return ImportItem(
-      document: document,
-      format: format ?? this.format,
-      stage: stage ?? this.stage,
-      copiedBytes: copiedBytes ?? this.copiedBytes,
-      parseFraction: parseFraction ?? this.parseFraction,
-      bookId: bookId ?? this.bookId,
-      failure: clearFailure ? null : (failure ?? this.failure),
-      note: clearNote ? null : (note ?? this.note),
-      charset: charset ?? this.charset,
-      charsetConfident: charsetConfident ?? this.charsetConfident,
-      sample: sample ?? this.sample,
-      txtChoice: txtChoice ?? this.txtChoice,
-      coverBytes: coverBytes ?? this.coverBytes,
-    );
-  }
-}
-
-/// 导入页状态。
-class ImportState {
-  const ImportState({
-    this.items = const [],
-    this.picking = false,
-    this.running = false,
-  });
-
-  final List<ImportItem> items;
-
-  /// 正在等待系统选择器返回
-  final bool picking;
-
-  /// 队列里还有任务在跑
-  final bool running;
-
-  int get totalBytes =>
-      items.fold(0, (sum, item) => sum + (item.document.sizeBytes ?? 0));
-
-  String get summary => '已选 ${items.length} 本 · ${_formatBytes(totalBytes)}';
-
-  ImportState copyWith({
-    List<ImportItem>? items,
-    bool? picking,
-    bool? running,
-  }) {
-    return ImportState(
-      items: items ?? this.items,
-      picking: picking ?? this.picking,
-      running: running ?? this.running,
-    );
-  }
-
-  /// 需要用户在导入前确认编码的 TXT（自动识别结果不确定）
-  List<ImportItem> get pendingTxtConfirmation =>
-      items.where((i) => i.isTxt && !i.charsetConfident).toList();
-}
+part 'import_state.dart';
 
 class ImportViewModel extends Notifier<ImportState> {
+  final _selections = <_ImportBatch>[];
+
+  void _publishBatches({List<ImportItem>? items}) {
+    state = state.copyWith(
+      items: items,
+      batches: [for (final batch in _selections) batch.progress],
+      running:
+          _selections.isNotEmpty || _running.isNotEmpty || _batches.isNotEmpty,
+    );
+  }
+
+  void cancelFolders() {
+    final folder = state.folderProgress;
+    if (folder != null) cancelBatch(folder.id);
+  }
+
+  void cancelBatch(Object id) {
+    final batch = _selections.where((b) => b.id == id).firstOrNull;
+    if (batch == null || batch.stopping) return;
+    batch.stopping = true;
+    // 一次移除本批还没完成的占位，避免逐本重建书架。提交中的书安全收尾。
+    final keep = <ImportItem>[];
+    final pending = <String>[];
+    for (final item in state.items) {
+      if (!batch.keys.contains(item.key) ||
+          item.stage.isFinished ||
+          item.stage == ImportStage.committing) {
+        keep.add(item);
+        continue;
+      }
+      batch.cancel.cancel(item.key);
+      if (item.bookId case final String bookId) pending.add(bookId);
+    }
+    if (pending.isNotEmpty) {
+      batch.cleanup = _removeUnprepared(pending)
+          .catchError((Object error, StackTrace stack) {
+            AppErrors.report(error, stack, operation: '清理已取消的导入占位失败');
+          });
+    }
+    _publishBatches(items: keep);
+  }
+
+  Future<void> enqueueFolders(
+    List<PickedDocument> books,
+    Map<String, String> groups,
+  ) async {
+    if (state.folderProgress != null || books.isEmpty) return;
+    if (_running.isEmpty && _batches.isEmpty) _cancel.reset();
+    final task = Completer<void>();
+    _batches.add(task);
+    final selection = _ImportBatch(books.length, folder: true);
+    _selections.add(selection);
+    _publishBatches();
+    try {
+      // 只登记当前批。整次选择保留轻量路径，避免上千份封面和进度条目常驻。
+      for (var offset = 0; offset < books.length; offset += 32) {
+        if (selection.stopping) break;
+        final batch = <PickedDocument>[];
+        for (final book in books.skip(offset).take(32)) {
+          final name = groups[p.dirname(Uri.parse(book.uri).toFilePath())];
+          batch.add(
+            name == null
+                ? book
+                : PickedDocument(
+                    uri: book.uri,
+                    name: book.name,
+                    sizeBytes: book.sizeBytes,
+                    folderGroup: name,
+                  ),
+          );
+        }
+        await _enqueue(batch, folder: selection, offset: offset);
+        final visible =
+            ref.read(libraryBooksProvider).value?.map((b) => b.id).toSet() ??
+            <String>{};
+        state = state.copyWith(
+          running: true,
+          items: [
+            for (final item in state.items)
+              if (!selection.keys.contains(item.key) ||
+                  !visible.contains(item.bookId) ||
+                  (item.stage != ImportStage.done &&
+                      item.stage != ImportStage.duplicate))
+                item,
+          ],
+        );
+        selection.keys.clear();
+      }
+    } finally {
+      _selections.remove(selection);
+      _batches.remove(task);
+      task.complete();
+      _publishBatches();
+    }
+  }
+
   final _reparseKeys = <String>{};
 
   /// 封面上的重新导入复用旧 bookId；失败重试仍走重解析，不能退回路径查重。
@@ -168,24 +130,47 @@ class ImportViewModel extends Notifier<ImportState> {
   }
 
   /// 先发布待导入条目，再后台读取；TXT 编码和章节规则使用流水线自动识别。
-  Future<void> enqueue(List<PickedDocument> documents) {
+  Future<void> enqueue(List<PickedDocument> documents) => _enqueue(documents);
+
+  Future<void> _enqueue(
+    List<PickedDocument> documents, {
+    _ImportBatch? folder,
+    int offset = 0,
+  }) async {
     if (_running.isEmpty && _batches.isEmpty) _cancel.reset();
     final existingIds =
         ref.read(libraryBooksProvider).value?.map((b) => b.id).toSet() ??
         <String>{};
-    final imported = {
+    // 登记来源期间还未进入 _running，也不能让第二次拖入抢走同一路径。
+    final claimed = {
       for (final item in state.items)
-        if (item.stage.isFinished && existingIds.contains(item.bookId))
+        if (!item.stage.isFinished || existingIds.contains(item.bookId))
           item.key,
     };
     final added = [
       for (final document in documents)
-        if (!_running.contains(document.uri) &&
-            !imported.contains(document.uri))
+        if (!_running.contains(document.uri) && claimed.add(document.uri))
           ImportItem(document: document),
     ];
-    state = state.copyWith(items: _merge(state.items, added));
-    return _registerAndRun(added);
+    if (added.isEmpty) return;
+    final items = _merge(state.items, added);
+    final batch =
+        folder ?? (documents.length > 1 ? _ImportBatch(added.length) : null);
+    if (batch == null) {
+      state = state.copyWith(items: items);
+    } else {
+      if (folder == null) _selections.add(batch);
+      batch.keys.addAll(added.map((item) => item.key));
+      _publishBatches(items: items);
+    }
+    try {
+      await _registerAndRun(added, selection: batch, offset: offset);
+    } finally {
+      if (batch != null && folder == null) {
+        _selections.remove(batch);
+        _publishBatches();
+      }
+    }
   }
 
   /// 外部打开先按来源查重，复用原书及阅读数据，不重新导入。
@@ -215,20 +200,26 @@ class ImportViewModel extends Notifier<ImportState> {
         : null;
   }
 
-  Future<void> _registerAndRun(List<ImportItem> added) async {
+  Future<void> _registerAndRun(
+    List<ImportItem> added, {
+    _ImportBatch? selection,
+    int offset = 0,
+  }) async {
+    final token = selection?.cancel ?? _cancel;
     final batch = Completer<void>();
     _batches.add(batch);
     state = state.copyWith(running: true);
     try {
       final useCase = ref.read(importBooksProvider);
       for (final item in added) {
-        if (_cancel.isCancelled(item.key)) continue;
+        if (selection?.stopping == true) break;
+        if (token.isCancelled(item.key)) continue;
         final book = await traceReaderWork(
           'import.register_source',
           () => useCase.registerSource(item.document),
           {'sourceKey': item.key.hashCode, 'bytes': item.document.sizeBytes},
         );
-        if (_cancel.isCancelled(item.key)) {
+        if (token.isCancelled(item.key)) {
           if (book?.status == BookStatus.preparing) {
             await ref.read(deleteBooksProvider).run([
               book!.id,
@@ -241,7 +232,12 @@ class ImportViewModel extends Notifier<ImportState> {
           _update(item.key, current.copyWith(bookId: book.id));
         }
       }
-      await _run(added.map((item) => item.key).toSet());
+      if (selection?.stopping == true) return;
+      await _run(
+        added.map((item) => item.key).toSet(),
+        selection: selection,
+        offset: offset,
+      );
     } catch (error, appStack) {
       AppErrors.report(error, appStack, operation: '注册导入书籍失败');
       for (final item in added) {
@@ -257,10 +253,15 @@ class ImportViewModel extends Notifier<ImportState> {
         }
       }
     } finally {
+      // 取消后等已登记的占位清理完再收起按钮，避免马上重选时读到旧记录。
+      if (selection?.cleanup case final cleanup?) await cleanup;
       _batches.remove(batch);
       batch.complete();
       state = state.copyWith(
-        running: _running.isNotEmpty || _batches.isNotEmpty,
+        running:
+            _selections.isNotEmpty ||
+            _running.isNotEmpty ||
+            _batches.isNotEmpty,
       );
     }
   }
@@ -365,22 +366,26 @@ class ImportViewModel extends Notifier<ImportState> {
   /// 流水线侧收到取消信号后会停止复制/解析，并清掉暂存目录与任务记录，
   /// 所以库里、缓存里都不会留下这次导入的任何东西。
   void cancel(String key) {
-    _cancel.cancel(key);
+    final batch = _selections.where((b) => b.keys.contains(key)).firstOrNull;
+    (batch?.cancel ?? _cancel).cancel(key);
     _remove(key);
   }
 
   /// 取消整批：尚未结束的条目全部从队列移除。
   void cancelAll() {
-    _cancel.cancelAll();
-    for (final item in state.items.where((i) => !i.stage.isFinished)) {
-      if (item.bookId case final String id) unawaited(_removeUnprepared(id));
+    for (final selection in _selections.toList()) {
+      cancelBatch(selection.id);
     }
-    state = state.copyWith(
-      items: [
-        for (final item in state.items)
-          if (item.stage.isFinished) item,
-      ],
-    );
+    _cancel.cancelAll();
+    bool keep(ImportItem item) =>
+        item.stage.isFinished || item.stage == ImportStage.committing;
+    final pending = state.items
+        .where((i) => !keep(i))
+        .map((i) => i.bookId)
+        .nonNulls
+        .toList();
+    if (pending.isNotEmpty) unawaited(_removeUnprepared(pending));
+    state = state.copyWith(items: state.items.where(keep).toList());
   }
 
   /// 重试失败或已取消的条目。
@@ -417,6 +422,8 @@ class ImportViewModel extends Notifier<ImportState> {
   Future<void> _run(
     Set<String> keys, {
     Set<String> reparseKeys = const {},
+    _ImportBatch? selection,
+    int offset = 0,
   }) async {
     final targets = [
       for (final item in state.items)
@@ -426,6 +433,7 @@ class ImportViewModel extends Notifier<ImportState> {
           item,
     ];
     if (targets.isEmpty) return;
+    final token = selection?.cancel ?? _cancel;
     final batch = Completer<void>();
     _batches.add(batch);
     final remaining = targets.map((i) => i.key).toSet();
@@ -437,11 +445,30 @@ class ImportViewModel extends Notifier<ImportState> {
         for (final item in targets)
           if (item.txtChoice != null) item.key: item.txtChoice!,
       };
-      for (final target in targets) {
+      for (final (index, target) in targets.indexed) {
+        if (selection?.stopping == true) break;
+        if (token.isCancelled(target.key)) continue;
+        if (selection != null) {
+          selection.current = offset + index + 1;
+          if (_selections.first == selection &&
+              state.batchProgress?.current != selection.current) {
+            _publishBatches();
+          }
+        }
         final result = await useCase.importOne(
           target.document,
-          onProgress: _onProgress,
-          cancel: _cancel,
+          onProgress: (event) {
+            // 多次选择共用解析队列。按实际开始的书切换，避免后来拖入的批次抢按钮。
+            if (selection != null &&
+                _selections.first != selection &&
+                !selection.stopping) {
+              _selections.remove(selection);
+              _selections.insert(0, selection);
+              _publishBatches();
+            }
+            _onProgress(event);
+          },
+          cancel: token,
           txtChoice: choices[target.key],
           reparse:
               reparseKeys.contains(target.key) ||
@@ -455,7 +482,7 @@ class ImportViewModel extends Notifier<ImportState> {
         _running.remove(result.key);
         if (result.stage == ImportStage.done) _reparseKeys.remove(result.key);
         // 取消的条目已经不在队列里，也不需要再更新状态
-        if (_cancel.isCancelled(result.key)) continue;
+        if (token.isCancelled(result.key)) continue;
         final current = _find(result.key);
         if (current == null) continue;
         _update(
@@ -471,8 +498,10 @@ class ImportViewModel extends Notifier<ImportState> {
       }
     } finally {
       _running.removeAll(remaining);
-      state = state.copyWith(running: _running.isNotEmpty);
       _batches.remove(batch);
+      state = state.copyWith(
+        running: _running.isNotEmpty || _batches.isNotEmpty,
+      );
       batch.complete();
     }
   }
@@ -557,7 +586,7 @@ class ImportViewModel extends Notifier<ImportState> {
   void _remove(String key) {
     final removed = _find(key);
     if (removed?.bookId case final String id) {
-      unawaited(_removeUnprepared(id));
+      unawaited(_removeUnprepared([id]));
     }
     state = state.copyWith(
       items: [
@@ -567,18 +596,28 @@ class ImportViewModel extends Notifier<ImportState> {
     );
   }
 
-  Future<void> _removeUnprepared(String id) async {
+  Future<void> _removeUnprepared(List<String> ids) async {
     final batch = Completer<void>();
     _batches.add(batch);
     final repository = ref.read(bookRepositoryProvider),
         delete = ref.read(deleteBooksProvider);
     try {
-      final book = await repository.findById(id);
-      if (book?.status == BookStatus.preparing) {
-        await delete.run([id], now: DateTime.now().toUtc());
+      final pending = <String>[];
+      for (final id in ids) {
+        final book = await repository.findById(id);
+        if (book?.status == BookStatus.preparing) pending.add(id);
+      }
+      if (pending.isNotEmpty) {
+        await delete.run(pending, now: DateTime.now().toUtc());
       }
     } finally {
       _batches.remove(batch);
+      if (ref.mounted &&
+          _batches.isEmpty &&
+          _selections.isEmpty &&
+          state.running) {
+        state = state.copyWith(running: false);
+      }
       batch.complete();
     }
   }

@@ -5,6 +5,8 @@ import '../../../../app/di/app_providers.dart';
 import '../../../../domain/services/shelf_books.dart';
 
 import '../../../../domain/models/book.dart';
+import '../../../../domain/models/shelf_preferences.dart';
+export '../../../../domain/models/shelf_preferences.dart' show ShelfLayout;
 import '../../../../domain/models/shelf_sort.dart';
 import 'shelf_preferences_controller.dart';
 export '../../../../domain/models/shelf_sort.dart';
@@ -22,7 +24,7 @@ class BookshelfState {
     this.savingSort = false,
     this.savingLayout = false,
     this.query = '',
-    this.gridView = true,
+    this.layout = ShelfLayout.grid,
     this.selectedIds = const <String>{},
     this.selectionMode = false,
   });
@@ -46,7 +48,8 @@ class BookshelfState {
   /// 布局设置正在写库，菜单里的布局选项暂时不可点。
   final bool savingLayout;
   final String query;
-  final bool gridView;
+  final ShelfLayout layout;
+  bool get gridView => layout == ShelfLayout.grid;
 
   /// 空选择仍保留多选面板，退出多选时统一清空勾选。
   final Set<String> selectedIds;
@@ -63,7 +66,7 @@ class BookshelfState {
     bool? savingSort,
     bool? savingLayout,
     String? query,
-    bool? gridView,
+    ShelfLayout? layout,
     Set<String>? selectedIds,
     bool? selectionMode,
   }) {
@@ -75,7 +78,7 @@ class BookshelfState {
       savingSort: savingSort ?? this.savingSort,
       savingLayout: savingLayout ?? this.savingLayout,
       query: query ?? this.query,
-      gridView: gridView ?? this.gridView,
+      layout: layout ?? this.layout,
       selectedIds: selectedIds ?? this.selectedIds,
       selectionMode: selectionMode ?? this.selectionMode,
     );
@@ -107,7 +110,7 @@ class BookshelfViewModel extends Notifier<BookshelfState> {
       if (next.hasValue) {
         state = state.copyWith(
           sort: next.requireValue.sort,
-          gridView: next.requireValue.gridView,
+          layout: next.requireValue.layout,
         );
       }
     });
@@ -116,7 +119,7 @@ class BookshelfViewModel extends Notifier<BookshelfState> {
     final saved = ref.read(shelfPreferencesProvider).value;
     return BookshelfState(
       sort: saved?.sort ?? ShelfSort.title,
-      gridView: saved?.gridView ?? true,
+      layout: saved?.layout ?? ShelfLayout.grid,
     );
   }
 
@@ -225,15 +228,18 @@ class BookshelfViewModel extends Notifier<BookshelfState> {
 
   void setQuery(String query) => state = state.copyWith(query: query);
 
-  /// 切换网格／列表布局。
+  /// 切换书架布局。
   ///
   /// 先把布局写进 preferences，成功后才发布；杀进程重进应用时
   /// 仍是用户最后选的布局。写库失败会抛出，由菜单提示并保持原布局。
-  Future<void> setGridView(bool gridView) async {
-    if (state.savingLayout || state.gridView == gridView) return;
+  Future<void> setGridView(bool gridView) =>
+      setLayout(gridView ? ShelfLayout.grid : ShelfLayout.list);
+
+  Future<void> setLayout(ShelfLayout layout) async {
+    if (state.savingLayout || state.layout == layout) return;
     state = state.copyWith(savingLayout: true);
     try {
-      await ref.read(shelfPreferencesProvider.notifier).saveGridView(gridView);
+      await ref.read(shelfPreferencesProvider.notifier).saveLayout(layout);
     } finally {
       if (ref.mounted) state = state.copyWith(savingLayout: false);
     }
@@ -241,6 +247,7 @@ class BookshelfViewModel extends Notifier<BookshelfState> {
 
   /// 长按书籍：进入多选模式并选中这一本。
   void beginSelection(String bookId) {
+    if (state.layout == ShelfLayout.spine) return;
     state = state.copyWith(
       selectionMode: true,
       selectedIds: {...state.selectedIds, bookId},

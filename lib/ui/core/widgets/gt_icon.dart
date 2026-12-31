@@ -18,6 +18,7 @@ abstract final class GtIcons {
   static const search = 'search';
   static const grid = 'grid';
   static const list = 'list';
+  static const spineShelf = 'spine-shelf';
   static const moreVertical = 'more-vertical';
   // 主导航与书架
   static const settings = 'settings';

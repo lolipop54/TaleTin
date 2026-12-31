@@ -8,6 +8,9 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "file_drop_target.cpp"
+  "book_activation.cpp"
+  "book_activation_access.cpp"
+  "file_associations.cpp"
   "picture_regions.cpp"
   "windows_listening.cpp"
   "windows_speech_player.cpp"
@@ -43,8 +46,14 @@ target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "windowsapp.lib" "wtsapi32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "comctl32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "crypt32.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "shlwapi.lib" "advapi32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "windowscodecs.lib" "ole32.lib" "shell32.lib" "uuid.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# 32 位 NSIS 无法可靠枚举 64 位阅读器映射的 DLL。检查程序跟随阅读器架构，
+# 单独输出，避免进入应用目录和便携包。
+add_subdirectory("../installer" "installer")
+add_dependencies(${BINARY_NAME} taletin_lock_check)

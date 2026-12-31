@@ -13,7 +13,11 @@ class PickedDocument {
     required this.uri,
     required this.name,
     this.sizeBytes,
+    this.folderGroup,
   });
+
+  /// 仅由文件夹导入指定，解析成功才写入分组。
+  final String? folderGroup;
 
   /// SAF 文档 URI 或应用内浏览产生的 file URI
   final String uri;

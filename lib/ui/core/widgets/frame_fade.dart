@@ -19,6 +19,11 @@ ui.Image? captureFlutterFrame(GlobalKey key) {
   );
 }
 
+/// 除了 Image，子组件绘制的内容也可能依赖异步资源。只在切换画面时等待。
+abstract interface class FrameFadeParticipant {
+  Future<void> prepareForFade();
+}
+
 class FrameFade extends StatefulWidget {
   const FrameFade({
     super.key,
@@ -99,6 +104,11 @@ class FrameFadeState extends State<FrameFade>
       final bounds = _boundary.currentContext!.findRenderObject()! as RenderBox;
       final pending = <Future<void>>[];
       void collect(Element node) {
+        if (node case StatefulElement(
+          state: final FrameFadeParticipant participant,
+        )) {
+          pending.add(participant.prepareForFade());
+        }
         if (node.widget case Image image) {
           final box = node.findRenderObject();
           if (box is RenderBox &&

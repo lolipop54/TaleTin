@@ -63,10 +63,22 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
                                     require(extensions.isNotEmpty() && extensions.all {
                                         it in browsableExtensions })
                                     val dir = checkedFile(call.argument<String>("path")!!)
-                                    val children = dir.listFiles()
-                                        ?: error("无法读取这个文件夹，请检查权限或重新选择")
-                                    children.filter { supported(it, extensions) }.map {
-                                        entry(it, call.argument<Boolean>("counts") == true, extensions)
+                                    val counts = call.argument<Boolean>("counts") == true
+                                    if (Build.VERSION.SDK_INT >= 26 && "epub" in extensions) {
+                                        // 目录浏览也按项读取，避免同时持有全部 File 和筛选后的列表。
+                                        java.nio.file.Files.newDirectoryStream(dir.toPath()).use { stream ->
+                                            stream.mapNotNull {
+                                                val child = it.toFile()
+                                                if (supported(child, extensions)) entry(child, counts, extensions)
+                                                else null
+                                            }
+                                        }
+                                    } else {
+                                        val children = dir.listFiles()
+                                            ?: error("无法读取这个文件夹，请检查权限或重新选择")
+                                        children.filter { supported(it, extensions) }.map {
+                                            entry(it, counts, extensions)
+                                        }
                                     }
                                 }
                                 "delete" -> {
@@ -154,6 +166,31 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
         }
     }
 
+    // 普通目录保留原计数。只为预览数量不应遍历几万项，超限显示文件夹而非错误数字。
+    private fun childCount(file: File, extensions: Set<String>): Int {
+        if ("epub" in extensions) {
+            if (Build.VERSION.SDK_INT >= 26) {
+                return try {
+                    java.nio.file.Files.newDirectoryStream(file.toPath()).use { stream ->
+                        var visited = 0
+                        var count = 0
+                        for (path in stream) {
+                            if (++visited > 512) return@use -2
+                            if (supported(path.toFile(), extensions)) count++
+                        }
+                        count
+                    }
+                } catch (_: java.io.IOException) { -2 }
+                  catch (_: java.nio.file.DirectoryIteratorException) { -2 }
+                  catch (_: SecurityException) { -2 }
+            }
+            // 旧系统没有目录流，避免为显示计数整批加载子目录。
+            return -2
+        }
+        return file.listFiles()?.count { supported(it, extensions) &&
+            (extensions.none { ext -> ext in setOf("ttf", "otf", "ttc") } || it.isFile) } ?: -1
+    }
+
     private fun entry(file: File, counts: Boolean,
         extensions: Set<String> = setOf("txt", "epub", "mobi", "azw3", "pdf", "cbz", "zip"),
         info: StructStat? = try { Os.stat(file.path) } catch (_: ErrnoException) { null },
@@ -170,9 +207,7 @@ class LocalBookFiles(private val activity: Activity, engine: FlutterEngine) {
             "directory" to directory, "size" to (info?.st_size ?: 0L),
             "modified" to modified, "sortName" to sortName,
             "stamp" to (info?.let { stamp(it) } ?: ""),
-            "count" to if (counts && directory)
-                (file.listFiles()?.count { supported(it, extensions) &&
-                    (extensions.none { ext -> ext in setOf("ttf", "otf", "ttc") } || it.isFile) } ?: -1) else -1)
+            "count" to if (counts && directory) childCount(file, extensions) else -1)
     }
 
     /** 每个子项只查一次属性。null 表示目录暂时不可读，空列表表示确实没有候选。 */

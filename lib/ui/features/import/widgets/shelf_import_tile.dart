@@ -88,10 +88,12 @@ class ShelfImportTile extends ConsumerWidget {
     required this.book,
     required this.item,
     this.listMode = false,
+    this.titleMaxLines,
   });
   final Book book;
   final ImportItem item;
   final bool listMode;
+  final int? titleMaxLines;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // 阶段权重只表示处理完成度，不估计剩余时间；入库完成前最多99%。
@@ -217,7 +219,13 @@ class ShelfImportTile extends ConsumerWidget {
             ),
           ),
           const SizedBox(width: GtSpacing.s3),
-          Expanded(child: Text(book.title)),
+          Expanded(
+            child: Text(
+              book.title,
+              maxLines: titleMaxLines,
+              overflow: titleMaxLines == null ? null : TextOverflow.ellipsis,
+            ),
+          ),
         ],
       ),
     );

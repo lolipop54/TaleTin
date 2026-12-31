@@ -8,16 +8,34 @@ import android.os.SystemClock
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
-/** 只查询本应用媒体服务；焦点仍统一由 audio_session 管理。 */
-class ListeningMediaChannel(context: Context, messenger: BinaryMessenger) {
+/** 焦点仍由 audio_session 管理。共存时独立监听电话和耳机，生命周期跟随播放。 */
+class ListeningMediaChannel(context: Context, messenger: BinaryMessenger, hold: () -> Unit) {
     private val channel = MethodChannel(messenger, "gtreader/listening_media")
     private val handler = Handler(Looper.getMainLooper())
     private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    private val interruptions = MixingInterruptions(context, handler) { id ->
+        // 系统即将切到扬声器时先在本机按住，随后由同一个听书控制器暂停并保存位置。
+        hold()
+        channel.invokeMethod("pauseMixing", id)
+    }
 
     init {
         channel.setMethodCallHandler { call, result ->
-            if (call.method != "awaitForeground") result.notImplemented()
-            else awaitForeground(SystemClock.elapsedRealtime() + 5000, result)
+            when (call.method) {
+                "awaitForeground" -> awaitForeground(SystemClock.elapsedRealtime() + 5000, result)
+                "watchMixing" -> {
+                    val id = call.arguments as Int?
+                    if (id == null) {
+                        interruptions.stop()
+                        result.success(null)
+                    } else if (interruptions.start(id)) {
+                        result.success(null)
+                    } else {
+                        result.error("call_active", "响铃或通话期间无法开始听书", null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
         }
     }
 
@@ -35,6 +53,7 @@ class ListeningMediaChannel(context: Context, messenger: BinaryMessenger) {
     }
 
     fun dispose() {
+        interruptions.stop()
         channel.setMethodCallHandler(null)
         handler.removeCallbacksAndMessages(null)
     }

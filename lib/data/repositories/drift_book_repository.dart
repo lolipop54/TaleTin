@@ -5,6 +5,7 @@
 library;
 
 import 'dart:convert';
+import 'folder_import_group.dart';
 
 import '../../domain/services/content_session.dart';
 
@@ -403,6 +404,7 @@ class DriftBookRepository implements BookRepository {
   @override
   Future<void> commitImport(ImportCommit commit) => _db.transaction(() async {
     await _db.into(_db.books).insert(bookToCompanion(commit.book));
+    await assignFolderGroup(_db, commit);
     if (commit.book.sourceFileName != null) {
       await _db
           .into(_db.preferences)
@@ -428,6 +430,10 @@ class DriftBookRepository implements BookRepository {
     final id = commit.book.id;
     final edited = await _loadEditedInfo(id);
     var updated = bookToCompanion(commit.book);
+    if (commit.folderGroup != null) {
+      // 解析期间用户可能已经在书架手动移动这本书，保留提交时的归属。
+      updated = updated.copyWith(groupId: const Value.absent());
+    }
     // 在同一事务中取当前显示名：解析期间刚保存的编辑也不能被覆盖。
     if (edited.isNotEmpty) {
       final previous = await (_db.select(
@@ -441,6 +447,7 @@ class DriftBookRepository implements BookRepository {
       );
     }
     await (_db.update(_db.books)..where((t) => t.id.equals(id))).write(updated);
+    await assignFolderGroup(_db, commit);
     await (_db.delete(
       _db.chapters,
     )..where((t) => t.bookId.equals(commit.book.id))).go();

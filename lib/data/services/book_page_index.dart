@@ -7,11 +7,17 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import '../../domain/models/exact_page_count.dart';
+import '../../platform/channels/windows_file_path.dart';
 
 /// 每章只存各 TXT 小节的页数，普通章只有一个数字。部分完成时也能安全重开。
 class BookPageIndex {
   BookPageIndex(this.file, this.geometry);
   final String file, geometry;
+  // Windows 的 SQLite 默认路径限制还要给日志文件留空间。只切换文件访问方式，
+  // 缓存位置不变，旧书不必重新计算。
+  String? get _vfs => Platform.isWindows ? 'win32-longpath' : null;
+  String get _diskPath =>
+      Platform.isWindows ? windowsLongPath(p.absolute(file)) : file;
   static String fileFor(String cache, String book) => p.join(
     cache,
     'layout_checkpoints',
@@ -26,8 +32,8 @@ class BookPageIndex {
 
   ExactPageCounts readAll() {
     final result = ExactPageCounts();
-    if (!File(file).existsSync()) return result;
-    final db = sqlite3.open(file, mode: OpenMode.readOnly);
+    if (!File(_diskPath).existsSync()) return result;
+    final db = sqlite3.open(_diskPath, mode: OpenMode.readOnly, vfs: _vfs);
     try {
       db.execute('PRAGMA busy_timeout=3000');
       // 同一个快照读取完整章与零散小节，兼容另一进程此时提交整章。
@@ -61,8 +67,8 @@ class BookPageIndex {
   }
 
   Database openWriter({int? usedAt}) {
-    File(file).parent.createSync(recursive: true);
-    final db = sqlite3.open(file);
+    File(_diskPath).parent.createSync(recursive: true);
+    final db = sqlite3.open(_diskPath, vfs: _vfs);
     db.execute('PRAGMA busy_timeout=3000');
     try {
       db.execute('BEGIN IMMEDIATE');

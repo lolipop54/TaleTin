@@ -84,21 +84,22 @@ class _ShelfMoreMenuState extends ConsumerState<ShelfMoreMenu> {
         FItemGroup(
           children: [
             _heading('布局', colors),
-            for (final (grid, label, icon) in const [
-              (true, '网格布局', GtIcons.grid),
-              (false, '列表布局', GtIcons.list),
+            for (final (layout, label, icon) in const [
+              (ShelfLayout.grid, '网格布局', GtIcons.grid),
+              (ShelfLayout.list, '列表布局', GtIcons.list),
+              (ShelfLayout.spine, '立体书架', GtIcons.spineShelf),
             ])
               _option(
-                key: ValueKey(grid ? 'shelf-layout-grid' : 'shelf-layout-list'),
+                key: ValueKey('shelf-layout-${layout.name}'),
                 label: label,
                 icon: icon,
-                selected: shelf.gridView == grid,
+                selected: shelf.layout == layout,
                 colors: colors,
                 enabled: !shelf.savingLayout,
                 onPressed: () async {
                   try {
                     // 布局先存库，成功后才切换并收起菜单；失败保留原布局。
-                    await vm.setGridView(grid);
+                    await vm.setLayout(layout);
                     if (context.mounted) await controller.hide();
                   } catch (appError, appStack) {
                     AppErrors.report(appError, appStack, operation: '布局设置未保存');

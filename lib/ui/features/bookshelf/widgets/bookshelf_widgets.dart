@@ -1,9 +1,8 @@
-import 'dart:math' as math;
+import '../../../core/widgets/gt_group_tabs.dart';
+
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'package:flutter/gestures.dart'
-    show GestureBinding, PointerDeviceKind, PointerScrollEvent;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -321,10 +320,8 @@ class ShelfFilterBar extends ConsumerWidget {
 
     final windows = defaultTargetPlatform == TargetPlatform.windows;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final behavior = ScrollConfiguration.of(context);
-    final font = MediaQuery.textScalerOf(context).scale(13);
-    final height = math.max(windows ? 30.0 : 28.0, (font * 1.25).ceil() + 10.0);
-    final radius = BorderRadius.circular(GtRadius.pill);
+    final chips = GtGroupTabs(context);
+    final height = chips.height;
     final visible = groups.where((g) => !g.hidden).toList(growable: false);
     final groupIndex = visible.indexWhere((g) => g.id == state.groupId);
     final selectedIndex = state.groupId == null
@@ -333,55 +330,6 @@ class ShelfFilterBar extends ConsumerWidget {
         ? -1
         : tabs.length + groupIndex;
     final selectedColor = GtPalette.shelfChip(dark: dark, selected: true);
-
-    // 两层的文字字重与间距一致，只用选中颜色覆盖液面经过的部分。
-    Widget labelBody(String label, bool selected, bool showLock, Color color) =>
-        Container(
-          alignment: Alignment.center,
-          height: height,
-          padding: EdgeInsets.symmetric(horizontal: windows ? 13 : 9),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (showLock) ...[
-                GtIcon(GtIcons.shelfGroupLock, size: font * 1.25, color: color),
-                const SizedBox(width: 3),
-              ],
-              Text(
-                label,
-                maxLines: 1,
-                softWrap: false,
-                style: GtText.body(
-                  color,
-                  weight: selected ? FontWeight.w600 : FontWeight.w500,
-                ).copyWith(fontSize: 13, height: 1.25),
-              ),
-            ],
-          ),
-        );
-    Widget tab(
-      Key key,
-      String label,
-      bool selected,
-      bool moving,
-      VoidCallback onTap, {
-      bool showLock = false,
-    }) {
-      final chip = GtPalette.shelfChip(
-        dark: dark,
-        selected: selected && !moving,
-      );
-      return GtButton.raw(
-        key: key,
-        borderRadius: radius,
-        onPressed: onTap,
-        selected: selected,
-        child: DecoratedBox(
-          decoration: BoxDecoration(borderRadius: radius, color: chip.fill),
-          child: labelBody(label, selected, showLock, chip.label),
-        ),
-      );
-    }
 
     // 编辑按钮是最后一项，使用和标签相同的高度、间距及滚动位置。
     final row = GestureDetector(
@@ -392,17 +340,17 @@ class ShelfFilterBar extends ConsumerWidget {
         index: selectedIndex,
         fill: selectedColor.fill,
         selectedLabels: () => Row(
-          spacing: windows ? 8 : 6,
+          spacing: chips.spacing,
           children: [
             for (final item in tabs)
-              labelBody(
+              chips.labelBody(
                 item.value,
                 state.groupId == null && state.filter == item.key,
                 false,
                 selectedColor.label,
               ),
             for (final group in visible)
-              labelBody(
+              chips.labelBody(
                 group.name,
                 state.groupId == group.id,
                 group.isPrivate && !group.hideTabIcon,
@@ -412,11 +360,11 @@ class ShelfFilterBar extends ConsumerWidget {
           ],
         ),
         row: (moving) => Row(
-          spacing: windows ? 8 : 6,
+          spacing: chips.spacing,
           mainAxisSize: MainAxisSize.min,
           children: [
             for (final item in tabs)
-              tab(
+              chips.tab(
                 ValueKey('shelf-tab-${item.value}'),
                 item.value,
                 state.groupId == null && state.filter == item.key,
@@ -424,7 +372,7 @@ class ShelfFilterBar extends ConsumerWidget {
                 () => vm.setFilter(item.key),
               ),
             for (final group in visible)
-              tab(
+              chips.tab(
                 ValueKey('shelf-group-${group.id}'),
                 group.name,
                 state.groupId == group.id,
@@ -480,41 +428,10 @@ class ShelfFilterBar extends ConsumerWidget {
         left: GtSize.shelfPagePadding,
         right: windows ? GtSize.shelfPagePadding : 10,
       ),
-      child: ScrollConfiguration(
-        behavior: behavior.copyWith(
-          scrollbars: false,
-          dragDevices: {
-            ...behavior.dragDevices,
-            if (windows) PointerDeviceKind.mouse,
-          },
-        ),
-        child: SingleChildScrollView(
-          key: const ValueKey('shelf-filter-scroll'),
-          scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.only(right: windows ? 0 : 14),
-          child: windows
-              ? Builder(
-                  builder: (context) => Listener(
-                    // 指针停在胶囊的间隙也能滚动，点击间隙仍不触发任何按钮。
-                    behavior: HitTestBehavior.opaque,
-                    // 触控板横滚由 Scrollable 自己处理，普通鼠标滚轮只在有溢出时接管。
-                    onPointerSignal: (event) {
-                      if (event is! PointerScrollEvent ||
-                          event.scrollDelta.dx != 0) {
-                        return;
-                      }
-                      final position = Scrollable.of(context).position;
-                      if (position.maxScrollExtent <= 0) return;
-                      GestureBinding.instance.pointerSignalResolver.register(
-                        event,
-                        (_) => position.pointerScroll(event.scrollDelta.dy),
-                      );
-                    },
-                    child: row,
-                  ),
-                )
-              : row,
-        ),
+      child: chips.scroll(
+        row,
+        key: const ValueKey('shelf-filter-scroll'),
+        padding: EdgeInsets.only(right: windows ? 0 : 14),
       ),
     );
   }

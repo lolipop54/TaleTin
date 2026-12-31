@@ -137,7 +137,8 @@ struct WindowsSpeechPlayer::State {
     clip->synth = SpeechSynthesizer();
     if (voice) clip->synth.Voice(voice);
     auto options = clip->synth.Options();
-    options.SpeakingRate(rate);
+    // Word cues and both cached clips stay on the original audio timeline.
+    options.SpeakingRate(1.0);
     options.IncludeWordBoundaryMetadata(true);
     clip->task = clip->synth.SynthesizeTextToStreamAsync(to_hstring(text));
     return clip;
@@ -192,7 +193,13 @@ struct WindowsSpeechPlayer::State {
     player.MediaEnded([signal = events](auto const&, auto const&) { signal->ended = true; });
     player.MediaFailed([signal = events](auto const&, auto const&) { signal->failed = true; });
     player.Source(MediaSource::CreateFromStream(stream, speech.ContentType()));
-    if (!held) player.Play();
+    if (!held) Play();
+  }
+
+  void Play() {
+    // Use MediaPlayer's time stretching, keeping the synthesized voice pitch.
+    player.PlaybackSession().PlaybackRate(rate);
+    player.Play();
   }
 
   void Tick() {
@@ -332,9 +339,8 @@ Value WindowsSpeechPlayer::Command(const std::string& method, const Args& args) 
     }
     return Value(false);
   } else if (method == "rate") {
-    auto rate = std::get<double>(args.at(0));
-    if (rate != s.rate) s.next.reset();
-    s.rate = rate;
+    // Apply the speed only in Play(), when resuming from the confirmed position.
+    s.rate = std::get<double>(args.at(0));
   } else if (method == "prepare") {
     if (s.current && !s.CheckDeadline()) s.next = s.Synthesize(Text(args.at(0)));
   } else if (method == "speak") {
@@ -348,7 +354,7 @@ Value WindowsSpeechPlayer::Command(const std::string& method, const Args& args) 
   } else if (method == "resume") {
     if (s.held && !s.CheckDeadline()) {
       s.held = false;
-      if (s.player) s.player.Play();
+      if (s.player) s.Play();
     }
   } else if (method == "media") {
     s.Media(args);

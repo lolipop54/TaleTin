@@ -22,6 +22,9 @@ abstract class ListeningService {
   /// 当前快照（同步读）。刚打开面板时先用它占位，避免闪一下空状态。
   ListeningState get snapshot;
 
+  /// 切换安卓音频共存，不重建正在朗读的句子。
+  Future<void> setAudioMixing(bool enabled);
+
   /// 准备设置和真实音色；打开面板不发声，也不中断已有播放。
   Future<List<OfflineVoice>> prepareVoices();
   Future<List<TtsEngineInfo>> listEngines();

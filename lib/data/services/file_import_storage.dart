@@ -15,6 +15,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/errors/import_error.dart';
 import '../../domain/services/import_storage.dart';
 import '../../domain/models/book_document.dart';
+import '../../platform/channels/windows_file_path.dart';
 import 'remove_redundant_txt_copy.dart' as txt_cleanup;
 
 /// Windows 上刚写完的正文目录可能仍被短暂占用。只重试同卷重命名，
@@ -128,6 +129,8 @@ class FileImportStorage implements ImportStorage {
   }
 
   static int _directorySize(String path) {
+    // 便携书库的根路径可能很短，但下面的书籍 ID、内容摘要和章节路径会超过 260 字符。
+    if (Platform.isWindows) path = windowsLongPath(p.absolute(path));
     final dir = Directory(path);
     final type = FileSystemEntity.typeSync(path, followLinks: false);
     if (type == FileSystemEntityType.file) return File(path).lengthSync();
@@ -299,6 +302,7 @@ StorageDeletion _deleteAndCount(String path) {
     }
   }
 
-  remove(path);
+  // 从递归入口就使用扩展路径，让列举、取大小和删除使用同一条路径。
+  remove(Platform.isWindows ? windowsLongPath(p.absolute(path)) : path);
   return StorageDeletion(freedBytes: freed, failed: failed);
 }

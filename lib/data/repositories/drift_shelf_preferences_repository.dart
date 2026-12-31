@@ -31,7 +31,7 @@ class DriftShelfPreferencesRepository implements ShelfPreferencesRepository {
     final values = {for (final row in rows) row.key: row.valueJson};
     return ShelfPreferences(
       sort: _decodeSort(values[_sortKey]),
-      gridView: _decodeGridView(values[_gridKey]),
+      layout: _decodeLayout(values[_gridKey]),
     );
   }
 
@@ -43,15 +43,27 @@ class DriftShelfPreferencesRepository implements ShelfPreferencesRepository {
     );
   }
 
-  /// 只认真正保存过的 `false`；没有记录或值不认识时按网格布局。
-  bool _decodeGridView(String? json) =>
-      json == null ? true : jsonDecode(json) != false;
+  // 保持网格、列表原有布尔值，只有立体书架使用新标记。
+  ShelfLayout _decodeLayout(String? json) =>
+      switch (json == null ? null : jsonDecode(json)) {
+        false => ShelfLayout.list,
+        'spine' => ShelfLayout.spine,
+        _ => ShelfLayout.grid,
+      };
 
   @override
   Future<void> saveSort(ShelfSort sort) => _save(_sortKey, sort.name);
 
+  Future<void> saveGridView(bool gridView) =>
+      saveLayout(gridView ? ShelfLayout.grid : ShelfLayout.list);
+
   @override
-  Future<void> saveGridView(bool gridView) => _save(_gridKey, gridView);
+  Future<void> saveLayout(ShelfLayout layout) =>
+      _save(_gridKey, switch (layout) {
+        ShelfLayout.grid => true,
+        ShelfLayout.list => false,
+        ShelfLayout.spine => 'spine',
+      });
 
   Future<void> _save(String key, Object value) => db
       .into(db.preferences)

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
 
@@ -6,6 +7,7 @@ import '../../../core/theme/gt_tokens.dart';
 import '../../../core/widgets/gt_icon.dart';
 import '../../../core/widgets/gt_round_action_button.dart';
 import '../../cloud/cloud_view.dart';
+import '../../import/widgets/folder_import.dart';
 
 /// 先收起下拉菜单再调起系统文件选择器或底部面板。
 class ShelfImportMenu extends ConsumerStatefulWidget {
@@ -39,23 +41,26 @@ class _ShelfImportMenuState extends ConsumerState<ShelfImportMenu> {
       menuBuilder: (_, controller, _) => [
         FItemGroup(
           children: [
-            for (final local in [true, false])
+            for (final (id, label, icon) in [
+              ('local', '本地导入', Icons.folder_open_outlined),
+              if (defaultTargetPlatform == TargetPlatform.windows)
+                ('folders', '按文件夹导入', Icons.folder_copy_outlined),
+              ('online', '在线连接', Icons.cloud_outlined),
+            ])
               FItem(
-                key: ValueKey(local ? 'import-local' : 'import-online'),
-                prefix: Icon(
-                  local ? Icons.folder_open_outlined : Icons.cloud_outlined,
-                  size: 19,
-                  color: colors.textPrimary,
-                ),
+                key: ValueKey('import-$id'),
+                prefix: Icon(icon, size: 19, color: colors.textPrimary),
                 title: Text(
-                  local ? '本地导入' : '在线连接',
+                  label,
                   style: TextStyle(fontSize: 15, color: colors.textPrimary),
                 ),
                 onPress: () async {
                   await controller.hide();
                   if (!context.mounted) return;
-                  if (local) {
+                  if (id == 'local') {
                     widget.onLocal();
+                  } else if (id == 'folders') {
+                    await showFolderImport(context, ref);
                   } else {
                     await showCloudSheet(context, ref);
                   }

@@ -24,6 +24,7 @@ import '../view_models/import_view_model.dart';
 import '../view_models/local_files_modes.dart';
 import '../view_models/local_files_view_model.dart';
 import '../widgets/local_file_bar.dart';
+import '../widgets/folder_import.dart';
 import '../widgets/local_file_header.dart';
 import '../widgets/local_file_list.dart';
 
@@ -42,7 +43,7 @@ class LocalFilesView extends ConsumerStatefulWidget {
 class _LocalFilesViewState extends ConsumerState<LocalFilesView>
     with WidgetsBindingObserver {
   bool _searching = false, _submitting = false;
-  bool _started = false;
+  bool _started = false, _folderOpen = false;
   bool get _fonts => widget.purpose == LocalFilePurpose.fonts;
   NotifierProvider<LocalFilesViewModel, LocalFilesState> get _filesProvider =>
       switch (widget.purpose) {
@@ -79,6 +80,11 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
     }
     final state = ref.watch(_filesProvider);
     final vm = ref.read(_filesProvider.notifier);
+    final folders =
+        widget.purpose == LocalFilePurpose.books &&
+        !widget.selectionOnly &&
+        state.mode == LocalFilesMode.folders &&
+        state.path != null;
     // 先订阅页面状态再启动加载，避免慢偏好查询返回时，尚未有监听的文件页被释放。
     if (!_started) {
       _started = true;
@@ -91,6 +97,8 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
         if (next.hasValue) vm.refreshImported();
       });
     }
+    // 面板自行显示进度，背景保留原有布局和提示。
+    final showProcessing = _submitting && !_folderOpen;
     return PopScope(
       canPop:
           !_submitting &&
@@ -132,23 +140,23 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
               ),
               if ((state.busy && state.scanning) ||
                   state.message != null ||
-                  _submitting)
+                  showProcessing)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: GtSpacing.s5),
                   child: Row(
                     children: [
                       Expanded(
                         child: Text(
-                          _submitting
+                          showProcessing
                               ? '正在处理所选文件…'
                               : state.busy
                               ? '正在读取，已检查 ${state.visited} 个目录…'
                               : state.message!,
                         ),
                       ),
-                      if (state.busy && !_submitting)
+                      if (state.busy && !showProcessing)
                         GtButton(onPressed: vm.cancel, child: const Text('取消')),
-                      if (!state.busy && !_submitting)
+                      if (!state.busy && !showProcessing)
                         GtButton(
                           onPressed: () => vm.load(
                             state.mode,
@@ -224,6 +232,7 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
                                       if (!item.stage.isFinished) item.key,
                                   },
                             onImport: (entry) => _import(single: entry),
+                            onSelectFolder: folders ? vm.toggle : null,
                             onTap: (entry) => entry.directory
                                 ? vm.load(
                                     LocalFilesMode.folders,
@@ -241,10 +250,14 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
           absorbing: state.busy,
           child: LocalFileBar(
             count: state.selected.length,
-            allSelected: vm.allSelected,
+            allSelected: vm.allSelectedFor(folders: folders),
             busy: (state.busy && state.scanning) || _submitting,
-            onAll: vm.toggleAll,
-            onDelete: widget.purpose == LocalFilePurpose.books ? _delete : null,
+            onAll: () => vm.toggleAll(folders: folders),
+            onDelete:
+                widget.purpose == LocalFilePurpose.books &&
+                    !state.selected.values.any((e) => e.directory)
+                ? _delete
+                : null,
             onImport: () => _import(),
             importLabel: switch (widget.purpose) {
               LocalFilePurpose.books => '加入书架',
@@ -314,9 +327,30 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
     }
     final state = ref.read(localFilesProvider);
     if (state.busy || _submitting) return;
-    setState(() => _submitting = true);
+    setState(() {
+      _folderOpen =
+          single == null && state.selected.values.any((e) => e.directory);
+      _submitting = true;
+    });
     try {
       final vm = ref.read(localFilesProvider.notifier);
+      if (_folderOpen) {
+        final started = await showFolderImport(
+          context,
+          ref,
+          folders: [
+            for (final e in state.selected.values)
+              if (e.directory) e.path,
+          ],
+          singles: [
+            for (final e in state.selected.values)
+              if (!e.directory) e.path,
+          ],
+          storageRoots: vm.storageRoots,
+        );
+        if (mounted && started) context.go(AppRoutes.shelf);
+        return;
+      }
       final entries = await vm.validateForImport(
         (single == null ? state.selected.values : [single]).toList(),
       );
@@ -347,7 +381,12 @@ class _LocalFilesViewState extends ConsumerState<LocalFilesView>
       ref.read(importProvider.notifier).enqueue(documents);
       context.go(AppRoutes.shelf);
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _folderOpen = false;
+        });
+      }
     }
   }
 

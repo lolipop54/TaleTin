@@ -244,9 +244,12 @@ Future<BootstrapResult> prepareApp({
           : null;
       final ttsChannel = windowsEngine == null ? NativeTtsChannel() : null;
       final speechContents = contents;
+      final ttsSettings = DriftTtsSettingsRepository(database);
       final focus = windowsEngine != null
           ? null
           : await ListeningAudioFocus.create(
+              mixWithOthers: await ttsSettings.loadAudioMixing(),
+              saveMixing: ttsSettings.saveAudioMixing,
               pause: () async => listeningHandler.service?.pause(),
               hold: listeningHandler.holdForInterruption,
               resume: listeningHandler.resumeAfterInterruption,
@@ -258,7 +261,7 @@ Future<BootstrapResult> prepareApp({
           audioFocus: focus,
           onContentChanged: speechContents.invalidate,
           deadline: windowsEngine ?? NativeListeningDeadline(ttsChannel!),
-          settingsRepository: DriftTtsSettingsRepository(database),
+          settingsRepository: ttsSettings,
           source: BookListeningSource(
             books: DriftBookRepository(database),
             contents: speechContents,

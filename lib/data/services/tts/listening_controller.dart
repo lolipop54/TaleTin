@@ -45,6 +45,7 @@ class ListeningController implements ListeningService {
          settingsRepository,
          audioFocus: audioFocus,
        ) {
+    _snapshot = ListeningState(mixWithOthers: audioFocus?.mixWithOthers ?? false);
     if (deadline != null) {
       _sleep = ListeningSleepTimer(
         deadline,
@@ -194,7 +195,7 @@ class ListeningController implements ListeningService {
   final _states = StreamController<ListeningState>.broadcast();
   final _diagnostics = ListeningFollowDiagnostics('playback');
   late final StreamSubscription<TtsEngineEvent> _events;
-  ListeningState _snapshot = const ListeningState();
+  late ListeningState _snapshot;
   @override
   ListeningState get snapshot => _snapshot;
   @override
@@ -243,10 +244,13 @@ class ListeningController implements ListeningService {
   }
 
   /// 序列化短平台操作，避免旧 stop 迟到后停掉新 speak。
-  Future<void> _command(int epoch, Future<void> Function() action) {
-    final result = _engineTail.then((_) async {
-      if (_current(epoch)) await action();
-    });
+  Future<void> _command(int epoch, Future<void> Function() action) =>
+      _enqueue(() async {
+        if (_current(epoch)) await action();
+      });
+
+  Future<void> _enqueue(Future<void> Function() action) {
+    final result = _engineTail.then((_) => action());
     _engineTail = result.catchError((Object _) {});
     return result;
   }
@@ -302,6 +306,7 @@ class ListeningController implements ListeningService {
         // 音色和语速属于应用配置；准备新会话时保留已确认值，避免面板闪回空值。
         voice: snapshot.voice,
         speed: snapshot.speed,
+        mixWithOthers: snapshot.mixWithOthers,
         bookId: bookId,
         resumeLocator: locator,
         sessionEpoch: epoch,
@@ -625,6 +630,31 @@ class ListeningController implements ListeningService {
 
   @override
   Future<bool> setVoice(OfflineVoice voice) => _changeSettings(voice: voice);
+
+  @override
+  Future<void> setAudioMixing(bool enabled) async {
+    final focus = audioFocus;
+    if (focus == null) return;
+    // 偏好属于所有书，等待落库期间即使换章、暂停也要保留选择。
+    var releasePrompt = false;
+    await _enqueue(() async {
+      if (_disposed || focus.mixWithOthers == enabled) return;
+      await focus.saveMixing?.call(enabled);
+      try {
+        await focus.applyMixing(enabled);
+        releasePrompt = enabled && _promptHold != null;
+      } catch (error) {
+        // 不能带着缺失的保护或焦点继续发声。pause 会把停止排在当前命令后面。
+        unawaited(pause());
+        throw StateError('音频模式已保存，听书已暂停：$error');
+      } finally {
+        _emit(snapshot.copyWith(mixWithOthers: enabled));
+      }
+    });
+    // 放弃焦点后不会再收到原来那次提示音的归还事件。
+    if (releasePrompt && focus.mixWithOthers) await resumeAfterInterruption();
+  }
+
   @override
   Future<void> setRate(double rate) async {
     if (!rate.isFinite) throw ArgumentError.value(rate, 'rate');

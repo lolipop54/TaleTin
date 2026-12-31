@@ -58,6 +58,8 @@ class WindowsDocumentPlatform implements DocumentPlatform {
   final _files = <int, RandomAccessFile>{};
   int _nextId = 0;
 
+  Future<List<String>> pickBookFolders() => _picker.getDirectoryPathsWithOptions(const FileDialogOptions());
+
   Future<List<String>> pickFontPaths() async {
     final files = await _picker.openFiles(
       acceptedTypeGroups: const [

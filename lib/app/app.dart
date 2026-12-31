@@ -57,6 +57,11 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
   String? _previousRoute;
   bool _refreshingFonts = false;
   final _externalBooks = ExternalBookOpenChannel();
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
+  bool get _acceptsExternalBooks =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.windows);
   bool _openingExternal = false;
   bool _externalChanged = false;
 
@@ -88,7 +93,7 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
         }
       },
     );
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    if (_acceptsExternalBooks) {
       _externalBooks.listen(_externalBookChanged);
       // 数据库已完成启动准备；等路由挂载后才处理首次文件打开。
       WidgetsBinding.instance.addPostFrameCallback(
@@ -153,7 +158,7 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
   }
 
   Future<void> _leaveExternalReader(String? targetId) async {
-    final parts = _router.routeInformationProvider.value.uri.pathSegments;
+    final parts = Uri.parse(topPageLocation(_router) ?? '').pathSegments;
     if (parts.length != 2 ||
         parts.first != 'reader' ||
         parts.last == targetId) {
@@ -192,7 +197,15 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
     try {
       do {
         _externalChanged = false;
-        final request = await _externalBooks.next();
+        ExternalBookRequest? request;
+        try {
+          request = await _externalBooks.next();
+        } on InvalidExternalBook {
+          _messenger.currentState?.showSnackBar(
+            const SnackBar(content: Text('文件不存在或不支持此格式')),
+          );
+          continue;
+        }
         if (!mounted || request == null) break;
         final imports = ref.read(importProvider.notifier);
         try {
@@ -214,14 +227,22 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
           if (!mounted) return;
           if (current && id != null && !ref.read(bookshelfProvider).locked) {
             // 保留书架作为返回页；换书只替换当前阅读页，不叠放两个阅读器。
-            openReaderPage(_router, AppRoutes.reader(id));
+            if (defaultTargetPlatform == TargetPlatform.windows &&
+                _router.routeInformationProvider.value.uri.path !=
+                    AppRoutes.shelf &&
+                !(topPageLocation(_router)?.startsWith('/reader/') ?? false)) {
+              _router.go(AppRoutes.shelf);
+              await WidgetsBinding.instance.endOfFrame;
+              if (!mounted || _externalChanged || !await _canOpen(id)) continue;
+            }
+            if (mounted) openReaderPage(_router, AppRoutes.reader(id));
           }
         } catch (error, stack) {
           if (!mounted) return;
           await _externalBooks.complete(request.id);
           AppErrors.report(error, stack, operation: '打开外部书籍失败');
         }
-        // 处理期间的新请求仍由 Android 保存，继续领取；旧请求不再自动开书。
+        // 处理期间的新请求仍由系统端保存，继续领取；旧请求不再自动开书。
       } while (mounted);
     } catch (error, stack) {
       AppErrors.report(error, stack, operation: '接收外部书籍失败');
@@ -267,7 +288,7 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
   @override
   void dispose() {
     _lifecycle.dispose();
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    if (_acceptsExternalBooks) {
       _externalBooks.dispose();
     }
     unawaited(_notificationClicks?.cancel());
@@ -282,6 +303,7 @@ class _GTReaderAppState extends ConsumerState<GTReaderApp> {
     ref.watch(appFontFamilyProvider).whenData((family) => _fontFamily = family);
     return MaterialApp.router(
       title: 'TaleTin',
+      scaffoldMessengerKey: _messenger,
       routerConfig: _router,
       debugShowCheckedModeBanner: false,
       theme: GtTheme.light(fontFamily: _fontFamily),

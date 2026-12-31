@@ -36,6 +36,7 @@ import 'changelog_view.dart';
 import 'restore_view.dart';
 import 'notes_export_view.dart';
 import '../widgets/settings_row.dart';
+import '../widgets/file_associations_dialog.dart';
 
 /// 设置页（参考图 05）。
 /// 分区：外观 / 阅读 / 数据 / 关于；统一行高与左右边缘。
@@ -155,6 +156,12 @@ class SettingsView extends ConsumerWidget {
             const DictionarySettingsView(),
             ready: dictionarySourcesProvider.future,
           ),
+        ),
+      if (defaultTargetPlatform == TargetPlatform.windows)
+        SettingsRow(
+          mainPage: true,
+          label: '默认打开方式',
+          onTap: () => showFileAssociations(context),
         ),
       SettingsRow(
         mainPage: true,

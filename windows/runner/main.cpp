@@ -29,9 +29,18 @@ int RunReaderWindow() {
     return EXIT_SUCCESS;
   }
 
+  BookActivation activation;
+  switch (activation.Begin(command_line_arguments)) {
+    case BookActivation::Start::forwarded:
+      return EXIT_SUCCESS;
+    case BookActivation::Start::failed:
+      MessageBoxW(nullptr, L"无法连接到书库窗口，请稍后重试。", L"TaleTin", MB_ICONERROR);
+      return EXIT_FAILURE;
+    case BookActivation::Start::primary:
+      break;
+  }
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
-
-  FlutterWindow window(project);
+  FlutterWindow window(project, activation);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   if (!window.Create(L"TaleTin", origin, size)) {

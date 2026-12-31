@@ -34,7 +34,6 @@ class TtsPlugin : FlutterPlugin, TtsHostApi {
     override fun onAttachedToEngine(binding: FlutterPluginBinding) {
         val messenger: BinaryMessenger = binding.binaryMessenger
         val context: Context = binding.applicationContext
-        media = ListeningMediaChannel(context, messenger)
         // 事件回调统一在主线程发出，Dart 侧串行消费（实现计划 第 7 节）。
         // 兜底异常处理器：单个事件发失败只记日志，不能连带把应用崩掉。
         scope = CoroutineScope(
@@ -43,6 +42,7 @@ class TtsPlugin : FlutterPlugin, TtsHostApi {
                 CoroutineExceptionHandler { _, error -> Log.w(TAG, "事件协程异常", error) },
         )
         engine = NativeTtsEngine(context, TtsEventsFlutterApi(messenger), scope)
+        media = ListeningMediaChannel(context, messenger, engine::hold)
         TtsHostApi.setUp(messenger, this)
         preparation = MethodChannel(messenger, "gtreader/tts_prepare")
         preparation.setMethodCallHandler { call, result ->

@@ -70,6 +70,15 @@ class ListeningPanelCommands {
   Future<void> rate(double value) =>
       ref.read(listeningServiceProvider).setRate(value);
 
+  Future<void> setAudioMixing(bool enabled) async {
+    try {
+      await ref.read(listeningServiceProvider).setAudioMixing(enabled);
+    } catch (error, stack) {
+      AppErrors.report(error, stack, operation: '切换听书音频共存失败');
+      if (ref.mounted) ref.read(readerProvider.notifier).showNotice('$error');
+    }
+  }
+
   Future<void> sleep(SleepPolicy policy) async {
     try {
       await ref.read(listeningServiceProvider).setSleepPolicy(policy);

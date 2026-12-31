@@ -3,6 +3,7 @@ package com.example.gtreader.tts
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.os.Handler
 import android.os.PowerManager
 import java.io.File
@@ -25,6 +26,7 @@ internal class SpeechAudioPlayer(
         val synthesisId = id
         var output: MediaPlayer? = null
         var outputReady = false
+        var appliedRate = 1f
         var sampleRate = 0
         val ranges = mutableListOf<Range>()
         var nextRange = 0
@@ -37,8 +39,20 @@ internal class SpeechAudioPlayer(
      * 不删合成结果、不推进队列，所以续播仍是同一段音频的同一帧。
      */
     private var held = false
+    // 只在起播时应用。部分机型在句中修改 playbackParams 会跳过一段声音。
+    var rate = 1f
     private val reportRange = Runnable { reportPlaybackRange() }
     val activeId: String? get() = audio?.id
+
+    private fun applyRate(current: Audio, speed: Float) {
+        if (current.appliedRate == speed) return
+        val output = current.output ?: return
+        output.playbackParams = PlaybackParams()
+            .setSpeed(speed)
+            .setPitch(1f)
+            .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+        current.appliedRate = speed
+    }
 
     fun prepare(id: String): File {
         // 不能用 stop()：那会清掉按住状态，提示音还没放完就会出声。
@@ -146,6 +160,7 @@ internal class SpeechAudioPlayer(
         if (held) return
         try {
             val output = current.output ?: return
+            applyRate(current, rate)
             output.start()
             started(current.id)
             if (current.ranges.isNotEmpty()) reportPlaybackRange()

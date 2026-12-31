@@ -77,8 +77,8 @@ LRESULT CALLBACK FilterMouseMove(HWND view, UINT message, WPARAM buttons,
 }
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project, BookActivation& activation)
+    : project_(project), activation_(activation) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -98,6 +98,9 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  if (!activation_.Attach(GetHandle(), flutter_controller_->engine()->messenger())) return false;
+  associations_ = std::make_unique<FileAssociations>(
+      GetHandle(), flutter_controller_->engine()->messenger());
   RegisterCloudVault(flutter_controller_->engine()->messenger());
   close_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "taletin/window_close",
@@ -173,6 +176,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  activation_.Detach();
+  associations_.reset();
   WTSUnRegisterSessionNotification(GetHandle());
   if (private_channel_) {
     private_channel_->SetMethodCallHandler(nullptr);
@@ -200,6 +205,14 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == FileAssociations::kReady && associations_) {
+    associations_->Complete();
+    return 0;
+  }
+  if (message == BookActivation::kChanged) {
+    if (!close_pending_) activation_.Notify();
+    return 0;
+  }
   if (message == kVerified && verification_) {
     auto result = std::move(verification_);
     result->Success(flutter::EncodableValue(wparam != 0));
@@ -214,6 +227,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == WM_CLOSE && close_ready_) {
     if (!close_pending_) {
       close_pending_ = true;
+      activation_.StopReceiving();
       close_channel_->InvokeMethod("save", std::make_unique<flutter::EncodableValue>(
                                               EncodePlacement(ReadPlacement())));
     }

@@ -25,6 +25,7 @@ $buildNumber = $versionLine[0].Groups[2].Value
 $releaseVersion = "$version+$buildNumber"
 
 $exe = Join-Path $release 'taletin.exe'
+$lockCheck = (Resolve-Path -LiteralPath (Join-Path $release '..\installer\Release\taletin_lock_check.exe')).Path
 if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $releaseVersion) {
     throw 'Windows 程序的版本与 pubspec.yaml 不一致，请重新构建。'
 }
@@ -130,6 +131,10 @@ $nsisOptions = @('/INPUTCHARSET', 'UTF8', '/V3', '/WX', "/DStageDir=$stage",
     "/DAppVersion=$releaseVersion", "/DFileVersion=$version.$buildNumber", "/DAppIcon=$icon",
     "/DOutputFile=$installer", "/DUninstallFiles=$uninstallList", "/DPreflightFiles=$preflightList")
 if (!$UnsignedPreview) {
+    $lockCheck = (Copy-Item -LiteralPath $lockCheck -Destination $work -PassThru).FullName
+    & $signTool @signOptions $lockCheck
+    if ($LASTEXITCODE -ne 0) { throw '安装占用检查程序签名失败。' }
+    Confirm-ReleaseSignature $lockCheck
     $stagedExe = Join-Path $stage 'taletin.exe'
     & $signTool @signOptions $stagedExe
     if ($LASTEXITCODE -ne 0) { throw 'taletin.exe 签名失败。' }
@@ -141,6 +146,7 @@ if (!$UnsignedPreview) {
     Set-Content -LiteralPath $signHook -Value $signInstruction -Encoding utf8BOM
     $nsisOptions += "/DSignHook=$signHook"
 }
+$nsisOptions += "/DLockCheck=$lockCheck"
 & $compiler @nsisOptions (Join-Path $PSScriptRoot 'taletin.nsi')
 if ($LASTEXITCODE -ne 0) { throw "安装包编译失败（$LASTEXITCODE）。" }
 if (!$UnsignedPreview) {

@@ -550,6 +550,7 @@ class ImportBooksUseCase {
       final commit = ImportCommit(
         book: book,
         chapters: document.chapters,
+        folderGroup: reparse ? null : picked.folderGroup,
         sourceChanged: existing != null && !sameContent,
         positionProof: proof,
       );

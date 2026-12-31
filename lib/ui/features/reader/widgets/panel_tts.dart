@@ -1,5 +1,6 @@
 import 'package:taletin/ui/core/widgets/gt_button.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../domain/models/tts_state.dart';
@@ -16,6 +17,7 @@ import 'reader_sheet.dart';
 import 'listening_settings_controls.dart';
 import 'listening_timer_control.dart';
 import '../../../core/widgets/gt_icon.dart';
+import '../../../core/widgets/gt_switch.dart';
 
 /// 听书面板（参考图 03-4）。
 /// 当前句段、播放控制、音色、语速、睡眠定时。
@@ -189,6 +191,32 @@ class PanelTts extends ConsumerWidget {
                   Container(height: 1, color: colors.borderSubtle),
                   ListeningSettingsControls(bookId: id),
                   ListeningTimerControl(bookId: id, state: speech),
+                  if (defaultTargetPlatform == TargetPlatform.android)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '与其他音频同时播放',
+                            style: GtText.body(colors.textPrimary)
+                                .copyWith(fontSize: 14),
+                          ),
+                        ),
+                        // 只给开关手势和读屏名称，点文字或行内空白不会切换。
+                        Semantics(
+                          label: '与其他音频同时播放',
+                          // 60dp 点击区内的轨道宽 52 × 0.8。只右移外观，保留原点击区。
+                          child: Transform.translate(
+                            offset: const Offset((60 - 52 * .8) / 2, 0),
+                            transformHitTests: false,
+                            child: GtSwitch(
+                              key: const Key('tts-mix-audio'),
+                              value: all.mixWithOthers,
+                              onChanged: commands.setAudioMixing,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   const SizedBox(height: GtSpacing.s1),
                 ],
               ),

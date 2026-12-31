@@ -7,6 +7,8 @@
 #include <memory>
 
 #include "win32_window.h"
+#include "book_activation.h"
+#include "file_associations.h"
 #include "windows_listening.h"
 
 class FileDropTarget;
@@ -16,7 +18,7 @@ class ReaderWindowTrace;
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project);
+  FlutterWindow(const flutter::DartProject& project, BookActivation& activation);
   virtual ~FlutterWindow();
 
  protected:
@@ -29,6 +31,8 @@ class FlutterWindow : public Win32Window {
  private:
   // The project to run.
   flutter::DartProject project_;
+  BookActivation& activation_;
+  std::unique_ptr<FileAssociations> associations_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;

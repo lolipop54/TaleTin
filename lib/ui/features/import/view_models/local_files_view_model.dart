@@ -122,6 +122,14 @@ class LocalFilesViewModel extends Notifier<LocalFilesState> {
   final LocalFilePurpose purpose;
   int _request = 0, _presentation = 0;
   List<LocalBookEntry> _roots = [];
+  List<String> get storageRoots => [for (final e in _roots) e.path];
+  bool _selectable(LocalBookEntry e, bool folders) => (e.directory
+      ? folders &&
+            purpose == LocalFilePurpose.books &&
+            state.mode == LocalFilesMode.folders &&
+            state.path != null
+      : !state.imported.contains(e.path) && !_queued(e));
+
   bool _checking = false;
   LocalFileScanCache get _cache =>
       ref.read(localFileScanCacheProvider(purpose));
@@ -190,10 +198,7 @@ class LocalFilesViewModel extends Notifier<LocalFilesState> {
   }
 
   void toggle(LocalBookEntry entry) {
-    if (state.busy ||
-        state.accessDenied ||
-        state.imported.contains(entry.path) ||
-        _queued(entry)) {
+    if (state.busy || state.accessDenied || !_selectable(entry, true)) {
       return;
     }
     final selected = {...state.selected};
@@ -201,22 +206,16 @@ class LocalFilesViewModel extends Notifier<LocalFilesState> {
     state = state.copy(selected: selected);
   }
 
-  bool get allSelected {
-    final files = state.visible.where(
-      (e) => !e.directory && !state.imported.contains(e.path) && !_queued(e),
-    );
+  bool get allSelected => allSelectedFor();
+  bool allSelectedFor({bool folders = false}) {
+    final files = state.visible.where((e) => _selectable(e, folders));
     return files.isNotEmpty &&
         files.every((e) => state.selected.containsKey(e.path));
   }
 
-  void toggleAll() {
+  void toggleAll({bool folders = false}) {
     if (state.busy || state.accessDenied) return;
-    final files = state.visible
-        .where(
-          (e) =>
-              !e.directory && !state.imported.contains(e.path) && !_queued(e),
-        )
-        .toList();
+    final files = state.visible.where((e) => _selectable(e, folders)).toList();
     final all = files.every((e) => state.selected.containsKey(e.path));
     final selected = {...state.selected};
     for (final e in files) {
@@ -595,7 +594,7 @@ class LocalFilesViewModel extends Notifier<LocalFilesState> {
   }
 
   Future<void> deleteSelected() async {
-    if (state.busy) return;
+    if (state.busy || state.selected.values.any((e) => e.directory)) return;
     final files = ref.read(localBookFilesProvider);
     final request = ++_request;
     state = state.copy(busy: true);

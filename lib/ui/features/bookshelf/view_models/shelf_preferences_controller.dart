@@ -17,9 +17,9 @@ class ShelfPreferencesController extends AsyncNotifier<ShelfPreferences> {
     _publish((current) => current.copyWith(sort: sort));
   }
 
-  Future<void> saveGridView(bool gridView) async {
-    await ref.read(shelfPreferencesRepositoryProvider).saveGridView(gridView);
-    _publish((current) => current.copyWith(gridView: gridView));
+  Future<void> saveLayout(ShelfLayout layout) async {
+    await ref.read(shelfPreferencesRepositoryProvider).saveLayout(layout);
+    _publish((current) => current.copyWith(layout: layout));
   }
 
   /// 保存成功后把新值并入当前偏好；写入失败时不会走到这里。

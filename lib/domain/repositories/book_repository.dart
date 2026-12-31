@@ -32,8 +32,10 @@ class ImportCommit {
     required this.chapters,
     this.sourceChanged = false,
     this.positionProof,
+    this.folderGroup,
   });
 
+  final String? folderGroup;
   final Book book;
   final List<Chapter> chapters;
   final bool sourceChanged;

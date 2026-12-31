@@ -196,6 +196,7 @@ class ListeningState {
     this.currentSentence = '',
     this.voice,
     this.speed = 1.0,
+    this.mixWithOthers = false,
     this.sleepPolicy = const SleepPolicy.off(),
     this.remaining,
     this.error,
@@ -236,6 +237,9 @@ class ListeningState {
 
   /// 语速倍率，0.5–2.0，相对引擎默认语速
   final double speed;
+
+  /// 安卓听书和试听是否允许与其他应用同时发声，全局记忆。
+  final bool mixWithOthers;
 
   final SleepPolicy sleepPolicy;
 
@@ -292,6 +296,7 @@ class ListeningState {
     String? currentSentence,
     Object? voice = _absent,
     double? speed,
+    bool? mixWithOthers,
     SleepPolicy? sleepPolicy,
     Object? remaining = _absent,
     Object? error = _absent,
@@ -312,6 +317,7 @@ class ListeningState {
     currentSentence: currentSentence ?? this.currentSentence,
     voice: identical(voice, _absent) ? this.voice : voice as OfflineVoice?,
     speed: speed ?? this.speed,
+    mixWithOthers: mixWithOthers ?? this.mixWithOthers,
     sleepPolicy: sleepPolicy ?? this.sleepPolicy,
     remaining: identical(remaining, _absent)
         ? this.remaining

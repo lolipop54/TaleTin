@@ -1,5 +1,8 @@
 import '../../../../app/di/book_group_providers.dart';
 import '../widgets/shelf_selection_bar.dart';
+import '../../import/widgets/folder_import.dart';
+import '../widgets/spine/spine_shelf.dart';
+import '../widgets/spine/spine_import_strip.dart';
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -239,18 +242,23 @@ class _BookshelfViewState extends ConsumerState<BookshelfView>
           ),
           const SizedBox(height: 10),
           const ShelfFilterBar(),
+          if (shelf.layout == ShelfLayout.spine &&
+              !MediaQuery.disableAnimationsOf(context))
+            const AnimatedSize(
+              alignment: Alignment.topCenter,
+              duration: Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic,
+              child: ShelfImportProgress(),
+            )
+          else
+            const ShelfImportProgress(),
           Expanded(
             child: FrameFade(
               privateScope: shelf.isPrivate,
               background: colors.canvas,
               ready: !visible.isLoading,
               waitForImages: true,
-              revision: (
-                shelf.filter,
-                shelf.groupId,
-                shelf.sort,
-                shelf.gridView,
-              ),
+              revision: (shelf.filter, shelf.groupId, shelf.sort, shelf.layout),
               child: ColoredBox(
                 key: ValueKey(shelf.isPrivate),
                 color: colors.canvas,
@@ -383,6 +391,67 @@ class _BookshelfViewState extends ConsumerState<BookshelfView>
     final imports = shelf.isPrivate
         ? const <String, ImportItem>{}
         : ref.watch(shelfImportItemsProvider);
+    if (shelf.layout == ShelfLayout.spine) {
+      _startup?.finish();
+      // 普通滑动直接复用已排序的书目。仅导入队列非空时拼接待交接的书。
+      final volumes = imports.isEmpty ? books : <Book>[];
+      if (imports.isNotEmpty) {
+        final active = {
+          for (final b in ref.watch(libraryBooksProvider).value ?? <Book>[])
+            if (shelf.permits(b) && b.status == BookStatus.active) b.id: b,
+        };
+        final handedOff = <String>{};
+        for (final entry in imports.entries) {
+          final item = entry.value;
+          final completed = active[item.bookId];
+          if ((item.stage == ImportStage.done ||
+                  item.stage == ImportStage.duplicate) &&
+              completed != null) {
+            if (handedOff.add(completed.id)) volumes.add(completed);
+          }
+        }
+        volumes.addAll(books.where((b) => !handedOff.contains(b.id)));
+      }
+      final content = Column(
+        children: [
+          SpineImportStrip(
+            key: ValueKey(shelf.isPrivate),
+            items: imports,
+            batchActive:
+                !shelf.isPrivate &&
+                ref.watch(
+                  importProvider.select(
+                    (s) => s.batchProgress?.stopping == false,
+                  ),
+                ),
+          ),
+          if (volumes.isNotEmpty)
+            Expanded(
+              child: SpineShelf(
+                key: ValueKey((shelf.groupId, shelf.filter, shelf.query)),
+                books: volumes,
+                coverPath: ref.watch(bookCoverFileProvider),
+              ),
+            ),
+        ],
+      );
+      return Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.paddingOf(ref.context).bottom,
+        ),
+        child: LayoutBuilder(
+          builder: (context, area) {
+            // 极矮横屏或小窗口下，让整行导入卡和书架一起滚动。
+            if (area.maxHeight < 195 && imports.isNotEmpty) {
+              return SingleChildScrollView(
+                child: SizedBox(height: 400, child: content),
+              );
+            }
+            return content;
+          },
+        ),
+      );
+    }
     final ready = {
       for (final book in ref.watch(libraryBooksProvider).value ?? <Book>[])
         if (shelf.permits(book)) book.id: book,

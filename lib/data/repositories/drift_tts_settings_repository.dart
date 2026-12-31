@@ -14,6 +14,23 @@ class DriftTtsSettingsRepository implements TtsSettingsRepository {
   final bool windows;
   static const _shared = 'ttsSettings';
   static const _windowsVoice = 'windowsTtsVoice';
+  static const _audioMixing = 'androidTtsAudioMixing';
+
+  // 独立于音色和语速。引擎初始化、试听和 Windows 保存都不能覆盖这个开关。
+  Future<bool> loadAudioMixing() async {
+    final row =
+        await (database.select(database.preferences)..where(
+              (row) =>
+                  row.scope.equals('global') &
+                  row.scopeId.equals('global') &
+                  row.key.equals(_audioMixing),
+            ))
+            .getSingleOrNull();
+    return row != null && jsonDecode(row.valueJson)['enabled'] == true;
+  }
+
+  Future<void> saveAudioMixing(bool enabled) =>
+      _write(_audioMixing, {'enabled': enabled});
 
   SimpleSelectStatement<$PreferencesTable, PreferenceRow> get _rows =>
       database.select(database.preferences)..where(

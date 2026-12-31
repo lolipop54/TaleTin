@@ -155,7 +155,7 @@ abstract class TtsEngine {
   /// 切换音色（同一引擎内）。音色不存在时返回 false，调用方保留原音色。
   Future<bool> setVoice(String voiceId, {String? locale});
 
-  /// 设置语速倍率（相对引擎默认语速，不承诺时长精确成倍）。
+  /// 设置下次起播的倍率，保持音调。播放中的句子由控制器停止后重新提交。
   Future<void> setRate(double rate);
 
   /// 提交一段文本。返回只代表请求已受理，真的开始发声以 [TtsStartedEvent] 为准。

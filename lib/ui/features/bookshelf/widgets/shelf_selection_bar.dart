@@ -1,3 +1,4 @@
+import 'dart:io' show FileSystemException;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -255,67 +256,85 @@ class _ShelfSelectionBarState extends ConsumerState<ShelfSelectionBar> {
     ];
     if (selected.isEmpty) return;
 
-    final deleteBooks = ref.read(deleteBooksProvider);
-    final size = await deleteBooks.estimateSize(selected.map((b) => b.id));
-    if (!context.mounted) return;
+    await confirmShelfDelete(context, ref, selected, selection: true);
+  }
+}
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => GtDialog(
-        kind: GtDialogKind.delete,
-        title: Text('删除 ${selected.length} 本书籍？'),
-        content: Text(
-          '会清理正文、封面、阅读进度、笔记、单书设置和统计，不能恢复；不删除目录中的原文件，'
-          '共约 ${formatBytes(size)}，删除后书架不再显示。',
-        ),
-        actions: [
-          GtDialogAction(
-            key: const ValueKey('shelf-delete-cancel'),
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            label: '取消',
-          ),
-          GtDialogAction(
-            key: const ValueKey('shelf-delete-confirm'),
-            role: GtDialogActionRole.danger,
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            label: '删除',
-          ),
-        ],
+/// 两种入口共用容量估算、删除确认和私密范围校验。
+Future<void> confirmShelfDelete(
+  BuildContext context,
+  WidgetRef ref,
+  List<Book> selected, {
+  bool selection = false,
+}) async {
+  final deleteBooks = ref.read(deleteBooksProvider);
+  int? size;
+  try {
+    size = await deleteBooks.estimateSize(selected.map((b) => b.id));
+  } on FileSystemException catch (error, stack) {
+    // 缓存清理或目录权限可能让容量估算失败。仍需让用户看见确认框并决定是否删除。
+    AppErrors.report(error, stack, operation: '估算书籍占用失败', notify: false);
+  }
+  if (!context.mounted) return;
+
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => GtDialog(
+      kind: GtDialogKind.delete,
+      title: Text('删除 ${selected.length} 本书籍？'),
+      content: Text(
+        '会清理正文、封面、阅读进度、笔记、单书设置和统计，不能恢复；不删除目录中的原文件，'
+        '${size == null ? '' : '共约 ${formatBytes(size)}，'}删除后书架不再显示。',
       ),
-    );
-    if (confirmed != true || !context.mounted) return;
-    final current = ref.read(bookshelfProvider);
-    final currentIds = ref
-        .read(libraryBooksProvider)
-        .value
-        ?.where(current.permits)
-        .map((b) => b.id)
-        .toSet();
-    if (currentIds == null ||
-        selected.any((book) => !currentIds.contains(book.id))) {
-      return;
-    }
+      actions: [
+        GtDialogAction(
+          key: const ValueKey('shelf-delete-cancel'),
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          label: '取消',
+        ),
+        GtDialogAction(
+          key: const ValueKey('shelf-delete-confirm'),
+          role: GtDialogActionRole.danger,
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          label: '删除',
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return;
+  final current = ref.read(bookshelfProvider);
+  final currentIds = ref
+      .read(libraryBooksProvider)
+      .value
+      ?.where(current.permits)
+      .map((b) => b.id)
+      .toSet();
+  if (currentIds == null ||
+      selected.any((book) => !currentIds.contains(book.id))) {
+    return;
+  }
 
-    try {
-      final result = await deleteBooks.run(
-        selected.map((b) => b.id),
-        now: DateTime.now().toUtc(),
-      );
-      if (!context.mounted) return;
-      // 这些书已经从数据库流里消失，选择集合里也要去掉，避免残留选中态
+  try {
+    final result = await deleteBooks.run(
+      selected.map((b) => b.id),
+      now: DateTime.now().toUtc(),
+    );
+    if (!context.mounted) return;
+    // 这些书已经从数据库流里消失，选择集合里也要去掉，避免残留选中态
+    if (selection) {
       ref.read(bookshelfProvider.notifier).pruneSelection(result.undeletedIds);
-      SystemToast.show(
-        result.undeletedIds.isNotEmpty
-            ? '已删除 ${result.deletedCount} 本，${result.undeletedIds.length} 本未删除，请重试'
-            : result.failedCount == 0
-            ? '已删除 ${result.deletedCount} 本，释放 ${formatBytes(result.freedBytes)}'
-            : '已删除 ${result.deletedCount} 本，其中 ${result.failedCount} 本的文件将在下次启动时清理',
-      ).ignore();
-    } catch (error, appStack) {
-      AppErrors.report(error, appStack, operation: '删除书籍失败', notify: false);
-      if (!context.mounted) return;
-      AppErrors.report(error, appStack, operation: '删除书籍失败');
     }
+    SystemToast.show(
+      result.undeletedIds.isNotEmpty
+          ? '已删除 ${result.deletedCount} 本，${result.undeletedIds.length} 本未删除，请重试'
+          : result.failedCount == 0
+          ? '已删除 ${result.deletedCount} 本，释放 ${formatBytes(result.freedBytes)}'
+          : '已删除 ${result.deletedCount} 本，其中 ${result.failedCount} 本的文件将在下次启动时清理',
+    ).ignore();
+  } catch (error, appStack) {
+    AppErrors.report(error, appStack, operation: '删除书籍失败', notify: false);
+    if (!context.mounted) return;
+    AppErrors.report(error, appStack, operation: '删除书籍失败');
   }
 }
 
